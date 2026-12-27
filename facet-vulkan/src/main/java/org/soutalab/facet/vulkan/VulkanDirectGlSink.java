@@ -174,7 +174,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final VkDevice device;
     private final VulkanTextureRegistry textures;
     private final TransientAttachmentSlab attachmentSlab;
-    /** One-shot guard for {@link #close()}: the teardown releases every owned child exactly once. */
+    /** Latches once {@link #close()} completes; left unset on failure so a later close can retry. */
     private boolean closed;
     /**
      * Opens the frame's recording on demand, installed by the funnel that owns the frame
@@ -403,10 +403,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     /**
      * Releases every resource this sink owns and closes its attachment slab. Idempotent and
-     * idle-only: both callers - the backend's settled delete and the context's direct-GL
-     * teardown - run only after the device has been confirmed idle, so the sink-owned
-     * attachments, sampled images, framebuffer views, buffers and shader resources are
-     * destroyed in place instead of entering a retire queue that could outlive the device.
+     * retryable on failure, idle-only: both callers - the backend's settled delete and the
+     * context's direct-GL teardown - run only after the device has been confirmed idle, so the
+     * sink-owned attachments, sampled images, framebuffer views, buffers and shader resources
+     * are destroyed in place instead of entering a retire queue that could outlive the device.
      */
     public void close() {
         destroyShaderResourcesIdle();
@@ -5009,7 +5009,6 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (this.closed) {
             return;
         }
-        this.closed = true;
         try {
             releaseSinkResourcesIdle();
             for (long sampler : this.samplerCache.values()) VK10.vkDestroySampler(this.device, sampler, null);
@@ -5060,14 +5059,15 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             this.samplerSetLayout = VK_NULL_HANDLE;
             this.uniformSetLayout = VK_NULL_HANDLE;
         } finally {
-            try {
-                if (this.attachmentSlab != null) {
-                    this.attachmentSlab.close();
-                }
-            } finally {
-                unregisterSinkSeats();
-            }
+            unregisterSinkSeats();
         }
+        // The slab backing may only be freed once every attachment that lives in it is gone: a
+        // completed release gets here, while a failure above leaves closed false so a later
+        // close() retries the remaining cleanup instead of treating the sink as closed.
+        if (this.attachmentSlab != null) {
+            this.attachmentSlab.close();
+        }
+        this.closed = true;
     }
 
     /**
@@ -5076,26 +5076,37 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * name them, so each view, image, slab range and buffer is released before the slab closes.
      */
     private void releaseSinkResourcesIdle() {
-        if (this.pendingComputeCmd != null) {
-            flushPendingCompute();
+        // Teardown never submits fresh GPU work: a pending compute recording is discarded with
+        // its output, so the context-delete callback cannot reach requireUsable() through
+        // endCommands and abort the device teardown on an already-unusable context.
+        VkCommandBuffer pendingCompute = this.pendingComputeCmd;
+        this.pendingComputeCmd = null;
+        this.frameRecordingOpener = null;
+        this.pendingImmediateFlush = null;
+        if (pendingCompute != null) {
+            this.context.facet$discardUnsubmittedCommands(pendingCompute);
         }
         for (long framebufferId : this.framebuffers.keySet().toLongArray()) {
-            FboRec fbo = this.framebuffers.remove(framebufferId);
+            FboRec fbo = this.framebuffers.get(framebufferId);
             if (fbo != null) {
                 destroyFramebufferViewsIdle(fbo);
             }
+            this.framebuffers.remove(framebufferId);
         }
         for (long textureId : this.textureRecs.keySet().toLongArray()) {
-            TextureRec rec = this.textureRecs.remove(textureId);
+            TextureRec rec = this.textureRecs.get(textureId);
             if (rec == null) {
                 continue;
             }
             if (rec.sampled != null) {
                 rec.sampled.destroy();
+                rec.sampled = null;
             }
             if (rec.depth != null) {
                 destroyAttachmentIdle(rec.depth);
+                rec.depth = null;
             }
+            this.textureRecs.remove(textureId);
         }
         for (int i = 0; i < this.heldEntryPool.length; i++) {
             HeldMainDrawEntry entry = this.heldEntryPool[i];
@@ -5106,15 +5117,14 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         }
         this.heldEntryPoolSize = 0;
         for (long bufferId : this.buffers.keySet().toLongArray()) {
-            BufferRec rec = this.buffers.remove(bufferId);
+            BufferRec rec = this.buffers.get(bufferId);
             if (rec != null && rec.buffer != null) {
                 rec.buffer.delete();
+                rec.buffer = null;
             }
+            this.buffers.remove(bufferId);
         }
         java.util.Arrays.fill(this.scratchBlockGuests, null);
-        this.pendingComputeCmd = null;
-        this.frameRecordingOpener = null;
-        this.pendingImmediateFlush = null;
         endHeldMainRendering(null);
     }
 
@@ -5123,9 +5133,12 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (this.device == null) {
             return;
         }
-        for (long view : fbo.colorViews) {
+        long[] views = fbo.colorViews;
+        for (int i = 0; i < views.length; i++) {
+            long view = views[i];
             if (view != VK_NULL_HANDLE) {
                 VK10.vkDestroyImageView(this.device, view, null);
+                views[i] = VK_NULL_HANDLE;
             }
         }
     }

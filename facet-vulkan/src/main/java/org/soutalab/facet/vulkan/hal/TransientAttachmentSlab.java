@@ -189,10 +189,11 @@ public final class TransientAttachmentSlab implements AutoCloseable {
 
     @Override
     public synchronized void close() {
-        for (Segment segment : this.segments) {
+        while (!this.segments.isEmpty()) {
+            Segment segment = this.segments.get(0);
             this.backing.free(segment.memory);
+            this.segments.remove(0);
         }
-        this.segments.clear();
         this.liveAllocations = 0;
     }
 

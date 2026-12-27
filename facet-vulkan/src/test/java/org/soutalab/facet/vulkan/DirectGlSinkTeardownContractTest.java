@@ -7,6 +7,7 @@ import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
 import java.io.IOException;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -17,8 +18,10 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -41,6 +44,8 @@ class DirectGlSinkTeardownContractTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/CopyReadSide.java";
     private static final String ADAPTER =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java";
+    private static final String CONTEXT =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanContext.java";
 
     private static final class RecordingBacking implements TransientAttachmentSlab.Backing {
         final List<Long> allocated = new ArrayList<>();
@@ -83,6 +88,18 @@ class DirectGlSinkTeardownContractTest {
         heldPool[0] = newHeldEntry(sink);
         setField(sink, "heldEntryPoolSize", 1);
 
+        Method release = VulkanDirectGlSink.class.getDeclaredMethod("releaseSinkResourcesIdle");
+        release.setAccessible(true);
+        release.invoke(sink);
+
+        assertEquals(0, slab.liveAllocations(),
+                "releaseSinkResourcesIdle returns every attachment before the slab closes");
+        assertEquals(1, backing.live.size(), "the slab backing stays open until close()");
+        assertTrue(textureRecs.isEmpty(), "releaseSinkResourcesIdle releases texture attachments");
+        assertTrue(framebuffers.isEmpty(), "releaseSinkResourcesIdle releases framebuffer views");
+        assertNull(heldPool[0], "releaseSinkResourcesIdle clears held draw pool entries");
+        assertEquals(0, ((Integer) getField(sink, "heldEntryPoolSize")).intValue());
+
         sink.close();
 
         assertEquals(0, slab.liveAllocations(), "close returns every attachment slab acquisition");
@@ -98,6 +115,73 @@ class DirectGlSinkTeardownContractTest {
         sink.close();
         assertEquals(freesAfterFirstClose, backing.freed.size(), "a second close is a no-op");
         assertEquals(0, slab.liveAllocations());
+    }
+
+    @Test
+    void closeStaysRetryableAfterASlabFreeFailure() throws Exception {
+        List<Long> allocated = new ArrayList<>();
+        List<Long> freed = new ArrayList<>();
+        Set<Long> live = new LinkedHashSet<>();
+        boolean[] failFirstFree = {true};
+        TransientAttachmentSlab.Backing backing = new TransientAttachmentSlab.Backing() {
+            private long next = 1L;
+
+            @Override
+            public synchronized long allocate(long bytes) {
+                long handle = this.next++;
+                allocated.add(handle);
+                live.add(handle);
+                return handle;
+            }
+
+            @Override
+            public synchronized void free(long handle) {
+                if (failFirstFree[0]) {
+                    failFirstFree[0] = false;
+                    throw new IllegalStateException("injected slab free failure");
+                }
+                assertTrue(live.remove(handle), "each backing segment is freed at most once");
+                freed.add(handle);
+            }
+        };
+        TransientAttachmentSlab slab = new TransientAttachmentSlab(backing);
+        VulkanDirectGlSink sink = new VulkanDirectGlSink(newContext(), null, slab);
+        TransientAttachmentSlab.Allocation allocation = slab.acquire(1024L, 256L);
+        mapField(sink, "textureRecs").put(77L, newTextureRec(newAttachment(allocation)));
+
+        assertThrows(IllegalStateException.class, sink::close,
+                "the injected backing failure propagates from the first close");
+        assertEquals(0, slab.liveAllocations(),
+                "the attachment is released before the slab close that failed");
+        assertEquals(1, live.size(), "the slab backing is still live after the failed free");
+        assertFalse((Boolean) getField(sink, "closed"),
+                "a failed teardown does not latch closed");
+
+        sink.close();
+        assertEquals(0, slab.liveAllocations());
+        assertTrue(live.isEmpty(), "the retry frees the slab backing");
+        assertEquals(allocated, freed, "the backing is freed exactly once on the successful retry");
+        assertTrue((Boolean) getField(sink, "closed"),
+                "closed latches only after the complete teardown");
+
+        int frees = freed.size();
+        sink.close();
+        assertEquals(frees, freed.size(), "close is idempotent after the retry completes");
+    }
+
+    @Test
+    void contextTeardownGuardsTheDirectGlCallback() throws IOException {
+        String context = read(CONTEXT);
+        String guarded = region(context,
+                "if (ringDrained && this.directGlTeardown != null) {",
+                "if (ringDrained && this.vanillaPostTeardown != null) {");
+        assertTrue(guarded.contains("this.directGlTeardown = null;"),
+                "the callback seat clears before it runs");
+        assertTrue(guarded.contains("try {"), "context delete guards the direct-GL teardown callback");
+        assertTrue(guarded.contains("catch (RuntimeException | LinkageError failure)"),
+                "a failing direct-GL callback does not abort context delete");
+        assertTrue(guarded.contains("continuing context delete"),
+                "the failure is reported while teardown continues");
     }
 
     @Test
@@ -172,8 +256,13 @@ class DirectGlSinkTeardownContractTest {
         assertTrue(destroy.contains("if (this.closed)"), "teardown is guarded against a second run");
         assertTrue(destroy.contains("releaseSinkResourcesIdle();"),
                 "resource attachments, framebuffers, held draws and buffers release before shader resources");
+        assertTrue(destroy.indexOf("this.closed = true;") > destroy.indexOf("releaseSinkResourcesIdle();"),
+                "closed latches only after the release and shader teardown succeed");
         assertTrue(destroy.contains("this.attachmentSlab.close();"),
                 "the attachment slab closes after the sink-owned attachments release");
+        assertTrue(destroy.indexOf("this.attachmentSlab.close();")
+                        > destroy.indexOf("releaseSinkResourcesIdle();"),
+                "the attachment slab closes only after the release completes");
         assertTrue(destroy.contains("unregisterSinkSeats();"),
                 "static converter seats clear in the teardown finally");
         String release = region(sink, "private void releaseSinkResourcesIdle() {",
@@ -190,6 +279,28 @@ class DirectGlSinkTeardownContractTest {
         assertTrue(release.contains("this.buffers.keySet().toLongArray()"),
                 "every sink buffer record is walked");
         assertTrue(release.contains("rec.buffer.delete()"), "sink buffers release at teardown");
+        assertFalse(release.contains("flushPendingCompute()"),
+                "teardown never submits pending compute work from the context-delete callback");
+        assertTrue(release.contains("facet$discardUnsubmittedCommands("),
+                "a pending compute recording is dropped without submitting");
+
+        String framebufferDestroy = region(sink,
+                "private void destroyFramebufferViewsIdle(FboRec fbo) {",
+                "private void destroyAttachmentIdle(AttachmentImage attachment) {");
+        assertTrue(framebufferDestroy.contains("VK10.vkDestroyImageView(this.device, view, null)"),
+                "framebuffer teardown destroys its colour views");
+        String attachmentDestroy = region(sink,
+                "private void destroyAttachmentIdle(AttachmentImage attachment) {",
+                "/** Clears the static converter seats");
+        assertTrue(attachmentDestroy.contains(
+                        "VK10.vkDestroyImageView(this.device, attachment.sampleView(), null)"),
+                "attachment teardown destroys the sample view");
+        assertTrue(attachmentDestroy.contains(
+                        "VK10.vkDestroyImageView(this.device, attachment.view(), null)"),
+                "attachment teardown destroys the attachment view");
+        assertTrue(attachmentDestroy.contains(
+                        "VK10.vkDestroyImage(this.device, attachment.image(), null)"),
+                "attachment teardown destroys the attachment image");
     }
 
     @Test
