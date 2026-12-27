@@ -727,7 +727,8 @@ public final class ModGlslTranslator {
             throw new IllegalArgumentException("a stage has no source");
         }
         computeSource = withoutNulTerminator(computeSource, "compute");
-        String body = renameReserved(strip(computeSource), modernDialect(computeSource));
+        String computeScan = commentBlanked(computeSource);
+        String body = renameReserved(stripDirectives(computeScan), modernDialect(computeScan));
         body = renameBuiltinCollidingFunctions(body);
         // The compute entry is a direct route, so struct definitions are extracted and
         // hoisted exactly as on the direct pair route (see extractStructDefinitions).
@@ -952,10 +953,13 @@ public final class ModGlslTranslator {
         vertexSource = withoutNulTerminator(vertexSource, "vertex");
         fragmentSource = withoutNulTerminator(fragmentSource, "fragment");
         geometrySource = withoutNulTerminator(geometrySource, "geometry");
-        String vertex = renameReserved(strip(vertexSource), modernDialect(vertexSource));
-        String fragment = renameReserved(strip(fragmentSource), modernDialect(fragmentSource));
+        String vertexScan = commentBlanked(vertexSource);
+        String fragmentScan = commentBlanked(fragmentSource);
+        String geometryScan = geometrySource == null ? null : commentBlanked(geometrySource);
+        String vertex = renameReserved(stripDirectives(vertexScan), modernDialect(vertexScan));
+        String fragment = renameReserved(stripDirectives(fragmentScan), modernDialect(fragmentScan));
         String geometry = geometrySource == null ? null
-                : renameReserved(strip(geometrySource), modernDialect(geometrySource));
+                : renameReserved(stripDirectives(geometryScan), modernDialect(geometryScan));
         vertex = renameBuiltinCollidingFunctions(vertex);
         fragment = renameBuiltinCollidingFunctions(fragment);
         if (geometry != null) {
@@ -2758,12 +2762,17 @@ public final class ModGlslTranslator {
             "centroid", "flat", "layout", "superp", "in", "out");
     private static final String RENAMED = "facet_r_";
 
-    /** {@return whether the source declares a {@code #version} of the modern dialect (300 or above)}. */
-    private static boolean modernDialect(String source) {
-        if (source == null) {
+    /**
+     * {@return whether the comment-blanked source declares a {@code #version} of the modern dialect
+     * (300 or above)}. Scanning the comment-blanked text keeps a {@code #version} mentioned inside a
+     * line or block comment from selecting the modern reserved-word set for a legacy program, which
+     * would then leave names such as {@code texture} unrenamed for GLSL 450 to refuse.
+     */
+    private static boolean modernDialect(String commentBlanked) {
+        if (commentBlanked == null) {
             return false;
         }
-        Matcher m = VERSION_NUMBER.matcher(source);
+        Matcher m = VERSION_NUMBER.matcher(commentBlanked);
         return m.find() && Integer.parseInt(m.group(1)) >= 300;
     }
 
@@ -3110,7 +3119,7 @@ public final class ModGlslTranslator {
         if (source == null) {
             return "";
         }
-        String cleaned = VERSION.matcher(stripComments(source.replace("\r\n", "\n"))).replaceAll("");
+        String cleaned = VERSION.matcher(commentBlanked(source)).replaceAll("");
         byte[] activity = conditionalActivity(cleaned, true);
         java.util.Map<String, String> inForce = new java.util.LinkedHashMap<>();
         java.util.regex.Matcher matcher = EXTENSION_DECLARATION.matcher(cleaned);
@@ -3148,11 +3157,23 @@ public final class ModGlslTranslator {
 
     /** Public for the converter program machine's fallback stage heuristic, which reads the same cleaned text. */
     public static String strip(String source) {
-        if (source == null) {
+        return stripDirectives(commentBlanked(source));
+    }
+
+    /**
+     * {@return the source with comments blanked and CRLF normalised}, the text every scan pass reads.
+     * A null source stays null so {@link #stripDirectives} keeps {@link #strip}'s refusal.
+     */
+    private static String commentBlanked(String source) {
+        return source == null ? null : stripComments(source.replace("\r\n", "\n"));
+    }
+
+    /** {@return the comment-blanked text with {@code #version} and {@code #extension} lines removed}. */
+    private static String stripDirectives(String commentBlanked) {
+        if (commentBlanked == null) {
             throw new IllegalArgumentException("a stage has no source");
         }
-        String s = stripComments(source.replace("\r\n", "\n"));
-        s = VERSION.matcher(s).replaceAll("");
+        String s = VERSION.matcher(commentBlanked).replaceAll("");
         return EXTENSION.matcher(s).replaceAll("");
     }
 
