@@ -372,7 +372,9 @@ public final class PortalRingTrace {
             String className = stack[i].getClassName();
             if (!className.equals(NativeTextureBindings.class.getName())
                     && !className.equals(PortalRingTrace.class.getName())) {
-                caller = className.replaceAll(".*\\.", "") + "." + stack[i].getMethodName();
+                StringBuilder name = new StringBuilder();
+                appendSimpleClassName(name, className);
+                caller = name.append('.').append(stack[i].getMethodName()).toString();
                 break;
             }
         }
@@ -381,6 +383,31 @@ public final class PortalRingTrace {
             bindRing[bindRingNext] = "tick=" + animTick + " " + event + " by=" + caller;
             bindRingNext = (bindRingNext + 1) % BIND_RING_SIZE;
         }
+    }
+
+    /**
+     * Appends a class name with its package stripped, exactly as the
+     * {@code replaceAll(".*\\.", "")} this replaced ruled: within each
+     * line-terminator-separated segment (the regex dot never crosses one),
+     * everything through the last dot drops, a segment with no dot keeps
+     * whole, and the terminators themselves stay. Scanning the bounds and
+     * appending in place avoids compiling that regex and copying the name
+     * for every armed binding event.
+     */
+    static void appendSimpleClassName(StringBuilder out, String className) {
+        int segmentStart = 0;
+        int lastDot = -1;
+        for (int i = 0; i < className.length(); i++) {
+            char c = className.charAt(i);
+            if (c == '.') {
+                lastDot = i;
+            } else if (c == '\n' || c == '\r' || c == '\u0085' || c == '\u2028' || c == '\u2029') {
+                out.append(className, lastDot >= segmentStart ? lastDot + 1 : segmentStart, i + 1);
+                segmentStart = i + 1;
+                lastDot = -1;
+            }
+        }
+        out.append(className, lastDot >= segmentStart ? lastDot + 1 : segmentStart, className.length());
     }
 
     private static String bindRingDumpLocked() {
