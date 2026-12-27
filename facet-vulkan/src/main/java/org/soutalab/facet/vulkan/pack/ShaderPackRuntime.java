@@ -20,6 +20,7 @@ import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.shader.compiler.FacetPackCompiler;
 import org.soutalab.facet.shader.compiler.CompiledShaderPack;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
+import org.soutalab.facet.shader.shaderpack.DimensionId;
 import org.soutalab.facet.shader.shaderpack.ShaderPack;
 import org.soutalab.facet.shader.texture.AtlasPbrCompanionSource;
 import org.soutalab.facet.shader.shaderpack.discovery.ShaderpackDirectoryManager;
@@ -166,6 +167,15 @@ public final class ShaderPackRuntime {
      * state, not pack-selection state, so {@link #deactivate()} keeps it.
      */
     private String activeDimensionName = "overworld";
+    /**
+     * The dimension whose recompile failed (#6881), or null when no dimension
+     * failure is pending. Set only by {@link #noteDimension(String)} and
+     * {@link #retryFailedDimension(String)}; cleared by a successful activation,
+     * {@link #deactivate()} (pack switch / packs off) and explicit option apply.
+     * When the world moves to another dimension this lets the runtime reactivate
+     * the selected pack without polling the same failing dimension.
+     */
+    private String failedDimensionName;
     private PackFrameExecutor executor;
     /** The device the live executor was built on; its destruction is retired against it. */
     private long executorDevice;
@@ -628,6 +638,7 @@ public final class ShaderPackRuntime {
             this.activePackName = packName;
             this.activePackShadersRoot = shadersRoot;
             this.activeDimensionName = dimension;
+            this.failedDimensionName = null;
             this.frameAttempts = 0L;
             this.faultInjectAt = faultInjectAtFromProperty(
                     System.getProperty("facet.vulkan.packFaultInject"));
@@ -782,6 +793,25 @@ public final class ShaderPackRuntime {
         return activeDimensionName;
     }
 
+    /** The dimension whose recompile last failed, or null when none is pending. */
+    public String failedDimensionName() {
+        return failedDimensionName;
+    }
+
+    /**
+     * Whether two dimension names denote the same dimension. Known vanilla
+     * spellings and aliases fold onto their canonical key ("overworld" and
+     * "minecraft:overworld"), while custom dimension names are compared as
+     * supplied; the stored dimension names keep the caller's spelling.
+     */
+    public static boolean sameDimensionName(String first, String second) {
+        if (first == null || second == null) {
+            return first == second;
+        }
+        return first.equals(second)
+                || DimensionId.canonicalize(first).equals(DimensionId.canonicalize(second));
+    }
+
     /**
      * Supplies the world's current dimension (R-203: dimension switching was
      * unwired - every pack compiled for the overworld and stayed there). When
@@ -796,8 +826,13 @@ public final class ShaderPackRuntime {
      *         requirements)
      */
     public boolean noteDimension(String dimensionName) {
-        if (compiledPack == null || activePackName == null || dimensionName == null
-                || dimensionName.equals(activeDimensionName)) {
+        if (dimensionName == null) {
+            return false;
+        }
+        if (compiledPack == null || activePackName == null) {
+            return retryFailedDimension(dimensionName);
+        }
+        if (dimensionName.equals(activeDimensionName)) {
             return false;
         }
         String compiledFolder = compiledPack.sourcePack().folderForDimension(activeDimensionName);
@@ -811,7 +846,43 @@ public final class ShaderPackRuntime {
         }
         ShaderLogger.LOGGER.info("Shader pack '{}': dimension {} -> {}, recompiling",
                 activePackName, activeDimensionName, dimensionName);
-        return activate(activePackName, dimensionName);
+        String packName = activePackName;
+        boolean activated = activate(packName, dimensionName);
+        if (!activated && machine.state() == PackActivationMachine.State.COMPILE_FAILED) {
+            failedDimensionName = dimensionName;
+        }
+        return activated;
+    }
+
+    /**
+     * Failed-dimension recovery (#6881): reactivates the selected pack for
+     * {@code dimensionName} when its last dimension recompile failed in a
+     * different dimension. A failure in the same dimension is never retried
+     * here - that stays the job of the explicit re-selection and the
+     * file-change fingerprint retry, so an unchanged failing dimension cannot
+     * poll. Alias spellings of the same vanilla dimension ("overworld" and
+     * "minecraft:overworld") count as the same dimension. The retry uses the
+     * applied/persisted option overrides exactly like every other automatic
+     * recompile, leaving pending menu edits pending.
+     *
+     * @return true when the pack recompiled and is now active for the dimension
+     */
+    public boolean retryFailedDimension(String dimensionName) {
+        if (dimensionName == null || compiledPack != null || activePackName != null
+                || failedDimensionName == null || sameDimensionName(dimensionName, failedDimensionName)
+                || machine.state() != PackActivationMachine.State.COMPILE_FAILED) {
+            return false;
+        }
+        String packName = machine.selectedName();
+        if (packName == null || packName.isEmpty()) {
+            failedDimensionName = null;
+            return false;
+        }
+        boolean activated = activate(packName, dimensionName);
+        if (!activated && machine.state() == PackActivationMachine.State.COMPILE_FAILED) {
+            failedDimensionName = dimensionName;
+        }
+        return activated;
     }
 
     /**
@@ -846,6 +917,7 @@ public final class ShaderPackRuntime {
         }
         activePackName = null;
         activePackShadersRoot = null;
+        failedDimensionName = null;
     }
 
     /**
