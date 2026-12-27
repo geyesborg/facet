@@ -50,6 +50,10 @@ public final class McPatcherRuntime {
 
     private static volatile List<CitRule> citRules = List.of();
     private static volatile CustomColors customColors;
+    // Warn-once latch for the grid-format vanilla fallback (#2742):
+    // reset on every install/clear so each pack warns at most once,
+    // however many blocks hit the unavailable-input path.
+    private static volatile boolean gridFallbackWarned;
 
     private McPatcherRuntime() {}
 
@@ -59,6 +63,7 @@ public final class McPatcherRuntime {
         // previous pack's sorted rule memo must be dropped explicitly.
         CitMatcher.clearMemo();
         customColors = null;
+        gridFallbackWarned = false;
         // Pack removal restores the captured vanilla map/dye tables
         // exactly (#2730); clear() runs at every atlas reload start,
         // so a failed scan after it also leaves vanilla in place.
@@ -78,6 +83,7 @@ public final class McPatcherRuntime {
         CitMatcher.clearMemo();
         CustomColors colors = index.customColors();
         customColors = colors;
+        gridFallbackWarned = false;
         // Reload-time map.*/dye.* table swap (#2730): validated as a
         // whole before any entry is written; a failed application
         // restores vanilla and names every entry it could not write,
@@ -204,6 +210,13 @@ public final class McPatcherRuntime {
             return colors.lilypad();
         }
         if (world == null || pos == null) {
+            // Grid colours need a biome id and height, so the
+            // held/inventory form falls back to vanilla (#2742
+            // ruling: vanilla, warned once per pack, never climate
+            // sampling). Only a governed channel counts as a hit.
+            if (colors.isGridFormat() && channelFor(state) != null) {
+                warnGridFallbackOnce("no world/position");
+            }
             return vanilla;
         }
         CustomColors.Channel channel = channelFor(state);
@@ -217,8 +230,24 @@ public final class McPatcherRuntime {
                 ? pos.down() : pos;
         Biome biome = world.getBiome(biomePos);
         String biomeName = biome.getRegistryName() == null ? null : biome.getRegistryName().toString();
+        if (colors.isGridFormat()) {
+            int biomeId = Biome.getIdForBiome(biome);
+            if (biomeId < 0) {
+                warnGridFallbackOnce("biome " + biomeName + " has no era biome id");
+            }
+            return colors.resolveGrid(channel, biomeName, biomeId,
+                    biomePos.getY(), vanilla);
+        }
         return colors.resolve(channel, biomeName,
                 biome.getTemperature(biomePos), biome.getRainfall(), vanilla);
+    }
+
+    private static void warnGridFallbackOnce(String reason) {
+        if (!gridFallbackWarned) {
+            gridFallbackWarned = true;
+            LOGGER.warn("Custom Colors: palette.format=grid colour unavailable ({}); "
+                    + "falling back to vanilla for those blocks", reason);
+        }
     }
 
     /**
