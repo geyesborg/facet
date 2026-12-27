@@ -1737,6 +1737,9 @@ final class PackAttachments implements AutoCloseable {
      * keeps the prior layout's source stage/access masks for synchronization while declaring
      * {@code oldLayout = VK_IMAGE_LAYOUT_UNDEFINED}, letting Mesa ANV / RADV discard prior
      * colour and CCS/DCC aux contents without a decompress/resolve before full-screen overwrite.
+     * Callers must only pass {@code discardPrevious = true} for a colour attachment the pass
+     * statically overwrites; an output the fragment module does not write must preserve its
+     * previous layout and contents ({@code PackFrameExecutor.shouldDiscardPreviousAttachment}).
      */
     void transitionToAttachment(VkCommandBuffer cmd, String name, boolean alternate,
                                 boolean discardPrevious) {
