@@ -1655,7 +1655,14 @@ public final class SectionMesher {
             emitLiquidBlock(snapshot, data, out, x, y, z, i, state, snapshot.tintAt(i, 0));
             return;
         }
-        int count = data.generalQuadCount(state);
+        // Pin one state row / quad slice reference for the whole cell: eviction or
+        // repopulation elsewhere cannot clear or replace it while this cell emits.
+        boolean pinnedForgeRow = data instanceof ForgeBlockFaceData;
+        ForgeBlockFaceData.StateQuads pinnedQuads = pinnedForgeRow
+                ? ((ForgeBlockFaceData) data).pinGeneralQuads(state) : null;
+        int count = pinnedForgeRow
+                ? (pinnedQuads == null ? 0 : pinnedQuads.count)
+                : data.generalQuadCount(state);
         // A dynamic-model state (R-143) pools no quads: its geometry is the
         // per-cell records the scanner captured from the extended state into the
         // snapshot. The records carry the pool layout, so everything below -
@@ -1670,7 +1677,10 @@ public final class SectionMesher {
         int stateLayer = data.layer(state);
         boolean liquid = data.isLiquid(state);
         int firstQuad = 0;
-        int[] variants = dynamic ? null : data.generalVariants(state);
+        int[] variants = dynamic ? null
+                : pinnedForgeRow
+                ? (pinnedQuads == null ? null : pinnedQuads.variants)
+                : data.generalVariants(state);
         if (variants != null) {
             int variant = positionPick(snapshot, x - 1, y - 1, z - 1) % (variants.length / 2);
             firstQuad = variants[variant * 2];
@@ -1689,6 +1699,11 @@ public final class SectionMesher {
                 // The snapshot record carries no no-greedy flag; the state's own
                 // row answers it, as readGeneralQuad answers it for pooled quads.
                 quadView.noGreedyWhenPack = data.noGreedyWhenPack(state);
+            } else if (pinnedForgeRow) {
+                if (pinnedQuads != null) {
+                    pinnedQuads.readInto(q, quadView);
+                }
+                quadView.noGreedyWhenPack = data.noGreedyWhenPack(state);
             } else {
                 data.readGeneralQuad(state, q, quadView);
             }
@@ -1706,7 +1721,10 @@ public final class SectionMesher {
             // blending the same translucent quad twice is not the same as once -
             // and the mask is never consulted for the per-cell dynamic records
             // (their geometry is not a function of the state).
-            if (!dynamic && data.generalQuadDuplicate(state, q)
+            boolean duplicate = !dynamic && (pinnedForgeRow
+                    ? pinnedQuads != null && pinnedQuads.isDuplicate(q)
+                    : data.generalQuadDuplicate(state, q));
+            if (duplicate
                     && SpecialFaceCullRules.duplicateDroppable(
                             data.isTranslucent(state), quadView.alpha)) {
                 noteEmittedGeneral(state, quadView.textureIndex, false);
