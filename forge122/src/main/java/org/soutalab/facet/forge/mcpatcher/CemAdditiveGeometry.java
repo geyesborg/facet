@@ -53,11 +53,11 @@ import org.soutalab.facet.core.cem.CemVariableType;
  * quads with the authored face rectangles, identifying each vanilla quad's
  * face by its plane and keeping the vanilla vertex order and UV corner
  * assignment; float dimensions are preserved by remapping the corner
- * coordinates. A face with no authored UV is collapsed to zero area (not
- * drawn). A sprite is the depth-1 extruded image of {@code cem_part.txt}: the
- * front face carries the whole authored rectangle, the back face the same
- * rectangle flipped so the image reads correctly from behind, and the side
- * faces the corresponding one-pixel edge strips.</p>
+ * coordinates and the cube's public corner metadata. A face with no authored UV
+ * is collapsed to zero area (not drawn). A sprite is the depth-1 extruded image
+ * of {@code cem_part.txt}: the front face carries the whole authored rectangle,
+ * the back face the same rectangle flipped so the image reads correctly from
+ * behind, and the side faces the corresponding one-pixel edge strips.</p>
  */
 public final class CemAdditiveGeometry {
 
@@ -299,7 +299,8 @@ public final class CemAdditiveGeometry {
      * {@link ModelBox} so quad order, winding and UV corner assignment are the
      * game's own, identifies each quad's face by its plane, remaps the corner
      * coordinates onto the float dimensions (the vanilla constructor takes
-     * integer dimensions), and reassigns the face rectangle. A {@code null}
+     * integer dimensions), reassigns the face rectangle, and restores the
+     * public corner metadata to the authored float extents. A {@code null}
      * rectangle collapses the face to zero area: authored as not drawn.
      */
     private static ModelBox rebuiltCube(ModelRenderer renderer, CemPart part,
@@ -366,6 +367,11 @@ public final class CemAdditiveGeometry {
                 quads[i] = quad;
             }
         }
+        // The constructor's public corner metadata comes from the integer base
+        // spans; restore the authored float extents (before sizeAdd, as vanilla
+        // records them) so ModelBox consumers such as LayerArrow sample inside
+        // the authored box instead of the ceil-rounded one.
+        setAuthoredPos(cube, x, width, y, height, z, depth);
         return cube;
     }
 
@@ -429,6 +435,8 @@ public final class CemAdditiveGeometry {
 
     private static volatile Field quadListField;
 
+    private static volatile Field[] posFields;
+
     private static TexturedQuad[] quadsOf(ModelBox box) {
         Field field = quadListField;
         if (field == null) {
@@ -443,7 +451,49 @@ public final class CemAdditiveGeometry {
     }
 
     private static Field resolveQuadListField() {
-        for (String name : new String[] {"quadList", "field_78254_i"}) {
+        return resolveField("quadList", "field_78254_i");
+    }
+
+    /**
+     * Moves a rebuilt cube's public corner metadata from the integer base
+     * spans the vanilla constructor recorded onto the authored float extents.
+     * The fields are final, so they are written through the accessible fields
+     * the same way {@code quadList} is reached above; production SRG names are
+     * tried after the dev names.
+     */
+    private static void setAuthoredPos(ModelBox cube, float x, float width,
+            float y, float height, float z, float depth) {
+        Field[] fields = posFields;
+        if (fields == null) {
+            fields = resolvePosFields();
+            posFields = fields;
+        }
+        try {
+            // Order matches resolvePosFields: posX1, posY1, posZ1, posX2, posY2, posZ2.
+            fields[0].setFloat(cube, x);
+            fields[1].setFloat(cube, y);
+            fields[2].setFloat(cube, z);
+            fields[3].setFloat(cube, x + width);
+            fields[4].setFloat(cube, y + height);
+            fields[5].setFloat(cube, z + depth);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException("ModelBox position metadata write failed", e);
+        }
+    }
+
+    private static Field[] resolvePosFields() {
+        Field[] fields = new Field[6];
+        fields[0] = resolveField("posX1", "field_78252_a");
+        fields[1] = resolveField("posY1", "field_78250_b");
+        fields[2] = resolveField("posZ1", "field_78251_c");
+        fields[3] = resolveField("posX2", "field_78248_d");
+        fields[4] = resolveField("posY2", "field_78249_e");
+        fields[5] = resolveField("posZ2", "field_78246_f");
+        return fields;
+    }
+
+    private static Field resolveField(String... names) {
+        for (String name : names) {
             try {
                 Field field = ModelBox.class.getDeclaredField(name);
                 field.setAccessible(true);
@@ -453,6 +503,7 @@ public final class CemAdditiveGeometry {
                 // as the static block-entity harvest already does for this field.
             }
         }
-        throw new IllegalStateException("ModelBox.quadList not found under any known name");
+        throw new IllegalStateException(
+                "ModelBox." + names[0] + " not found under any known name");
     }
 }

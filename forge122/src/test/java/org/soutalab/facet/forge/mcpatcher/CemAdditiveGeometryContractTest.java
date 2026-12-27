@@ -176,6 +176,11 @@ class CemAdditiveGeometryContractTest {
         CemAdditiveGeometry.ensureAttached(model, program, parts(model));
         ModelRenderer hat = model.bipedHead.childModels.get(before);
 
+        // Per-face box and sprite: ModelBox corner metadata tracks the authored
+        // float extents (not the ceil-rounded base cube).
+        assertBoxBounds(hat.cubeList.get(0), 0.0, 2.5, 0.0, 2.0, 0.0, 2.0);
+        assertBoxBounds(hat.cubeList.get(1), 0.0, 4.0, -4.0, 0.0, 0.0, 1.0);
+
         // Per-face box: the north (front, -z) quad carries the authored
         // rectangle, the south quad its own, and an unauthored face collapses.
         TexturedQuad[] boxQuads = quadsOf(hat.cubeList.get(0));
@@ -238,6 +243,13 @@ class CemAdditiveGeometryContractTest {
         CemAdditiveGeometry.ensureAttached(model, program, parts(model));
         ModelRenderer hat = model.bipedHead.childModels.get(before);
 
+        // ModelBox metadata keeps the authored float bounds, without the
+        // base-span ceil and without sizeAdd (matching vanilla's own fields).
+        assertBoxBounds(hat.cubeList.get(0), 0.25, 0.75, 1.0, 2.0, -1.0, 0.0);
+        assertBoxBounds(hat.cubeList.get(1), 0.0, 0.5, 0.0, 0.5, 0.0, 0.5);
+        assertBoxBounds(hat.cubeList.get(2), 0.0, 0.5, 0.0, 0.5, 0.0, 0.5);
+        assertBoxBounds(hat.cubeList.get(3), 0.0, 0.0, 0.0, 1.0, 0.0, 1.0);
+
         // One sub-unit axis with a fractional origin.
         TexturedQuad[] oneAxis = quadsOf(hat.cubeList.get(0));
         TexturedQuad north = assertFaceBounds(oneAxis, 2, -1.0,
@@ -287,6 +299,7 @@ class CemAdditiveGeometryContractTest {
         int before = childCount(model.bipedHead);
         CemAdditiveGeometry.ensureAttached(model, program, parts(model));
         ModelRenderer hat = model.bipedHead.childModels.get(before);
+        assertBoxBounds(hat.cubeList.get(0), 0.0, 0.5, -4.0, -3.5, 0.0, 1.0);
         TexturedQuad[] quads = quadsOf(hat.cubeList.get(0));
 
         TexturedQuad front = assertFaceBounds(quads, 2, 0.0,
@@ -317,6 +330,7 @@ class CemAdditiveGeometryContractTest {
         int before = childCount(model.bipedHead);
         CemAdditiveGeometry.ensureAttached(model, program, parts(model));
         ModelRenderer hat = model.bipedHead.childModels.get(before);
+        assertBoxBounds(hat.cubeList.get(0), 1.0, 4.0, 2.0, 4.0, 3.0, 4.0);
         TexturedQuad[] quads = quadsOf(hat.cubeList.get(0));
 
         assertFaceBounds(quads, 2, 3.0, 1.0, 4.0, 2.0, 4.0, 3.0, 3.0);
@@ -325,6 +339,17 @@ class CemAdditiveGeometryContractTest {
         assertFaceBounds(quads, 0, 4.0, 4.0, 4.0, 2.0, 4.0, 3.0, 4.0);
         assertFaceBounds(quads, 1, 2.0, 1.0, 4.0, 2.0, 2.0, 3.0, 4.0);
         assertFaceBounds(quads, 1, 4.0, 1.0, 4.0, 4.0, 4.0, 3.0, 4.0);
+    }
+
+    private static void assertBoxBounds(ModelBox box,
+            double minX, double maxX, double minY, double maxY,
+            double minZ, double maxZ) {
+        assertEquals(minX, box.posX1, 1e-6, "box posX1");
+        assertEquals(maxX, box.posX2, 1e-6, "box posX2");
+        assertEquals(minY, box.posY1, 1e-6, "box posY1");
+        assertEquals(maxY, box.posY2, 1e-6, "box posY2");
+        assertEquals(minZ, box.posZ1, 1e-6, "box posZ1");
+        assertEquals(maxZ, box.posZ2, 1e-6, "box posZ2");
     }
 
     private static TexturedQuad assertFaceBounds(TexturedQuad[] quads, int axis, double plane,
