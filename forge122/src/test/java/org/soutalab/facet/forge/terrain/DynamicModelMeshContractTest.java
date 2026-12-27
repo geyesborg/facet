@@ -19,6 +19,9 @@ import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.init.Bootstrap;
 import net.minecraft.util.EnumBlockRenderType;
 import net.minecraft.util.EnumFacing;
+import net.minecraft.util.BlockRenderLayer;
+import net.minecraftforge.client.ForgeHooksClient;
+import net.minecraftforge.client.MinecraftForgeClient;
 import net.minecraftforge.common.property.ExtendedBlockState;
 import net.minecraftforge.common.property.IUnlistedProperty;
 import org.junit.jupiter.api.BeforeAll;
@@ -356,6 +359,40 @@ class DynamicModelMeshContractTest {
         net.minecraft.util.math.BlockPos pos = new net.minecraft.util.math.BlockPos(12, 70, -5);
         table(state).captureDynamicCell(new WorldSectionSnapshot(), 0, 0, state, model, null, pos);
         assertEquals(java.util.Set.of(net.minecraft.util.math.MathHelper.getPositionRandom(pos)), seeds);
+    }
+
+    @Test
+    void capturesCableAndFacadeInTheirOwnLayersAndRestoresTheCaller() throws Exception {
+        IBlockState state = new Block(Material.ROCK) {
+            @Override public boolean canRenderInLayer(IBlockState s, BlockRenderLayer layer) {
+                return true;
+            }
+        }.getDefaultState();
+        BakedQuad cable = quad(sprite("test:cable", 0, 0), -1, EnumFacing.UP, 127 << 8);
+        BakedQuad glass = quad(sprite("test:glass", 0, 0), 1, EnumFacing.UP, 127 << 8);
+        IBakedModel model = (IBakedModel) java.lang.reflect.Proxy.newProxyInstance(
+                IBakedModel.class.getClassLoader(), new Class<?>[] {IBakedModel.class},
+                (proxy, method, args) -> {
+                    if (method.getReturnType() != List.class) return true;
+                    if (args[1] != null) return List.of();
+                    BlockRenderLayer layer = MinecraftForgeClient.getRenderLayer();
+                    if (layer == BlockRenderLayer.CUTOUT) return List.of(cable);
+                    if (layer == BlockRenderLayer.TRANSLUCENT) return List.of(glass);
+                    return List.of();
+                });
+        WorldSectionSnapshot snapshot = new WorldSectionSnapshot();
+        BlockRenderLayer previous = MinecraftForgeClient.getRenderLayer();
+        try {
+            ForgeHooksClient.setRenderLayer(BlockRenderLayer.SOLID);
+            table(state).captureDynamicCell(snapshot, 0, 0, state, model, null,
+                    net.minecraft.util.math.BlockPos.ORIGIN);
+            assertEquals(BlockRenderLayer.SOLID, MinecraftForgeClient.getRenderLayer());
+            assertEquals(2, snapshot.dynamicQuadCount(0));
+            assertEquals(TerrainLayer.CUTOUT.ordinal(), snapshot.dynamicRenderLayer(0, 0, -1));
+            assertEquals(TerrainLayer.TRANSLUCENT.ordinal(), snapshot.dynamicRenderLayer(0, 1, -1));
+        } finally {
+            ForgeHooksClient.setRenderLayer(previous);
+        }
     }
 
     /** #2026: the capture asks the model's AO opt-out per cell, as BlockModelRenderer does. */

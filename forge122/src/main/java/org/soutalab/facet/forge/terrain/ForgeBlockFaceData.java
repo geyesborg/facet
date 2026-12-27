@@ -3567,6 +3567,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final FloatArrayList dynAtlasUvs = new FloatArrayList();
     private final IntArrayList dynNeedsCorrection = new IntArrayList();
     private final ByteArrayList dynCullFaces = new ByteArrayList();
+    private static final BlockRenderLayer[] MODEL_LAYERS = BlockRenderLayer.values();
+    private final ByteArrayList dynRenderLayers = new ByteArrayList();
     private final ByteArrayList dynLayerFaces = new ByteArrayList();
 
     // The capture's cost share, published for the driver's setup-statistics line:
@@ -3609,8 +3611,15 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                                 FloatList positions, IntList meta, IntList uvs,
                                 FloatList atlasUvs, IntList needsCorrection,
                                 ByteList cullFaces, ByteList layerFaces) {
+        return appendModelQuads(model, state, seed, sprites, positions, meta, uvs, atlasUvs,
+                needsCorrection, cullFaces, layerFaces, new QuadDedup());
+    }
+
+    private static int appendModelQuads(IBakedModel model, IBlockState state, long seed, AtlasSpriteIndex sprites,
+                                FloatList positions, IntList meta, IntList uvs,
+                                FloatList atlasUvs, IntList needsCorrection,
+                                ByteList cullFaces, ByteList layerFaces, QuadDedup dedup) {
         int written = 0;
-        QuadDedup dedup = new QuadDedup();
         for (BakedQuad quad : safeQuads(model, state, null, seed)) {
             if (dedup.firstOccurrence(quad)
                     && appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
@@ -3684,8 +3693,29 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             // BlockModelRenderer passes every model the cell's position seed, not only weighted
             // ones: a custom model may shape itself by it (Thaumcraft's crystals do).
             long seed = MathHelper.getPositionRandom(pos);
-            written = appendModelQuads(model, extended, seed, sprites, dynPositions, dynMeta,
-                    dynUvs, dynAtlasUvs, dynNeedsCorrection, dynCullFaces, dynLayerFaces);
+            dynRenderLayers.clear();
+            // Multipart models may emit the cable only in CUTOUT and a facade
+            // in another layer. Query each supported layer with the same seed.
+            BlockRenderLayer previous = net.minecraftforge.client.MinecraftForgeClient.getRenderLayer();
+            QuadDedup dedup = new QuadDedup();
+            try {
+                for (BlockRenderLayer layer : MODEL_LAYERS) {
+                    if (!state.getBlock().canRenderInLayer(state, layer)) {
+                        continue;
+                    }
+                    net.minecraftforge.client.ForgeHooksClient.setRenderLayer(layer);
+                    written += appendModelQuads(model, extended, seed, sprites, dynPositions, dynMeta,
+                            dynUvs, dynAtlasUvs, dynNeedsCorrection, dynCullFaces, dynLayerFaces, dedup);
+                    int bucket = layer == BlockRenderLayer.SOLID ? TerrainLayer.SOLID.ordinal()
+                            : layer == BlockRenderLayer.TRANSLUCENT ? TerrainLayer.TRANSLUCENT.ordinal()
+                            : TerrainLayer.CUTOUT.ordinal();
+                    while (dynRenderLayers.size() < written) {
+                        dynRenderLayers.add((byte) bucket);
+                    }
+                }
+            } finally {
+                net.minecraftforge.client.ForgeHooksClient.setRenderLayer(previous);
+            }
             if (written > 0) {
                 // The same post-pass the pool build runs, over the cell's local
                 // lists (its indices are list-relative by construction). Its
@@ -3704,7 +3734,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     // The AO-on default stands, as at table build.
                 }
                 snapshot.setDynamicCellQuads(cellIndex, dynPositions, dynMeta, dynUvs,
-                        dynCullFaces, dynLayerFaces, modelAo);
+                        dynCullFaces, dynLayerFaces, modelAo, dynRenderLayers);
                 // The state's tint-index set is discovered here, from the
                 // captured records - the table build must not query the model
                 // for it (see the fillRow bypass), and each record carries its

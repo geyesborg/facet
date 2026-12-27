@@ -89,6 +89,7 @@ public final class WorldSectionSnapshot {
     private int[] dynMeta = new int[0];
     private int[] dynUvs = new int[0];
     private byte[] dynCullFaces = new byte[0];
+    private byte[] dynRenderLayers = new byte[0];
     private byte[] dynLayerFaces = new byte[0];
     private int dynQuadTotal;
     private int[] dynCellOffset;
@@ -251,6 +252,17 @@ public final class WorldSectionSnapshot {
     public void setDynamicCellQuads(int index, FloatList positions, IntList meta,
                                     IntList uvs, ByteList cullFaces, ByteList layerFaces,
                                     boolean modelAmbientOcclusion) {
+        setDynamicCellQuads(index, positions, meta, uvs, cullFaces, layerFaces, modelAmbientOcclusion, null);
+    }
+
+    int dynamicRenderLayer(int index, int quad, int fallback) {
+        int layer = dynRenderLayers[dynCellOffset[index] + quad];
+        return layer < 0 ? fallback : layer;
+    }
+
+    void setDynamicCellQuads(int index, FloatList positions, IntList meta,
+                             IntList uvs, ByteList cullFaces, ByteList layerFaces,
+                             boolean modelAmbientOcclusion, ByteList renderLayers) {
         int count = cullFaces.size();
         if (count == 0) {
             return;
@@ -273,6 +285,7 @@ public final class WorldSectionSnapshot {
             dynMeta = Arrays.copyOf(dynMeta, capacity * 4);
             dynUvs = Arrays.copyOf(dynUvs, capacity * 4);
             dynCullFaces = Arrays.copyOf(dynCullFaces, capacity);
+            dynRenderLayers = Arrays.copyOf(dynRenderLayers, capacity);
             dynLayerFaces = Arrays.copyOf(dynLayerFaces, capacity);
         }
         dynCellOffset[index] = dynQuadTotal;
@@ -289,6 +302,7 @@ public final class WorldSectionSnapshot {
         }
         for (int k = 0; k < count; k++) {
             dynCullFaces[dynQuadTotal + k] = cullFaces.getByte(k);
+            dynRenderLayers[dynQuadTotal + k] = renderLayers == null ? (byte) -1 : renderLayers.getByte(k);
             dynLayerFaces[dynQuadTotal + k] = layerFaces.getByte(k);
         }
         dynQuadTotal = need;
