@@ -1617,16 +1617,22 @@ final class DirectGlResourceStore {
 
     /**
      * The exact recorded float for a pname, or GL's initial value when never set.
-     * One probe: {@code getOrDefault} answers the recorded value when present and
-     * the fallback when absent, which is the whole question here - a recorded
-     * value equal to the fallback answers the same either way, so no
-     * absent-vs-recorded distinction is needed (the sampler cross-ledger
-     * fallback and the max/base-level forwards keep it with a get-first
-     * probe and a {@code containsKey} only on a zero answer).
-     * The int parameters in {@link #samplerParamsOf} already read this way.
+     * One primitive probe on a recorded value: the texture float ledger's
+     * default return value is NaN, so only a NaN answer needs
+     * {@code containsKey} to tell a recorded NaN (which answers as recorded,
+     * bit-exact, like a recorded 0 or -0) from absent, which answers the
+     * fallback. fastutil 7.1 has no primitive {@code getOrDefault} override,
+     * so the previous shape was {@code Map}'s boxed default method -
+     * containsKey + get, both boxed - and measured slower than the
+     * containsKey + get it replaced (all-seats audit, seat 62: 0.846x
+     * normal, 0.690x absent-heavy).
      */
     private static float floatParamOr(DirectGlRecords.Texture rec, int pname, float fallback) {
-        return rec.floatParams.getOrDefault(pname, fallback);
+        float recorded = rec.floatParams.get(pname);
+        if (recorded == recorded || rec.floatParams.containsKey(pname)) {
+            return recorded;
+        }
+        return fallback;
     }
 
     /** Pushes a sampled image's sampler parameters to the sink, when they change or land. */
