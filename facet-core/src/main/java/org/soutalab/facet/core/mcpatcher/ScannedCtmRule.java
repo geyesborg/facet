@@ -14,18 +14,28 @@ import java.util.Objects;
  * {@code weight=} wins, alphabetical file order on a tie (the scanner
  * emits rules in that order; {@link CtmResolver} applies the weight).</p>
  */
-public record ScannedCtmRule(
-        CtmRule rule,
-        List<TileRef> tiles,
-        int repeatWidth,
-        int repeatHeight,
-        List<String> inferredMatchBlocks,
-        String propertiesPath,
-        List<Integer> metadata,
-        boolean cutoutOverlay,
-        boolean verticalFirst) {
+public final class ScannedCtmRule {
+    private static final ParsedBlockEntry[] EMPTY_ENTRIES = new ParsedBlockEntry[0];
+    private static final ParsedProperty[] NO_PROPERTIES = new ParsedProperty[0];
 
-    public ScannedCtmRule {
+    private final CtmRule rule;
+    private final List<TileRef> tiles;
+    private final int repeatWidth;
+    private final int repeatHeight;
+    private final List<String> inferredMatchBlocks;
+    private final String propertiesPath;
+    private final List<Integer> metadata;
+    private final boolean cutoutOverlay;
+    private final boolean verticalFirst;
+    // Parsed once at construction: blockPropertiesMatch then walks flat arrays
+    // and never builds maps, sets or per-call property-name substrings.
+    private final ParsedBlockEntry[] explicitMatchBlocks;
+    private final ParsedBlockEntry[] inferredMatchBlockEntries;
+    private final int[] metadataValues;
+
+    public ScannedCtmRule(CtmRule rule, List<TileRef> tiles, int repeatWidth, int repeatHeight,
+                          List<String> inferredMatchBlocks, String propertiesPath,
+                          List<Integer> metadata, boolean cutoutOverlay, boolean verticalFirst) {
         // The grammar rule and its properties path are the entry itself:
         // effectiveMatchBlocks/matchesTile dereference both, so a null
         // either froze here and died unnamed at first match check.
@@ -64,10 +74,24 @@ public record ScannedCtmRule(
         // accessor) move an installed rule's tiles, inferred match
         // blocks or metadata after the fact. Contents and order are
         // unchanged; a null table stays null.
-        tiles = tiles == null ? null : List.copyOf(tiles);
-        inferredMatchBlocks =
+        List<TileRef> frozenTiles = tiles == null ? null : List.copyOf(tiles);
+        List<String> frozenInferred =
                 inferredMatchBlocks == null ? null : List.copyOf(inferredMatchBlocks);
-        metadata = metadata == null ? null : List.copyOf(metadata);
+        List<Integer> frozenMetadata = metadata == null ? null : List.copyOf(metadata);
+        this.rule = rule;
+        this.tiles = frozenTiles;
+        this.repeatWidth = repeatWidth;
+        this.repeatHeight = repeatHeight;
+        this.inferredMatchBlocks = frozenInferred;
+        this.propertiesPath = propertiesPath;
+        this.metadata = frozenMetadata;
+        this.cutoutOverlay = cutoutOverlay;
+        this.verticalFirst = verticalFirst;
+        this.explicitMatchBlocks = rule.matchBlocks() == null ? null
+                : parseMatchBlocks(rule.matchBlocks());
+        this.inferredMatchBlockEntries =
+                parseMatchBlocks(frozenInferred == null ? List.of() : frozenInferred);
+        this.metadataValues = toIntArray(frozenMetadata);
     }
 
     public ScannedCtmRule(CtmRule rule, List<TileRef> tiles, int repeatWidth, int repeatHeight,
@@ -75,9 +99,108 @@ public record ScannedCtmRule(
         this(rule, tiles, repeatWidth, repeatHeight, inferredMatchBlocks, propertiesPath, List.of(), false, false);
     }
 
+    public CtmRule rule() {
+        return rule;
+    }
+
+    public List<TileRef> tiles() {
+        return tiles;
+    }
+
+    public int repeatWidth() {
+        return repeatWidth;
+    }
+
+    public int repeatHeight() {
+        return repeatHeight;
+    }
+
+    public List<String> inferredMatchBlocks() {
+        return inferredMatchBlocks;
+    }
+
+    public String propertiesPath() {
+        return propertiesPath;
+    }
+
+    public List<Integer> metadata() {
+        return metadata;
+    }
+
+    public boolean cutoutOverlay() {
+        return cutoutOverlay;
+    }
+
+    public boolean verticalFirst() {
+        return verticalFirst;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof ScannedCtmRule that)) {
+            return false;
+        }
+        return repeatWidth == that.repeatWidth
+                && repeatHeight == that.repeatHeight
+                && cutoutOverlay == that.cutoutOverlay
+                && verticalFirst == that.verticalFirst
+                && Objects.equals(rule, that.rule)
+                && Objects.equals(tiles, that.tiles)
+                && Objects.equals(inferredMatchBlocks, that.inferredMatchBlocks)
+                && Objects.equals(propertiesPath, that.propertiesPath)
+                && Objects.equals(metadata, that.metadata);
+    }
+
+    @Override
+    public int hashCode() {
+        int result = Objects.hashCode(rule);
+        result = 31 * result + Objects.hashCode(tiles);
+        result = 31 * result + repeatWidth;
+        result = 31 * result + repeatHeight;
+        result = 31 * result + Objects.hashCode(inferredMatchBlocks);
+        result = 31 * result + Objects.hashCode(propertiesPath);
+        result = 31 * result + Objects.hashCode(metadata);
+        result = 31 * result + Boolean.hashCode(cutoutOverlay);
+        result = 31 * result + Boolean.hashCode(verticalFirst);
+        return result;
+    }
+
+    @Override
+    public String toString() {
+        return "ScannedCtmRule[rule=" + rule
+                + ", tiles=" + tiles
+                + ", repeatWidth=" + repeatWidth
+                + ", repeatHeight=" + repeatHeight
+                + ", inferredMatchBlocks=" + inferredMatchBlocks
+                + ", propertiesPath=" + propertiesPath
+                + ", metadata=" + metadata
+                + ", cutoutOverlay=" + cutoutOverlay
+                + ", verticalFirst=" + verticalFirst + "]";
+    }
+
     public ScannedCtmRule withTiles(List<TileRef> replacement) {
         return new ScannedCtmRule(rule, replacement, repeatWidth, repeatHeight,
                 inferredMatchBlocks, propertiesPath, metadata, cutoutOverlay, verticalFirst);
+    }
+
+    /**
+     * Whether the rule's {@code metadata=} table permits this block metadata.
+     * Empty or null metadata permits every value; the primitive table avoids
+     * boxing the state's metadata on every candidate rule.
+     */
+    public boolean metadataMatches(int metadataValue) {
+        if (metadata == null || metadata.isEmpty()) {
+            return true;
+        }
+        for (int allowed : metadataValues) {
+            if (allowed == metadataValue) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Block names this rule can match: explicit first, inferred only when the rule names none. */
@@ -130,8 +253,8 @@ public record ScannedCtmRule(
         if (blockName == null) {
             return false;
         }
-        for (String entry : effectiveMatchBlocks()) {
-            if (namespacedEquals(entry, blockEntryNameEnd(entry), blockName)) {
+        for (ParsedBlockEntry entry : matchingEntries()) {
+            if (namespacedEquals(entry.entry, entry.nameEnd, blockName)) {
                 return true;
             }
         }
@@ -153,24 +276,23 @@ public record ScannedCtmRule(
             return true;
         }
         boolean restricted = false;
-        for (String entry : effectiveMatchBlocks()) {
-            if (!namespacedEquals(entry, blockEntryNameEnd(entry), blockName)) {
+        for (ParsedBlockEntry entry : matchingEntries()) {
+            if (!namespacedEquals(entry.entry, entry.nameEnd, blockName)) {
                 continue;
             }
-            var properties = blockEntryProperties(entry);
-            if (properties != null && properties.isEmpty()) {
+            if (entry.plain) {
                 return true;
             }
             restricted = true;
-            if (properties == null) {
+            if (entry.malformed) {
                 // An unreadable property: this entry matches no state, instead of
                 // reading as the plain block name and widening the rule.
                 continue;
             }
             boolean all = true;
-            for (var property : properties.entrySet()) {
-                String value = propertyValue.apply(property.getKey());
-                if (value == null || !property.getValue().contains(value)) {
+            for (ParsedProperty property : entry.properties) {
+                String value = propertyValue.apply(property.name);
+                if (value == null || !contains(property.values, value)) {
                     all = false;
                     break;
                 }
@@ -180,6 +302,95 @@ public record ScannedCtmRule(
             }
         }
         return !restricted;
+    }
+
+    private ParsedBlockEntry[] matchingEntries() {
+        if (!rule.matchBlocks().isEmpty()) {
+            return explicitMatchBlocks;
+        }
+        return inferredMatchBlockEntries;
+    }
+
+    private static boolean contains(String[] values, String wanted) {
+        for (String value : values) {
+            if (value.equals(wanted)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int[] toIntArray(List<Integer> values) {
+        if (values == null || values.isEmpty()) {
+            return null;
+        }
+        int[] out = new int[values.size()];
+        int count = 0;
+        for (Integer value : values) {
+            if (value != null) {
+                out[count++] = value;
+            }
+        }
+        if (count == 0) {
+            return new int[0];
+        }
+        return count == out.length ? out : java.util.Arrays.copyOf(out, count);
+    }
+
+    private static ParsedBlockEntry[] parseMatchBlocks(List<String> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return EMPTY_ENTRIES;
+        }
+        ParsedBlockEntry[] parsed = new ParsedBlockEntry[entries.size()];
+        for (int i = 0; i < parsed.length; i++) {
+            parsed[i] = parseMatchBlockEntry(entries.get(i));
+        }
+        return parsed;
+    }
+
+    private static ParsedBlockEntry parseMatchBlockEntry(String entry) {
+        int nameEnd = blockEntryNameEnd(entry);
+        var properties = blockEntryProperties(entry);
+        if (properties == null) {
+            return new ParsedBlockEntry(entry, nameEnd, false, true, NO_PROPERTIES);
+        }
+        if (properties.isEmpty()) {
+            return new ParsedBlockEntry(entry, nameEnd, true, false, NO_PROPERTIES);
+        }
+        ParsedProperty[] parsed = new ParsedProperty[properties.size()];
+        int index = 0;
+        for (var property : properties.entrySet()) {
+            parsed[index++] = new ParsedProperty(property.getKey(),
+                    property.getValue().toArray(new String[0]));
+        }
+        return new ParsedBlockEntry(entry, nameEnd, false, false, parsed);
+    }
+
+    private static final class ParsedBlockEntry {
+        final String entry;
+        final int nameEnd;
+        final boolean plain;
+        final boolean malformed;
+        final ParsedProperty[] properties;
+
+        ParsedBlockEntry(String entry, int nameEnd, boolean plain, boolean malformed,
+                         ParsedProperty[] properties) {
+            this.entry = entry;
+            this.nameEnd = nameEnd;
+            this.plain = plain;
+            this.malformed = malformed;
+            this.properties = properties;
+        }
+    }
+
+    private static final class ParsedProperty {
+        final String name;
+        final String[] values;
+
+        ParsedProperty(String name, String[] values) {
+            this.name = name;
+            this.values = values;
+        }
     }
 
     /** The block name of a {@code matchBlocks} entry, without its property restrictions. */

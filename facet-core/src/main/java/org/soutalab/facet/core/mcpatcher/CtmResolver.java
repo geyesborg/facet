@@ -46,6 +46,116 @@ public final class CtmResolver {
         this.rules = precedenceOrder(index.ctmRules());
     }
 
+    /**
+     * A read-only view of the face fields the rule walk consults.
+     * {@link FaceQuery} implements it, and a per-thread caller can reuse a mutable
+     * implementation instead of allocating a {@code FaceQuery} per face.
+     */
+    public interface FaceQueryView {
+        String tileName();
+
+        String blockName();
+
+        String faceName();
+
+        String biome();
+
+        int blockY();
+
+        int neighbourMask();
+
+        int x();
+
+        int y();
+
+        int z();
+
+        int faceOrdinal();
+
+        long seed();
+
+        int patternU();
+
+        int patternV();
+
+        int linkedX();
+
+        int linkedY();
+
+        int linkedZ();
+
+        int patternUOpposite();
+
+        int patternVOpposite();
+    }
+
+    /**
+     * The caller's face-dependent rule checks: the neighbourhood mask, the
+     * eligibility filter and the tile availability filter. Implementations are called
+     * inside one {@link #resolve(FaceQueryView, RuleProbe, Resolution)} call and must
+     * not retain the probe.
+     */
+    public interface RuleProbe {
+        int neighbourhood(ScannedCtmRule rule);
+
+        boolean eligible(ScannedCtmRule rule);
+
+        boolean available(TileRef tile);
+    }
+
+    /**
+     * Reusable output of {@link #resolve(FaceQueryView, RuleProbe, Resolution)}:
+     * the winning rule, slot and tile, or {@code found() == false}. The
+     * {@link #resolve(FaceQueryView, RuleProbe, Resolution)} call clears it first.
+     * Not thread-safe: one per calling thread.
+     */
+    public static final class Resolution {
+        private ScannedCtmRule scanned;
+        private int slot = -1;
+        private TileRef tile;
+
+        /** One reusable, initially empty result holder. */
+        public Resolution() {
+        }
+
+        public ScannedCtmRule scanned() {
+            return scanned;
+        }
+
+        public int slot() {
+            return slot;
+        }
+
+        public TileRef tile() {
+            return tile;
+        }
+
+        public boolean found() {
+            return tile != null;
+        }
+
+        public boolean useDefaultTexture() {
+            return tile != null && tile.kind() == TileRef.Kind.DEFAULT;
+        }
+
+        public void clear() {
+            scanned = null;
+            slot = -1;
+            tile = null;
+        }
+
+        /** The immutable result for a found resolution; validates the same invariants as {@link Resolved}. */
+        public Resolved toResolved() {
+            return new Resolved(scanned, slot, tile);
+        }
+
+        private void set(ScannedCtmRule scanned, int slot, TileRef tile) {
+            this.scanned = scanned;
+            this.slot = slot;
+            this.tile = tile;
+        }
+    }
+
     /** One resolved face: the winning rule, the slot chosen, and the tile it names. */
     public record Resolved(ScannedCtmRule scanned, int slot, TileRef tile) {
 
@@ -102,7 +212,7 @@ public final class CtmResolver {
             int patternV,
             int linkedX, int linkedY, int linkedZ,
             int patternUOpposite,
-            int patternVOpposite) {
+            int patternVOpposite) implements FaceQueryView {
 
         /** Query without linked / opposite-pattern data: both default to the face's own values. */
         public FaceQuery(String tileName, String blockName, String faceName, String biome,
@@ -123,10 +233,39 @@ public final class CtmResolver {
 
     public Optional<Resolved> resolve(FaceQuery q, ToIntFunction<ScannedCtmRule> neighbourhood,
                                        Predicate<ScannedCtmRule> eligible, Predicate<TileRef> available) {
-        ScannedCtmRule[] byTile = matching(rulesByTile, q.tileName(), ScannedCtmRule::matchesTile);
-        Optional<Resolved> tileMatch = resolve(q, neighbourhood, eligible, available, byTile, NONE);
-        return tileMatch.isPresent() ? tileMatch : resolve(q, neighbourhood, eligible, available,
-                matching(rulesByBlock, q.blockName(), ScannedCtmRule::matchesBlock), byTile);
+        Resolution out = new Resolution();
+        boolean found = resolve(q, new RuleProbe() {
+            @Override
+            public int neighbourhood(ScannedCtmRule rule) {
+                return neighbourhood.applyAsInt(rule);
+            }
+
+            @Override
+            public boolean eligible(ScannedCtmRule rule) {
+                return eligible.test(rule);
+            }
+
+            @Override
+            public boolean available(TileRef tile) {
+                return available.test(tile);
+            }
+        }, out);
+        return found ? Optional.of(out.toResolved()) : Optional.empty();
+    }
+
+    /**
+     * Resolves one face without allocating an {@code Optional}, a {@code Resolved},
+     * a {@code FaceQuery} or per-call callbacks: {@code out} is cleared and filled on a
+     * win, and the return value says whether a win was stored. The rule walk and all
+     * precedence/filter rules are identical to the {@code Optional}-returning overloads.
+     */
+    public boolean resolve(FaceQueryView q, RuleProbe probe, Resolution out) {
+        out.clear();
+        ScannedCtmRule[] byTile = matching(rulesByTile, q.tileName(), true);
+        if (walk(q, probe, out, byTile, NONE)) {
+            return true;
+        }
+        return walk(q, probe, out, matching(rulesByBlock, q.blockName(), false), byTile);
     }
 
     /** The scanned rules in precedence order; the scanned list itself is left as it was. */
@@ -150,15 +289,26 @@ public final class CtmResolver {
         return matched.toArray(new ScannedCtmRule[0]);
     }
 
+    private static ScannedCtmRule[] matchingRules(List<ScannedCtmRule> rules, String name,
+                                                  boolean tileName) {
+        var matched = new ArrayList<ScannedCtmRule>();
+        for (ScannedCtmRule rule : rules) {
+            if (tileName ? rule.matchesTile(name) : rule.matchesBlock(name)) {
+                matched.add(rule);
+            }
+        }
+        return matched.toArray(new ScannedCtmRule[0]);
+    }
+
     /** The rules naming {@code name}, in precedence order; a null name is named by none. */
     private ScannedCtmRule[] matching(ConcurrentHashMap<String, ScannedCtmRule[]> known, String name,
-                                      BiPredicate<ScannedCtmRule, String> names) {
+                                      boolean tileName) {
         if (name == null) {
             return NONE;
         }
         ScannedCtmRule[] found = known.get(name);
         if (found == null) {
-            found = matchingRules(rules, name, names);
+            found = matchingRules(rules, name, tileName);
             known.put(name, found);
         }
         return found;
@@ -173,16 +323,15 @@ public final class CtmResolver {
         return false;
     }
 
-    private static Optional<Resolved> resolve(FaceQuery q, ToIntFunction<ScannedCtmRule> neighbourhood,
-                                              Predicate<ScannedCtmRule> eligible, Predicate<TileRef> available,
-                                              ScannedCtmRule[] candidates, ScannedCtmRule[] alreadyWalked) {
+    private static boolean walk(FaceQueryView q, RuleProbe probe, Resolution out,
+                                ScannedCtmRule[] candidates, ScannedCtmRule[] alreadyWalked) {
         for (ScannedCtmRule s : candidates) {
             if (contains(alreadyWalked, s)) {
                 continue;
             }
             if (!faceMatches(s.rule(), q.faceName())
                     || !biomeMatches(s.rule(), q.biome())
-                    || !s.rule().heightMatches(q.blockY()) || !eligible.test(s)) {
+                    || !s.rule().heightMatches(q.blockY()) || !probe.eligible(s)) {
                 continue;
             }
             // A linked rule shares its seed across the files of one linked set
@@ -191,7 +340,7 @@ public final class CtmResolver {
             // rules on one block do not pick in lockstep.
             long ruleSeed = s.rule().linked() ? q.seed()
                     : q.seed() ^ (s.rule().sourceName().hashCode() & 0xFFFFFFFFL);
-            int slot = CtmTileSelector.select(s, neighbourhood.applyAsInt(s),
+            int slot = CtmTileSelector.select(s, probe.neighbourhood(s),
                     q.x(), q.y(), q.z(), q.faceOrdinal(), ruleSeed, q.patternU(), q.patternV(),
                     q.linkedX(), q.linkedY(), q.linkedZ(),
                     q.patternUOpposite(), q.patternVOpposite());
@@ -199,12 +348,13 @@ public final class CtmResolver {
                 continue;
             }
             TileRef ref = s.tiles().get(slot);
-            if (ref.kind() == TileRef.Kind.SKIP || !available.test(ref)) {
+            if (ref.kind() == TileRef.Kind.SKIP || !probe.available(ref)) {
                 continue;
             }
-            return Optional.of(new Resolved(s, slot, ref));
+            out.set(s, slot, ref);
+            return true;
         }
-        return Optional.empty();
+        return false;
     }
 
     public static boolean faceMatches(CtmRule rule, String faceName) {
