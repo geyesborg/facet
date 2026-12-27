@@ -84,6 +84,11 @@ public class BooleanState implements ISettableState<BooleanState> {
     @Override
     public BooleanState set(BooleanState state) {
         this.enabled = state.enabled;
+        // The unknown mark is part of the frozen state: a state whose
+        // cached value was never confirmed must not read as confirmed
+        // after a set/copy, or the next setEnabled trusts a value the
+        // backend may not hold and skips forwarding it.
+        this.stateUnknown = state.stateUnknown;
         return this;
     }
 
@@ -91,12 +96,22 @@ public class BooleanState implements ISettableState<BooleanState> {
     public boolean sameAs(Object state) {
         if (this == state) return true;
         if (!(state instanceof BooleanState booleanState)) return false;
-        return enabled == booleanState.enabled;
+        // Compare the whole frozen identity, not just the enable bit:
+        // a different cap, an ffp-only state (which never forwards to
+        // the backend), or an unconfirmed cached value is not the same
+        // state even when the enable bit happens to match.
+        return glCap == booleanState.glCap
+            && ffpStateOnly == booleanState.ffpStateOnly
+            && enabled == booleanState.enabled
+            && stateUnknown == booleanState.stateUnknown;
     }
 
     @Override
     public BooleanState copy() {
-        return new BooleanState(this.glCap).set(this);
+        // Keep the ffp-only flag: dropping it made the copy forward
+        // enable/disable to the backend for a state that must stay
+        // fixed-function only (e.g. the texture-unit stacks).
+        return new BooleanState(this.glCap, this.ffpStateOnly).set(this);
     }
 
     // -- explicit accessors (delomboked during the S4 native conversion) --
