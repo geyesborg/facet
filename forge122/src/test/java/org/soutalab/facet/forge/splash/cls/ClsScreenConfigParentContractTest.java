@@ -1,0 +1,167 @@
+package org.soutalab.facet.forge.splash.cls;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import javax.imageio.ImageIO;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Config {@code parent} merge (#5997 slice 1b): the parent reference
+ * resolves to another Config whose fields are added before the child's,
+ * so parent renders draw first and child definitions override same
+ * names. A missing, invalid or cyclic parent is named in a warning and
+ * the child config still loads.
+ */
+class ClsScreenConfigParentContractTest {
+    @TempDir Path game;
+
+    @Test
+    void parentFieldsAreAddedBeforeTheChilds() throws IOException {
+        write("resources/customloadingscreen/config/base.json", """
+                {"renders":[
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                   "colour":"0xff000000 | add_green(paint)",
+                   "position":{"width":"screen_width","height":"screen_height"}}
+                ],"constants":{"tint":"0xff0000"},
+                  "variables":{"paint":"tint","shade":"0x0000ff"},
+                  "functions":{"add_green(x)":"x | 0x00ff00"}}
+                """);
+        root("""
+                {"parent":"base","renders":[
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                   "colour":"0xff000000 | shade",
+                   "position":{"width":"screen_width / 2","height":"screen_height"}}
+                ],"variables":{"shade":"0x000000"}}
+                """);
+        pixel();
+        BufferedImage frame = frame(load(), 1);
+        assertNotNull(frame, "parent and child elements render");
+        assertEquals(0xff000000, frame.getRGB(10, 50),
+                "child render draws after the parent's, with the child's shade overriding the parent's");
+        assertEquals(0xffffff00, frame.getRGB(90, 50),
+                "parent render, constant, variable and function all apply");
+    }
+
+    @Test
+    void nestedParentsResolveThroughConfigAndSampleReferences() throws IOException {
+        write("resources/customloadingscreen/sample/config/grand.json", """
+                {"renders":[
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                   "colour":"0xff000000 | paint",
+                   "position":{"width":"screen_width","height":"screen_height"}}
+                ],"constants":{"tint":"0xff0000"}}
+                """);
+        write("config/customloadingscreen/mid.json", """
+                {"parent":"sample/grand","renders":[],
+                  "variables":{"paint":"tint | 0x00ff00"}}
+                """);
+        root("""
+                {"parent":"config/mid","renders":[]}
+                """);
+        pixel();
+        BufferedImage frame = frame(load(), 1);
+        assertNotNull(frame, "grandparent element renders through two parent hops");
+        assertEquals(0xffffff00, frame.getRGB(50, 50),
+                "grandparent render and constant merge with the middle variable");
+    }
+
+    @Test
+    void missingOrInvalidParentIsNamedAndTheChildStillLoads() throws IOException {
+        pixel();
+        String output = capture(() -> {
+            root("""
+                    {"parent":"nope_missing","renders":[
+                      {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                       "colour":"0xffff0000",
+                       "position":{"width":"screen_width","height":"screen_height"}}
+                    ]}
+                    """);
+            assertEquals(0xffff0000, frame(load(), 1).getRGB(50, 50),
+                    "child renders without its missing parent");
+            root("""
+                    {"parent":42,"renders":[
+                      {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                       "colour":"0xff00ff00",
+                       "position":{"width":"screen_width","height":"screen_height"}}
+                    ]}
+                    """);
+            assertEquals(0xff00ff00, frame(load(), 1).getRGB(50, 50),
+                    "child renders with a non-string parent");
+        });
+        assertTrue(output.contains("config parent") && output.contains("nope_missing"), output);
+        assertTrue(output.contains("invalid config parent"), output);
+    }
+
+    @Test
+    void cyclicParentsWarnAndStopInsteadOfHanging() throws IOException {
+        write("resources/customloadingscreen/config/loop_a.json", """
+                {"parent":"loop_b","renders":[]}
+                """);
+        write("resources/customloadingscreen/config/loop_b.json", """
+                {"parent":"loop_a","renders":[
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                   "colour":"0xff00ff00",
+                   "position":{"width":"screen_width","height":"screen_height"}}
+                ]}
+                """);
+        pixel();
+        String output = capture(() -> {
+            root("""
+                    {"parent":"loop_a","renders":[]}
+                    """);
+            BufferedImage frame = frame(load(), 1);
+            assertNotNull(frame, "the acyclic part of the chain still renders");
+            assertEquals(0xff00ff00, frame.getRGB(50, 50));
+        });
+        assertTrue(output.contains("config parent") && output.contains("loop_a"), output);
+    }
+
+    private interface Body {
+        void run() throws IOException;
+    }
+
+    private String capture(Body body) throws IOException {
+        java.io.PrintStream original = System.out;
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        try {
+            System.setOut(new java.io.PrintStream(buffer, true, java.nio.charset.StandardCharsets.UTF_8));
+            body.run();
+        } finally {
+            System.setOut(original);
+        }
+        return buffer.toString(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
+    private void pixel() throws IOException {
+        BufferedImage source = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+        source.setRGB(0, 0, 0xffffffff);
+        Path pixel = game.resolve("resources/customloadingscreen/pixel.png");
+        Files.createDirectories(pixel.getParent());
+        ImageIO.write(source, "png", pixel.toFile());
+    }
+
+    private void root(String json) throws IOException {
+        write("config/customloadingscreen.cfg", "S:screen_config=config/example");
+        write("config/customloadingscreen/example.json", json);
+    }
+
+    private Path write(String path, String content) throws IOException {
+        Path file = game.resolve(path);
+        Files.createDirectories(file.getParent());
+        return Files.writeString(file, content);
+    }
+
+    private ClsSplash load() {
+        return ClsSplash.load(game, "en_us", (namespace, path) -> null);
+    }
+
+    private BufferedImage frame(ClsSplash splash, double seconds) {
+        assertNotNull(splash, "splash loads");
+        return splash.render(100, 100, 1, false, new ClsSplash.Progress("Loading", "example", .5, seconds));
+    }
+}
