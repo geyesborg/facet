@@ -5,6 +5,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
@@ -153,5 +154,7 @@ class TexEnvIntFloatAgreementContractTest {
     void queriesForAnotherTargetReadZero() {
         assertEquals(0, GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_ENV_MODE),
                 "tex-env state exists only for GL_TEXTURE_ENV; other targets read 0");
+        // The refused query records GL_INVALID_ENUM; drain it so it cannot leak.
+        DirectGlExecutor.EXECUTOR.getError();
     }
 }

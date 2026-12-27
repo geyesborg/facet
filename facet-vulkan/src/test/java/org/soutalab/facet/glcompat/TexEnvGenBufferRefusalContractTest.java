@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
@@ -43,6 +44,8 @@ class TexEnvGenBufferRefusalContractTest {
         GLSMTexEnvGen.glTexEnv(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_COLOR,
                 FloatBuffer.wrap(snapshotColour));
         GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, snapshotMode);
+        // Refused calls now record their GL error; drain it so it cannot leak.
+        DirectGlExecutor.EXECUTOR.getError();
     }
 
     private float[] envColour() {
