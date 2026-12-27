@@ -73,7 +73,7 @@ public final class GLSMMatrices {
     }
 
     /** Whether {@code mode} names a matrix stack GL defines for glMatrixMode. */
-    private static boolean validMatrixMode(int mode) {
+    public static boolean validMatrixMode(int mode) {
         return mode == GL11.GL_MODELVIEW || mode == GL11.GL_PROJECTION
                 || mode == GL11.GL_TEXTURE || mode == GL11.GL_COLOR;
     }

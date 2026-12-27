@@ -982,12 +982,16 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return matrixTransform(fn, c);
             case SEM_MATRIX_MODE: {
                 final int mode = (int) c[0];
-                // Direct to the Lane 2 mirror (the forwarding record that used to sit
-                // between this seat and the mirror was deleted in E4-b2-tail); the fall-through to MODELVIEW for values outside
-                // the three matrix modes, which the record applied on write, is kept here.
-                Lane2StateMirror.current().setMatrixMode(
-                        mode == 0x1700 || mode == 0x1701 || mode == 0x1702 ? mode : 0x1700);
                 GLSMMatrices.glMatrixMode(mode);
+                // Direct to the Lane 2 mirror only for a defined matrix mode: a refused
+                // enum already recorded GL_INVALID_ENUM in GLSM and must leave the mirror
+                // on its previous mode. GL_COLOR (valid to GL, outside the mirror's three
+                // matrix stacks) keeps the record's MODELVIEW fallback.
+                if (mode == 0x1700 || mode == 0x1701 || mode == 0x1702) {
+                    Lane2StateMirror.current().setMatrixMode(mode);
+                } else if (mode == 0x1800) {
+                    Lane2StateMirror.current().setMatrixMode(0x1700);
+                }
                 return 0L;
             }
             case SEM_CULL_FACE:
