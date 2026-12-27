@@ -85,19 +85,39 @@ final class CemExprTokenizer {
             }
             if (isOperatorStart(c)) {
                 int start = i;
+                // Match the two-character operators by char and reuse the
+                // literal text, instead of cutting a two-character substring
+                // out of the expression and equals-checking it for every
+                // operator character (single operators included).
                 if (i + 1 < len) {
-                    String two = expr.substring(i, i + 2);
-                    if (two.equals("&&") || two.equals("||") || two.equals(">=")
-                            || two.equals("<=") || two.equals("==") || two.equals("!=")) {
+                    char n = expr.charAt(i + 1);
+                    String two = c == '&' && n == '&' ? "&&"
+                            : c == '|' && n == '|' ? "||"
+                            : c == '>' && n == '=' ? ">="
+                            : c == '<' && n == '=' ? "<="
+                            : c == '=' && n == '=' ? "=="
+                            : c == '!' && n == '=' ? "!=" : null;
+                    if (two != null) {
                         add(tokens, new Token(Kind.OPERATOR, two, start));
                         i += 2;
                         continue;
                     }
                 }
-                if (c == '&' || c == '|' || c == '=') {
+                String one = switch (c) {
+                    case '+' -> "+";
+                    case '-' -> "-";
+                    case '*' -> "*";
+                    case '/' -> "/";
+                    case '%' -> "%";
+                    case '!' -> "!";
+                    case '<' -> "<";
+                    case '>' -> ">";
+                    default -> null;
+                };
+                if (one == null) {
                     throw new CemParseException("Unsupported single operator '" + c + "' at position " + start);
                 }
-                add(tokens, new Token(Kind.OPERATOR, String.valueOf(c), start));
+                add(tokens, new Token(Kind.OPERATOR, one, start));
                 i++;
                 continue;
             }
