@@ -14,8 +14,8 @@ import java.util.Map;
  *
  * <p>Grammar currently honoured by Facet. Note this is not the
  * OptiFine {@code color.properties} grammar real packs ship
- * ({@code particle.*}, {@code potion.*}, {@code palette.format=grid},
- * ...); those keys are recorded by
+ * ({@code particle.*}, {@code potion.*}, ...); those keys are
+ * recorded by
  * {@link #unsupportedKeys()} instead of being dropped silently,
  * pending real spec support:</p>
  * <ul>
@@ -43,6 +43,9 @@ import java.util.Map;
  *       existing block-colour seat, which the held/inventory item form
  *       also delegates through with no world/pos (round 23 F47); no
  *       palette/biome forms are invented for it.</li>
+ *   <li>{@code palette.format} — {@code vanilla} (the default
+ *       climate sampling) or {@code grid} (palette sampled by biome
+ *       id and world height, {@link #resolveGrid}, #2742).</li>
  * </ul>
  *
  * <p>Resolution order per channel: per-biome fixed colour, then the
@@ -612,6 +615,45 @@ public final class CustomColors {
     }
 
     /**
+     * The grid-format counterpart of {@link #resolve} (#2742),
+     * consulted only when the pack declared
+     * {@code palette.format=grid}: the palette is sampled by biome
+     * id and world height instead of climate, beside the climate
+     * path so vanilla-format packs pay nothing and keep the exact
+     * {@code resolve} behaviour. Resolution order otherwise matches
+     * {@code resolve}: per-biome fixed colour, then the grid
+     * palette, then the channel's fixed colour, then the caller's
+     * vanilla fallback. A negative {@code biomeId} means the biome
+     * has no era id to index a column with: the palette step is
+     * skipped rather than climate-sampled (a different colour logic
+     * than the pack declared), so the answer is the fixed colour
+     * when one ships and the vanilla fallback otherwise; the caller
+     * warns once per pack for that fallback.
+     */
+    public int resolveGrid(Channel channel, String biomeName, int biomeId,
+                           int worldY, int vanillaFallback) {
+        int slot = channel.ordinal();
+        Map<String, Integer> perBiome = biomeFixed[slot];
+        if (perBiome != null && biomeName != null) {
+            Integer colour = perBiome.get(biomeLookupName(biomeName));
+            if (colour != null) {
+                return colour;
+            }
+        }
+        Colormap palette = palettes[slot];
+        if (palette != null && biomeId >= 0) {
+            return palette.colorAtGrid(biomeId, worldY);
+        }
+        int colour = fixed[slot];
+        return colour >= 0 ? colour : vanillaFallback;
+    }
+
+    /** Whether the pack declared the era grid palette format. */
+    public boolean isGridFormat() {
+        return "grid".equals(paletteFormat);
+    }
+
+    /**
      * Keys present in the file that Facet does not honour, in file
      * order, de-duplicated: real OptiFine spec keys, {@code sky}/
      * {@code fog} (parsed but no consumer yet), and honoured keys
@@ -727,9 +769,10 @@ public final class CustomColors {
             return parseHex(value) != null;
         }
         if (equalsAsciiIgnoreCase(key, "palette.format")) {
-            // vanilla is the sampling resolve() already performs;
-            // grid stays unsupported until its consumer seat lands.
-            return "vanilla".equals(parsePaletteFormat(value));
+            // vanilla is the climate sampling resolve() performs;
+            // grid is the biome-id/height sampling resolveGrid()
+            // performs (#2742). Garbled values stay unsupported.
+            return parsePaletteFormat(value) != null;
         }
         return false;
     }
@@ -744,8 +787,9 @@ public final class CustomColors {
 
     /**
      * The declared era {@code palette.format} ({@code "vanilla"} or
-     * {@code "grid"}), or null when undeclared/garbled. Only vanilla
-     * sampling is honoured today; grid is recorded unsupported.
+     * {@code "grid"}), or null when undeclared/garbled. Vanilla is
+     * the climate sampling {@link #resolve} performs; grid is the
+     * biome-id/height sampling {@link #resolveGrid} performs.
      */
     public String paletteFormat() {
         return paletteFormat;
