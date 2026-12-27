@@ -21,13 +21,16 @@ import java.lang.reflect.Method;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -191,14 +194,20 @@ class ForgeBlockFaceDataEvictionRaceTest {
         assertNotEquals(0, data.cellBoardFlags(1) & BlockFaceData.BOARD_HAS_GENERAL,
                 "the logical row says it has general geometry");
 
+        // Clear the quad slot through production eviction, leaving the immutable row
+        // published so the repopulating writer rebuilds a genuinely missing slice.
+        evictResidentRow(data, 1);
+        assertNull(quadsField(data).get(1), "eviction cleared the published quad slot");
+        assertFalse(data.isRowPopulated(1), "eviction marked the row cold");
+        assertTrue(stateRow(data, 1).hasQuads,
+                "the immutable row still records that it expects general quads");
+
         model.blockSide = EnumFacing.DOWN;
         model.entered = new CountDownLatch(1);
         model.release = new CountDownLatch(1);
         model.block = true;
-        ((AtomicIntegerArray) field(data, "rowPopulated")).set(1, 0);
 
-        java.util.concurrent.atomic.AtomicReference<Throwable> writerFailure =
-                new java.util.concurrent.atomic.AtomicReference<>();
+        AtomicReference<Throwable> writerFailure = new AtomicReference<>();
         Thread writer = new Thread(() -> {
             try {
                 data.populateRow(1);
@@ -221,9 +230,6 @@ class ForgeBlockFaceDataEvictionRaceTest {
                 alphas[dir] = data.faceAlpha(1, dir);
             }
             int flags = data.cellBoardFlags(1);
-            int general = data.generalQuadCount(1);
-            BlockFaceData.ModelQuadView view = new BlockFaceData.ModelQuadView();
-            data.readGeneralQuad(1, 0, view);
             for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
                 assertEquals(spriteIndex, textures[dir],
                         "reader saw a reset face texture on dir " + dir);
@@ -236,9 +242,6 @@ class ForgeBlockFaceDataEvictionRaceTest {
             }
             assertNotEquals(0, flags & BlockFaceData.BOARD_HAS_GENERAL,
                     "reader lost the general flag during repopulation");
-            assertEquals(1, general, "reader lost the general count during repopulation");
-            assertEquals(spriteIndex, view.textureIndex,
-                    "reader saw a torn general quad during repopulation");
         } finally {
             model.release.countDown();
             writer.join(5_000L);
@@ -250,6 +253,13 @@ class ForgeBlockFaceDataEvictionRaceTest {
         assertNull(writerFailure.get(), "repopulation threw: " + writerFailure.get());
         assertTrue(data.isRowPopulated(1), "the row is populated after repopulation");
         assertEquals(spriteIndex, data.faceTexture(1, TerrainDirs.UP));
+        assertEquals(1, data.generalQuadCount(1),
+                "the missing general slice was rebuilt during repopulation");
+        BlockFaceData.ModelQuadView view = new BlockFaceData.ModelQuadView();
+        data.readGeneralQuad(1, 0, view);
+        assertEquals(spriteIndex, view.textureIndex,
+                "the rebuilt general quad is not torn");
+        assertNotNull(data.pinGeneralQuads(1), "pin is non-null after rebuild");
     }
 
     @Test
@@ -263,16 +273,15 @@ class ForgeBlockFaceDataEvictionRaceTest {
         data.populateRow(1);
         assertEquals(1, data.generalQuadCount(1));
         assertNotEquals(0, data.cellBoardFlags(1) & BlockFaceData.BOARD_HAS_GENERAL);
+        assertEquals(quadsField(data).get(1).approxBytes, data.residentQuadBytes(),
+                "population counts the published slice once");
 
-        IntLinkedOpenHashSet lru = (IntLinkedOpenHashSet) field(data, "quadLru");
-        lru.add(1);
-        setLong(data, "residentQuadBytes", ForgeBlockFaceData.MAX_RESIDENT_QUAD_BYTES + 1);
-        Method evict = ForgeBlockFaceData.class.getDeclaredMethod(
-                "evictColdQuadRowsLocked", int.class, long.class);
-        evict.setAccessible(true);
-        evict.invoke(data, 0, 10_000L);
+        long evictedBytes = evictResidentRow(data, 1);
 
         assertFalse(data.isRowPopulated(1), "eviction marks the quad row cold");
+        assertNull(quadsField(data).get(1), "eviction clears the quad slot");
+        assertEquals(0L, data.residentQuadBytes(),
+                "eviction subtracts the evicted slice, leaving no synthetic overcount");
         assertEquals(spriteIndex, data.faceTexture(1, TerrainDirs.UP),
                 "eviction must not touch published face data");
         assertEquals(TINT, data.faceTintIndex(1, TerrainDirs.UP));
@@ -281,14 +290,157 @@ class ForgeBlockFaceDataEvictionRaceTest {
                 "logical board flags keep general geometry when only the quad slice is evicted");
         assertEquals(1, data.generalQuadCount(1),
                 "reading general geometry after eviction repopulates it instead of reporting 0");
+        ForgeBlockFaceData.StateQuads rebuilt = quadsField(data).get(1);
+        assertNotNull(rebuilt, "the missing slice was rebuilt");
+        assertEquals(evictedBytes, rebuilt.approxBytes, "the rebuild produces the same slice shape");
+        assertEquals(rebuilt.approxBytes, data.residentQuadBytes(),
+                "repopulation counts the rebuilt slice once, not on top of stale pressure");
         BlockFaceData.ModelQuadView view = new BlockFaceData.ModelQuadView();
         data.readGeneralQuad(1, 0, view);
         assertEquals(spriteIndex, view.textureIndex);
     }
 
+    @Test
+    void pinningReaderRebuildsMissingSliceAcrossConcurrentRepopulationAndEviction()
+            throws Exception {
+        TextureAtlasSprite sprite = sprite();
+        AtlasSpriteIndex sprites = new AtlasSpriteIndex();
+        sprites.setAtlasSize(1024, 1024);
+        int spriteIndex = sprites.indexFor(sprite);
+        Model model = new Model(sprite);
+        ForgeBlockFaceData data = table(sprites, model);
+        data.populateRow(1);
+        evictResidentRow(data, 1);
+        assertNull(quadsField(data).get(1), "production eviction cleared the quad slot");
+        assertTrue(stateRow(data, 1).hasQuads,
+                "the published immutable row still expects general quads");
+
+        model.blockSide = EnumFacing.DOWN;
+        model.entered = new CountDownLatch(1);
+        model.release = new CountDownLatch(1);
+        model.block = true;
+        AtomicReference<Throwable> writerFailure = new AtomicReference<>();
+        Thread writer = new Thread(() -> {
+            try {
+                data.populateRow(1);
+            } catch (Throwable failure) {
+                writerFailure.set(failure);
+            }
+        }, "facet-row-repopulator");
+        AtomicReference<ForgeBlockFaceData.StateQuads> pin = new AtomicReference<>();
+        AtomicReference<Throwable> readerFailure = new AtomicReference<>();
+        CountDownLatch readerStarted = new CountDownLatch(1);
+        CountDownLatch readerFinished = new CountDownLatch(1);
+        Thread reader = new Thread(() -> {
+            readerStarted.countDown();
+            try {
+                pin.set(data.pinGeneralQuads(1));
+            } catch (Throwable failure) {
+                readerFailure.set(failure);
+            } finally {
+                readerFinished.countDown();
+            }
+        }, "facet-quad-pinner");
+
+        writer.start();
+        try {
+            assertTrue(model.entered.await(5, TimeUnit.SECONDS),
+                    "repopulation reached the model query");
+            reader.start();
+            assertTrue(readerStarted.await(5, TimeUnit.SECONDS), "pinning reader started");
+            assertFalse(readerFinished.await(200, TimeUnit.MILLISECONDS),
+                    "pinning reader waits for the in-flight repopulation instead of "
+                            + "returning a null pin for the missing slot");
+            model.release.countDown();
+            assertTrue(readerFinished.await(5, TimeUnit.SECONDS),
+                    "pinning reader completed after repopulation");
+            writer.join(5_000L);
+            reader.join(5_000L);
+        } finally {
+            model.release.countDown();
+            writer.join(5_000L);
+            if (writer.isAlive()) {
+                writer.interrupt();
+            }
+            if (reader.isAlive()) {
+                reader.interrupt();
+            }
+        }
+        assertFalse(writer.isAlive(), "repopulator finished");
+        assertFalse(reader.isAlive(), "pinning reader finished");
+        assertNull(writerFailure.get(), "repopulation threw: " + writerFailure.get());
+        assertNull(readerFailure.get(), "pinning reader threw: " + readerFailure.get());
+        ForgeBlockFaceData.StateQuads pinned = pin.get();
+        assertNotNull(pinned,
+                "pin must not be null for a hasQuads row under concurrent eviction/repopulation");
+        assertEquals(1, pinned.count, "the rebuilt slice carries the general quad");
+        BlockFaceData.ModelQuadView view = new BlockFaceData.ModelQuadView();
+        pinned.readInto(0, view);
+        assertEquals(spriteIndex, view.textureIndex, "the pinned slice carries the rebuilt quad");
+        assertSame(pinned, quadsField(data).get(1),
+                "the pin is the slice published by the in-flight repopulation");
+
+        evictResidentRow(data, 1);
+        assertNull(quadsField(data).get(1), "the later eviction clears the cache slot");
+        assertFalse(data.isRowPopulated(1), "the row is cold again");
+        assertEquals(1, pinned.count, "the pinned slice survives eviction");
+        BlockFaceData.ModelQuadView afterEvict = new BlockFaceData.ModelQuadView();
+        pinned.readInto(0, afterEvict);
+        assertEquals(spriteIndex, afterEvict.textureIndex,
+                "the pinned slice stays readable after eviction");
+        assertNotNull(data.pinGeneralQuads(1), "a fresh pin rebuilds the evicted slice");
+    }
+
     // ------------------------------------------------------------------
     // Test fixtures: a hand-wired ForgeBlockFaceData with injected model
     // ------------------------------------------------------------------
+
+    @SuppressWarnings("unchecked")
+    private static AtomicReferenceArray<ForgeBlockFaceData.StateQuads> quadsField(
+            ForgeBlockFaceData data) throws Exception {
+        Field field = ForgeBlockFaceData.class.getDeclaredField("stateQuads");
+        field.setAccessible(true);
+        return (AtomicReferenceArray<ForgeBlockFaceData.StateQuads>) field.get(data);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ForgeBlockFaceData.StateRow stateRow(ForgeBlockFaceData data, int state)
+            throws Exception {
+        Field field = ForgeBlockFaceData.class.getDeclaredField("stateRows");
+        field.setAccessible(true);
+        AtomicReferenceArray<ForgeBlockFaceData.StateRow> rows =
+                (AtomicReferenceArray<ForgeBlockFaceData.StateRow>) field.get(data);
+        return rows.get(state);
+    }
+
+    /**
+     * Evicts one resident row through the production eviction method. The synthetic
+     * pressure is added on top of the current resident total and removed again after
+     * the call, so the eviction's subtraction leaves the true resident bytes exact.
+     */
+    private static long evictResidentRow(ForgeBlockFaceData data, int state) throws Exception {
+        AtomicReferenceArray<ForgeBlockFaceData.StateQuads> quads = quadsField(data);
+        ForgeBlockFaceData.StateQuads victim = quads.get(state);
+        assertNotNull(victim, "victim must hold a resident slice before eviction");
+        IntLinkedOpenHashSet lru = (IntLinkedOpenHashSet) field(data, "quadLru");
+        lru.add(state);
+        long pressure = ForgeBlockFaceData.MAX_RESIDENT_QUAD_BYTES + 1L;
+        long before = data.residentQuadBytes();
+        setLong(data, "residentQuadBytes", before + pressure);
+        Method evict = ForgeBlockFaceData.class.getDeclaredMethod(
+                "evictColdQuadRowsLocked", int.class, long.class);
+        evict.setAccessible(true);
+        int protect = state == 0 ? 1 : 0;
+        evict.invoke(data, protect, Long.MAX_VALUE / 2);
+        assertNull(quads.get(state), "production eviction cleared the quad slot");
+        assertFalse(data.isRowPopulated(state), "production eviction marked the row cold");
+        assertEquals(before - victim.approxBytes + pressure, data.residentQuadBytes(),
+                "eviction subtracts exactly the evicted slice from resident accounting");
+        // Drop the synthetic pressure: the remaining bytes are the real total for any
+        // other slices still in the cache.
+        setLong(data, "residentQuadBytes", before - victim.approxBytes);
+        return victim.approxBytes;
+    }
 
     private static ForgeBlockFaceData table(AtlasSpriteIndex sprites, IBakedModel model)
             throws Exception {

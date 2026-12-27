@@ -884,20 +884,48 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             return;
         }
         long epoch = nextEpoch();
-        if (rowPopulated != null && rowPopulated.get(id) != 0
-                && !quadsMissingForPopulatedRow(id)) {
-            StateQuads existing = stateQuads != null ? stateQuads.get(id) : null;
+        java.util.concurrent.atomic.AtomicReferenceArray<StateQuads> quadsRef = this.stateQuads;
+        StateQuads existing = quadsRef != null ? quadsRef.get(id) : null;
+        // Read the published quad slot before the populated marker: eviction clears the
+        // marker before clearing the slot, so a stale marker cannot pair with a cleared
+        // slot here. A published row that expects quads is not ready with an empty slot.
+        boolean populated = rowPopulated == null || rowPopulated.get(id) != 0;
+        if (populated && rowReadyForRead(id, existing)) {
             if (existing != null) {
                 existing.lastUsedEpoch = epoch;
                 if (quadLru != null) {
                     synchronized (quadLru) {
-                        quadLru.addAndMoveToLast(id);
+                        quadsRef = this.stateQuads;
+                        StateQuads current = quadsRef != null ? quadsRef.get(id) : null;
+                        if (current == existing) {
+                            quadLru.addAndMoveToLast(id);
+                        }
                     }
                 }
             }
             return;
         }
         populateStateRow(id, epoch);
+    }
+
+    /**
+     * Whether a populated row's published state is consistent with its quad slot.
+     * Under the eviction order (cold marker first, then slot cleared), reading the
+     * slot before the marker makes the pair a valid snapshot; a row with
+     * {@code hasQuads} but no slice must still be rebuilt.
+     */
+    private boolean rowReadyForRead(int id, StateQuads quads) {
+        if (quads != null) {
+            return true;
+        }
+        java.util.concurrent.atomic.AtomicReferenceArray<StateRow> rows = this.stateRows;
+        if (rows == null) {
+            // Relaxed hand-wired fixtures without the published-row store keep the
+            // historical marker-only contract.
+            return true;
+        }
+        StateRow row = rows.get(id);
+        return row == null || !row.hasQuads;
     }
 
     /** Monotonic eviction epoch; hand-wired fixtures without the constructor get zero. */
@@ -969,8 +997,32 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             return null;
         }
         // The immutable row expects quads (published before rowPopulated was set),
-        // so an empty slot means eviction or a concurrent repopulation: rebuild/await.
-        ensurePopulated(state);
+        // so an empty slot means eviction or a concurrent repopulation: rebuild and
+        // capture the slice under the same monitor that publishes and evicts rows.
+        return rebuildPinnedQuads(state);
+    }
+
+    /**
+     * Rebuilds a missing general-quad slice under the population/eviction monitor and
+     * returns the slice captured while still holding it. Re-reading the cache slot
+     * after releasing the monitor would let a concurrent eviction clear it in between
+     * and hand a row whose immutable row has {@code hasQuads} a null pin.
+     */
+    private synchronized StateQuads rebuildPinnedQuads(int state) {
+        java.util.concurrent.atomic.AtomicReferenceArray<StateQuads> quadsRef = this.stateQuads;
+        if (quadsRef == null) {
+            return null;
+        }
+        StateQuads quads = quadsRef.get(state);
+        if (quads != null) {
+            return quads;
+        }
+        java.util.concurrent.atomic.AtomicReferenceArray<StateRow> rows = this.stateRows;
+        StateRow row = rows != null ? rows.get(state) : null;
+        if (row == null || !row.hasQuads) {
+            return null;
+        }
+        populateStateRow(state, nextEpoch());
         return quadsRef.get(state);
     }
 
@@ -1212,7 +1264,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             quadLru.removeFirstInt();
             // Cold the row before dropping the published quad slice: a reader that sees
             // the cold marker goes through ensurePopulated, and the published StateRow
-            // stays immutable (only its quad slot is cleared).
+            // stays immutable (only its quad slot is cleared). This order lets a
+            // lock-free readiness check read the slot before the marker without ever
+            // accepting a cleared slot paired with a stale populated bit.
             if (rowPopulated != null) {
                 rowPopulated.set(oldestId, 0);
             }
