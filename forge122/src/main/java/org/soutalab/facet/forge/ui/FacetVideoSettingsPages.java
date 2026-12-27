@@ -38,6 +38,18 @@ public final class FacetVideoSettingsPages {
     private static final Set<OptionFlag> ASSET_RELOAD = EnumSet.of(OptionFlag.REQUIRES_ASSET_RELOAD);
     private static final Set<OptionFlag> RESTART = EnumSet.of(OptionFlag.REQUIRES_RESTART);
 
+    /**
+     * The selectable frame limits of the three frame-limit sliders (the framerate
+     * limit and the frame pacing caps). A uniform step cannot serve this range:
+     * step 10 skips the common refresh rates 144 and 165, and step 1 spreads 250
+     * values over a slider track of at most about 118 px, so no value can be
+     * picked on purpose (#6455). The stops name the limits players actually run
+     * at; 260 stays the Max sentinel.
+     */
+    static final int[] FPS_LIMIT_STOPS = {
+            10, 15, 20, 30, 40, 50, 60, 75, 90, 100, 120, 144, 165, 200, 240, 260
+    };
+
     private FacetVideoSettingsPages() {
     }
 
@@ -106,7 +118,7 @@ public final class FacetVideoSettingsPages {
                         "facet.options.fps_limit.tooltip",
                         ConfigTarget.VANILLA,
                         NONE,
-                        10, 260, 1,
+                        10, 260, FPS_LIMIT_STOPS,
                         FacetVideoSettingsPages::formatFpsLimit,
                         () -> vanillaOpts.getData().limitFramerate,
                         v -> vanillaOpts.getData().limitFramerate = v
@@ -689,7 +701,7 @@ public final class FacetVideoSettingsPages {
                         "facet.options.unfocused_frame_limit.tooltip",
                         ConfigTarget.FACET,
                         NONE,
-                        10, 260, 1,
+                        10, 260, FPS_LIMIT_STOPS,
                         FacetVideoSettingsPages::formatFpsLimit,
                         () -> facetOpts.performance.unfocusedFrameLimit,
                         v -> facetOpts.performance.unfocusedFrameLimit = v
@@ -699,7 +711,7 @@ public final class FacetVideoSettingsPages {
                         "facet.options.idle_frame_limit.tooltip",
                         ConfigTarget.FACET,
                         NONE,
-                        10, 260, 1,
+                        10, 260, FPS_LIMIT_STOPS,
                         FacetVideoSettingsPages::formatFpsLimit,
                         () -> facetOpts.performance.idleFrameLimit,
                         v -> facetOpts.performance.idleFrameLimit = v

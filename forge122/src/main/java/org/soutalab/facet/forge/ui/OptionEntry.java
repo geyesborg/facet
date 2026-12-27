@@ -2,6 +2,7 @@ package org.soutalab.facet.forge.ui;
 
 import net.minecraft.client.resources.I18n;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
@@ -179,12 +180,36 @@ public abstract class OptionEntry<T> {
         private final int min;
         private final int max;
         private final int step;
+        private final int[] stops;
         private final IntFunction<String> formatter;
 
         public SliderOption(String nameKey, String tooltipKey, ConfigTarget target,
                             Set<OptionFlag> flags,
                             int min, int max, int step, IntFunction<String> formatter,
                             Supplier<Integer> getter, Consumer<Integer> setter) {
+            this(nameKey, tooltipKey, target, flags, min, max, step, null, formatter, getter, setter);
+        }
+
+        /**
+         * A slider that snaps to a fixed table of stops instead of a uniform step.
+         * The stops are spread evenly over the track, so each one is a deliberate,
+         * reachable choice: a uniform step fine enough to name every value in a
+         * wide range leaves each value under a pixel of track, and none of them
+         * can be picked on purpose. The table must start at {@code min}, end at
+         * {@code max}, and strictly increase.
+         */
+        public SliderOption(String nameKey, String tooltipKey, ConfigTarget target,
+                            Set<OptionFlag> flags,
+                            int min, int max, int[] stops, IntFunction<String> formatter,
+                            Supplier<Integer> getter, Consumer<Integer> setter) {
+            this(nameKey, tooltipKey, target, flags, min, max, 1,
+                    Objects.requireNonNull(stops, "stops"), formatter, getter, setter);
+        }
+
+        private SliderOption(String nameKey, String tooltipKey, ConfigTarget target,
+                             Set<OptionFlag> flags,
+                             int min, int max, int step, int[] stops, IntFunction<String> formatter,
+                             Supplier<Integer> getter, Consumer<Integer> setter) {
             super(nameKey, tooltipKey, target, flags, getter, setter);
             if (max < min) {
                 throw new IllegalArgumentException("max (" + max + ") < min (" + min + ")");
@@ -195,8 +220,24 @@ public abstract class OptionEntry<T> {
             this.min = min;
             this.max = max;
             this.step = step;
+            this.stops = stops == null ? null : validateStops(min, max, stops);
             this.formatter = Objects.requireNonNull(formatter, "formatter");
             adoptStoredValue(clampAndSnap(getValue()));
+        }
+
+        private static int[] validateStops(int min, int max, int[] stops) {
+            if (stops.length < 2) {
+                throw new IllegalArgumentException("stops must hold at least the min and the max");
+            }
+            if (stops[0] != min || stops[stops.length - 1] != max) {
+                throw new IllegalArgumentException("stops must start at min and end at max");
+            }
+            for (int i = 1; i < stops.length; i++) {
+                if (stops[i] <= stops[i - 1]) {
+                    throw new IllegalArgumentException("stops must strictly increase");
+                }
+            }
+            return stops.clone();
         }
 
         public int getMin() {
@@ -211,22 +252,45 @@ public abstract class OptionEntry<T> {
             return this.step;
         }
 
+        /** The snap table of a stops slider (a copy), or null for a uniform-step slider. */
+        public int[] getStops() {
+            return this.stops == null ? null : this.stops.clone();
+        }
+
         public float getFraction() {
             if (this.max <= this.min) {
                 return 0.0f;
             }
             int v = clampAndSnap(getValue());
+            if (this.stops != null) {
+                int index = Arrays.binarySearch(this.stops, v);
+                return (float) index / (float) (this.stops.length - 1);
+            }
             return (float) (v - this.min) / (float) (this.max - this.min);
         }
 
         public void setFromFraction(float fraction) {
             float clamped = Math.max(0.0f, Math.min(1.0f, fraction));
+            if (this.stops != null) {
+                int index = Math.round(clamped * (this.stops.length - 1));
+                setValue(this.stops[index]);
+                return;
+            }
             int raw = Math.round(this.min + clamped * (this.max - this.min));
             setValue(clampAndSnap(raw));
         }
 
         private int clampAndSnap(int value) {
             int clamped = Math.max(this.min, Math.min(this.max, value));
+            if (this.stops != null) {
+                int nearest = this.stops[0];
+                for (int stop : this.stops) {
+                    if (Math.abs(stop - clamped) < Math.abs(nearest - clamped)) {
+                        nearest = stop;
+                    }
+                }
+                return nearest;
+            }
             int offset = clamped - this.min;
             int snapped = this.min + Math.round((float) offset / this.step) * this.step;
             return Math.max(this.min, Math.min(this.max, snapped));
