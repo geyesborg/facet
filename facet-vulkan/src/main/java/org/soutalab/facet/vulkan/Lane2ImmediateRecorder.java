@@ -13249,7 +13249,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         // The same materialisation the slow path performs before its preflight:
         // after it, the scratch state and the key derived from it are this batch's own.
-        facet$materializeOfferState();
+        // A blend state the state conversion refuses keeps the batch on the recorder path,
+        // which owns the refusal and its counter; it must never be taken with a substituted state.
+        if (!facet$liveBlendStateSupported() || !facet$materializeOfferState()) {
+            facet$noteFastPathGateRefusal(FP_GATE_PREPARE_REFUSED);
+            return false;
+        }
         int[] state = this.facet$stateScratch;
         long stateKey = facet$stateKey(formatId, state);
         int boundTexture = this.immediateState.boundTextureName();
@@ -14421,6 +14426,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // place that reads the values.
             int[] state = this.facet$stateScratch;
             long stateKey = facet$offerStateKey(formatId);
+            if (this.facet$offerStateRefusal != null) {
+                this.immediateLastRefusal = this.facet$offerStateRefusal;
+                this.immediateStatistics.noteRefusedBeforeAppend();
+                facet$flushBeforeRefusal();
+                return false;
+            }
             if (BATCH_TIMINGS) this.immediateStatistics.addStateKeyNanos(System.nanoTime() - captureStart);
             if (SKY_NO_DEPTH && formatId == 7 && vertexCount == 676) {
                 // Diagnostic only: the same draw with the depth test removed, so the picture says whether the depth
@@ -14647,7 +14658,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.slowPathWriteEpoch = VulkanTextureRegistry.captureStore().textureWriteEpoch();
             // The slow path is the only reader of the captured values, and the key cache may have left the scratch
             // array stale: materialise it here, once, before the preflight and the group open both read it.
-            facet$materializeOfferState();
+            if (!facet$materializeOfferState()) {
+                this.immediateLastRefusal = "unsupported GL blend state: "
+                        + facet$unsupportedBlendReason(this.facet$stateSignature);
+                this.immediateStatistics.noteRefusedBeforeAppend();
+                facet$flushPendingForGlDrawCause(GlDrawWindowCensus.CAUSE_BATCH_SUBMIT);
+                return false;
+            }
             long prepareStart = BATCH_TIMINGS ? System.nanoTime() : 0L;
             PreparedImmediate prepared = prepareImmediate(formatId, boundTexture, stateKey, state,
                     liveTextureImage, !wrapperMayHaveMoved);
@@ -16662,21 +16679,39 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
-     * The sixteen-int state a signature maps to, with the lab switches applied.
+     * The state a signature maps to, with the lab switches applied, or {@code false} when the enabled blend state
+     * cannot be expressed.
      * <p>
      * Pure and static: the same signature always produces the same state, which is the property the model replay path
      * depends on when it keeps the array instead of capturing it again. The switches keep their meaning - each
      * substitutes the value the pipeline baked before a finding was fixed - and the window-target alpha mask stays
      * here because it is part of what a batch is told, not of the state the game asked for.
+     * <p>
+     * A blend factor outside {@link #glBlendFactorToVk}'s domain (including GL's dual-source factors, which the
+     * immediate pipeline cannot express) returns {@code false} and leaves {@code state} untouched. Callers refuse the
+     * batch or draw rather than silently substitute a different factor; the fallbacks this method used to write are
+     * gone. The factors are ignored while blending is disabled, as GL ignores them.
      */
-    static void facet$stateFromSignature(int[] signature, int[] state) {
+    static boolean facet$stateFromSignature(int[] signature, int[] state) {
         boolean blend = signature[SIGNATURE_BLEND] != 0;
-        int source = blend ? glBlendFactorToVk(signature[SIGNATURE_SRC_RGB]) : 0;
-        int destination = blend ? glBlendFactorToVk(signature[SIGNATURE_DST_RGB]) : 0;
-        int sourceAlpha = blend ? glBlendFactorToVk(signature[SIGNATURE_SRC_ALPHA]) : 0;
-        int destinationAlpha = blend ? glBlendFactorToVk(signature[SIGNATURE_DST_ALPHA]) : 0;
-        int colorOp = blend ? glBlendEquationToVk(signature[SIGNATURE_EQ_RGB]) : 0;
-        int alphaOp = blend ? glBlendEquationToVk(signature[SIGNATURE_EQ_ALPHA]) : 0;
+        int source = 0;
+        int destination = 0;
+        int sourceAlpha = 0;
+        int destinationAlpha = 0;
+        int colorOp = 0;
+        int alphaOp = 0;
+        if (blend) {
+            source = glBlendFactorToVk(signature[SIGNATURE_SRC_RGB]);
+            destination = glBlendFactorToVk(signature[SIGNATURE_DST_RGB]);
+            sourceAlpha = glBlendFactorToVk(signature[SIGNATURE_SRC_ALPHA]);
+            destinationAlpha = glBlendFactorToVk(signature[SIGNATURE_DST_ALPHA]);
+            colorOp = glBlendEquationToVk(signature[SIGNATURE_EQ_RGB]);
+            alphaOp = glBlendEquationToVk(signature[SIGNATURE_EQ_ALPHA]);
+            if (source < 0 || destination < 0 || sourceAlpha < 0 || destinationAlpha < 0
+                    || colorOp < 0 || alphaOp < 0) {
+                return false;
+            }
+        }
         int writeMask = signature[SIGNATURE_COLOR_MASK];
         // Comparison switch, default on: forcing the threshold to zero isolates alpha testing in one build.
         boolean alphaTest = ALPHA_TEST_ENABLED && signature[SIGNATURE_ALPHA_TEST] != 0;
@@ -16711,8 +16746,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             alphaFunction = ALPHA_FUNC_OVERRIDE;
         }
         state[0] = blend ? 1 : 0;
-        state[1] = source < 0 ? org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_ALPHA : source;
-        state[2] = destination < 0 ? org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : destination;
+        state[1] = source;
+        state[2] = destination;
         state[3] = signature[SIGNATURE_DEPTH_TEST] != 0 ? 1 : 0;
         state[4] = signature[SIGNATURE_DEPTH_WRITE] != 0 ? 1 : 0;
         // The cull slot carries the enable, the face and the winding: the pipelines bake all three (VulkanCullState),
@@ -16723,8 +16758,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         state[7] = signature[SIGNATURE_DEPTH_FUNC];
         state[8] = signature[SIGNATURE_LIGHTING] != 0 ? 1 : 0;
         // The first nine slots above keep their meaning; the appended ones follow.
-        state[9] = sourceAlpha < 0 ? org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE : sourceAlpha;
-        state[10] = destinationAlpha < 0 ? org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : destinationAlpha;
+        state[9] = sourceAlpha;
+        state[10] = destinationAlpha;
         state[11] = writeMask;
         state[12] = colorOp;
         state[13] = alphaOp;
@@ -16749,6 +16784,70 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     ? VulkanLogicOpState.encode(signature[SIGNATURE_LOGIC_OP] != 0, signature[SIGNATURE_LOGIC_OPCODE])
                     : VulkanLogicOpState.DISABLED;
         }
+        return true;
+    }
+
+    /**
+     * {@return whether every enabled blend input of a signature maps to a Vulkan value}.
+     * <p>
+     * The guard the model replay path asks before it arms a tuple and the checker behind
+     * {@link #facet$unsupportedBlendReason}; it shares {@link #glBlendFactorToVk}'s domain so a change to the
+     * translator is seen here too. A disabled blend reads no factors, as in the state conversion.
+     */
+    static boolean facet$blendSignatureSupported(int[] signature) {
+        return signature[SIGNATURE_BLEND] == 0
+                || (glBlendFactorToVk(signature[SIGNATURE_SRC_RGB]) >= 0
+                        && glBlendFactorToVk(signature[SIGNATURE_DST_RGB]) >= 0
+                        && glBlendFactorToVk(signature[SIGNATURE_SRC_ALPHA]) >= 0
+                        && glBlendFactorToVk(signature[SIGNATURE_DST_ALPHA]) >= 0
+                        && glBlendEquationToVk(signature[SIGNATURE_EQ_RGB]) >= 0
+                        && glBlendEquationToVk(signature[SIGNATURE_EQ_ALPHA]) >= 0);
+    }
+
+    /**
+     * {@return the unsupported blend factors of a signature for a refusal line, or null when supported}.
+     * <p>
+     * Cold path only: a refusal logs which GL enums the game asked for, so a mod's dual-source or bogus factor can
+     * be named instead of reading as an unexplained skipped draw.
+     */
+    static String facet$unsupportedBlendReason(int[] signature) {
+        if (facet$blendSignatureSupported(signature)) {
+            return null;
+        }
+        StringBuilder reason = new StringBuilder();
+        appendUnsupportedBlendFactor(reason, "srcRgb", signature[SIGNATURE_SRC_RGB]);
+        appendUnsupportedBlendFactor(reason, "dstRgb", signature[SIGNATURE_DST_RGB]);
+        appendUnsupportedBlendFactor(reason, "srcAlpha", signature[SIGNATURE_SRC_ALPHA]);
+        appendUnsupportedBlendFactor(reason, "dstAlpha", signature[SIGNATURE_DST_ALPHA]);
+        if (reason.length() == 0) {
+            return "unsupported GL blend equation (rgb=0x"
+                    + Integer.toHexString(signature[SIGNATURE_EQ_RGB]) + " alpha=0x"
+                    + Integer.toHexString(signature[SIGNATURE_EQ_ALPHA]) + ")";
+        }
+        return "unsupported GL blend factor (" + reason + ")";
+    }
+
+    private static void appendUnsupportedBlendFactor(StringBuilder reason, String name, int glFactor) {
+        if (glBlendFactorToVk(glFactor) >= 0) {
+            return;
+        }
+        if (reason.length() > 0) {
+            reason.append(' ');
+        }
+        reason.append(name).append("=0x").append(Integer.toHexString(glFactor));
+    }
+
+    /** {@return whether the live mirror's enabled blend factors are expressible}. */
+    boolean facet$liveBlendStateSupported() {
+        if (!this.immediateState.blendEnabled()) {
+            return true;
+        }
+        return glBlendFactorToVk(this.immediateState.blendSrcRgb()) >= 0
+                && glBlendFactorToVk(this.immediateState.blendDstRgb()) >= 0
+                && glBlendFactorToVk(this.immediateState.blendSrcAlpha()) >= 0
+                && glBlendFactorToVk(this.immediateState.blendDstAlpha()) >= 0
+                && glBlendEquationToVk(this.immediateState.blendEquationRgb()) >= 0
+                && glBlendEquationToVk(this.immediateState.blendEquationAlpha()) >= 0;
     }
 
 
@@ -16819,6 +16918,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * before the change still reads what it read. The key is computed over the whole array
      * ({@link #facet$stateKey}), which is what makes a batch that differs only in its alpha factors, its write mask
      * or its alpha comparison a different pipeline <em>and</em> a different group.
+     * <p>
+     * Returns {@code null} when the enabled blend state carries a factor this renderer cannot express. A caller that
+     * gets {@code null} must refuse its draw; {@link #facet$stateRefusalReason()} names the factor.
      */
     int[] facet$captureState() {
         // Final-form Step 2's parity seat: this capture is the per-draw state read, so it is where the
@@ -16826,10 +16928,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         int[] signature = this.facet$stateSignature;
         facet$stateSignature(signature);
         int[] state = this.facet$stateScratch;
-        facet$stateFromSignature(signature, state);
+        if (!facet$stateFromSignature(signature, state)) {
+            return null;
+        }
         facet$applyMenuGuiProbe(state);
         facet$noteStateStatistics(state, signature[SIGNATURE_COLOR_MASK]);
         return state;
+    }
+
+    /** {@return why the last signature could not be captured, or null when it could}. */
+    String facet$stateRefusalReason() {
+        return facet$unsupportedBlendReason(this.facet$stateSignature);
     }
 
 
@@ -16858,8 +16967,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * path, which calls {@link #facet$materializeOfferState} before it uses them. That is also why the census moved
      * here from the capture: it counts groups, and its counters are named {@code *Groups}, so counting it once per
      * group rather than once per offer is what makes the names true.
+     * <p>
+     * Returns {@code 0} and records {@link #facet$offerStateRefusal} when the enabled blend state has a factor this
+     * renderer cannot express; the caller refuses the batch before appending anything, and the refused state is never
+     * written to the key or packed caches.
      */
     long facet$offerStateKey(int formatId) {
+        this.facet$offerStateRefusal = null;
         long stateVersion = this.immediateState.keyStateVersion();
         NativeTextureEnvironment currentEnvironment = NativeTextureEnvironment.current();
         long environmentVersion = currentEnvironment.version();
@@ -16948,7 +17062,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (!sameFormatValid) {
             facet$stateSignature(signature, stateVersion, currentEnvironment, environmentVersion, windowTarget);
         }
-        facet$materializeSignature(signature, captureStarted);
+        if (!facet$materializeSignature(signature, captureStarted)) {
+            this.facet$offerStateRefusal = facet$unsupportedBlendReason(signature);
+            return 0L;
+        }
         long key = facet$stateKey(formatId, this.facet$stateScratch);
         if (this.facet$keyCacheValids[slot] && key == this.facet$keyCacheKeys[slot]) this.facet$keyMissSameKey++;
         if (packedSlot >= 0) {
@@ -17013,23 +17130,29 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * Called by the key resolution's miss branch (which needs the values to hash) and by the slow path (which reads
      * them). Idempotent: the flag says whether the array already holds the state the current key was taken under, so
      * a slow path that follows a miss pays nothing.
+     * {@return whether the state is expressible; false leaves the scratch untouched and {@link #facet$offerStateFresh}
+     * clear so the caller refuses instead of using a substituted state}.
      */
-    void facet$materializeOfferState() {
+    boolean facet$materializeOfferState() {
         if (this.facet$offerStateFresh) {
-            return;
+            return true;
         }
         long started = BATCH_TIMINGS ? System.nanoTime() : 0L;
         int[] signature = this.facet$stateSignature;
         facet$stateSignature(signature);
-        facet$materializeSignature(signature, started);
+        return facet$materializeSignature(signature, started);
     }
 
-    void facet$materializeSignature(int[] signature, long started) {
-        facet$stateFromSignature(signature, this.facet$stateScratch);
+    boolean facet$materializeSignature(int[] signature, long started) {
+        if (!facet$stateFromSignature(signature, this.facet$stateScratch)) {
+            this.facet$offerStateFresh = false;
+            return false;
+        }
         facet$applyMenuGuiProbe(this.facet$stateScratch);
         facet$noteStateStatistics(this.facet$stateScratch, signature[SIGNATURE_COLOR_MASK]);
         this.facet$offerStateFresh = true;
         if (BATCH_TIMINGS) this.immediateStatistics.addCaptureStateNanos(System.nanoTime() - started);
+        return true;
     }
 
 
@@ -17095,6 +17218,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Whether {@link #facet$stateScratch} holds the state the current offer key was taken under. */
     boolean facet$offerStateFresh;
+
+    /** Why the last {@link #facet$offerStateKey} returned no key, or null when it did. */
+    String facet$offerStateRefusal;
 
 
     /** {@return the offer state-key cache's hits and misses, for the verification summary}. */
@@ -26953,8 +27079,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * correspondence is checkable rather than implied: 0 ZERO, 1 ONE, 768 SRC_COLOR, 769 ONE_MINUS_SRC_COLOR,
      * 770 SRC_ALPHA, 771 ONE_MINUS_SRC_ALPHA, 772 DST_ALPHA, 773 ONE_MINUS_DST_ALPHA, 774 DST_COLOR,
      * 775 ONE_MINUS_DST_COLOR, 776 SRC_ALPHA_SATURATE, 32769 CONSTANT_COLOR, 32770 ONE_MINUS_CONSTANT_COLOR,
-     * 32771 CONSTANT_ALPHA, 32772 ONE_MINUS_CONSTANT_ALPHA. An unknown value returns -1 so the caller can refuse the
-     * batch rather than silently blend differently.
+     * 32771 CONSTANT_ALPHA, 32772 ONE_MINUS_CONSTANT_ALPHA. GL's dual-source factors ({@code GL_SRC1_COLOR} 0x88F9,
+     * {@code GL_SRC1_ALPHA} 0x8589 and their one-minus siblings) are unsupported by the immediate pipeline, and every
+     * unknown or unsupported value returns -1 so the caller refuses the batch rather than silently blend differently.
      */
     static int glBlendFactorToVk(int glFactor) {
         switch (glFactor) {

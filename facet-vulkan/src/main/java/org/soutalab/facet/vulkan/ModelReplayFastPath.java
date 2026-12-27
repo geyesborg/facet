@@ -81,11 +81,11 @@ final class ModelReplayFastPath {
      * discriminate it through the backend's state key.
      * <p>
      * What the packing identifies, beyond the fields it stores exactly: blend factors outside the defined domain
-     * share the escape code, and every such factor maps to the same state value ({@code glBlendFactorToVk} answers
-     * -1 for all of them and the state substitutes one fixed fallback), and blend equations outside the defined
-     * family share a low nibble only when the state maps them to the same operation (the default ADD). So a hit the
-     * raw comparison would have refused over one of those can only serve a tuple whose state - the bytes a hit
-     * writes from - is the same one the unchanged path would resolve.
+     * share the escape code ({@code glBlendFactorToVk} answers -1 for all of them), and blend equations outside the
+     * defined family share a low nibble only when the state maps them to the same operation (the default ADD).
+     * The shared factor escape never identifies an accepted state: state conversion refuses such a factor, and
+     * {@link #matchesValues} and {@link #note} refuse a signature that carries one, so a tuple can only be recorded
+     * and served from a state the unchanged path would also resolve.
      */
     static long pipelineKeyOf(int[] signature) {
         return PipelineStateKey.pack(0,
@@ -390,6 +390,11 @@ final class ModelReplayFastPath {
         if (last == null || last.listId != now.listId) {
             return false;
         }
+        // A blend factor the state conversion refuses has no accepted state; never let it match a cached tuple,
+        // even through a shared key escape or a version proof taken from a different state.
+        if (!Lane2ImmediateRecorder.facet$blendSignatureSupported(now.signature)) {
+            return false;
+        }
         // Wave 7A: lightCoord, combineColour, and the lit payload are per-instance fields written
         // directly from the live arrays on a hit (they never alter pipeline, stateKey, or bindless
         // indices), so differing entity lightmap coordinates or orientations still hit losslessly.
@@ -445,6 +450,12 @@ final class ModelReplayFastPath {
             return;
         }
         int slot = now.listId & SLOT_MASK;
+        // An unsupported blend factor has no state the unchanged path would resolve, so it must never be armed
+        // for a hit even if a caller reaches this seat with one.
+        if (!Lane2ImmediateRecorder.facet$blendSignatureSupported(now.signature)) {
+            this.armed[slot] = false;
+            return;
+        }
         Probe last = this.cached[slot];
         if (projection == null
                 || (now.lightValid && light == null)

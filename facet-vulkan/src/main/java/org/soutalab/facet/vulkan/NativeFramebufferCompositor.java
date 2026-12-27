@@ -56,6 +56,10 @@ final class NativeFramebufferCompositor {
             GllessFrameTarget offTarget = b.offTargetTarget();
             if (offTarget != null && offTarget.isChainPairClearedTransparentBlack(sourceIdentity)) {
                 int[] checkState = b.facet$captureState();
+                if (checkState == null) {
+                    facet$refuseUnsupportedBlendState(texture, sourceIdentity, sourceIsMain);
+                    return;
+                }
                 // For a (0,0,0,0) source blended with ADD and (SRC_ALPHA|ONE, ONE_MINUS_SRC_ALPHA|ONE)
                 // and RGB-only writeMask (state[11]=7), output == dst identically.
                 if (checkState[0] != 0
@@ -91,6 +95,10 @@ final class NativeFramebufferCompositor {
             this.vMax = v;
         }
         int[] liveState = b.facet$captureState();
+        if (liveState == null) {
+            facet$refuseUnsupportedBlendState(texture, sourceIdentity, sourceIsMain);
+            return;
+        }
         if (this.stateScratch.length != liveState.length) {
             this.stateScratch = new int[liveState.length];
         }
@@ -171,5 +179,12 @@ final class NativeFramebufferCompositor {
     void release() {
         if (this.quad != null) { this.quad.close(); this.quad = null; }
     }
+    private void facet$refuseUnsupportedBlendState(int texture, long sourceIdentity, boolean sourceIsMain) {
+        this.compositeRefusals++;
+        System.out.println("[Facet] FACET_COMPOSITE_REFUSED texture=" + texture
+                + " sourceIdentity=0x" + Long.toHexString(sourceIdentity) + " sourceIsMain=" + sourceIsMain
+                + " reason=unsupported blend state (" + b.facet$stateRefusalReason() + ")");
+    }
+
     String describe() { return "nativeFramebufferComposites=" + this.queued + " nativeSelfCopiesSkipped=" + this.selfCopiesSkipped + " nativeCompositeRefusals=" + this.compositeRefusals; }
 }

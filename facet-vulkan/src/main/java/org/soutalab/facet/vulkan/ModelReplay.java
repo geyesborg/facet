@@ -270,6 +270,14 @@ final class ModelReplay {
                 return true;
             }
             int[] state = b.facet$captureState();
+            if (state == null) {
+                // The live blend state cannot be expressed by the immediate pipeline; refuse this draw instead of
+                // replaying it with a substituted factor.
+                b.modelDrawRefusals++;
+                b.modelLastRefusal = "unsupported GL blend state for list " + listId + " ("
+                        + b.facet$stateRefusalReason() + ")";
+                return false;
+            }
             long key = b.facet$stateKey(VulkanImmediateFormats.ITEM, state);
             // The guard may have proved the versions and skipped the state, the colour and the affine: the tuple this
             // replay is about to record must still carry *this* replay's bytes. The version it stores was read before

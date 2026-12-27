@@ -504,21 +504,179 @@ class ModelReplayFastPathTest {
         assertFalse(matches(fast, enabled), "turning the logic op on is a different pipeline");
     }
 
-    @Test void anOutOfDomainFactorSharesTheEscapeAndTheState() {
-        // PipelineStateKey's documented semantics outside a field's domain: one shared escape slot. For a blend
-        // factor that is sound here because the state mapping answers -1 for every unknown factor and substitutes
-        // one fixed fallback, so two unknowns are the same state even though the raw inputs differ.
-        ModelReplayFastPath fast = new ModelReplayFastPath();
+    @Test void anOutOfDomainFactorIsRefusedInsteadOfServedThroughTheEscape() {
+        // PipelineStateKey's documented semantics outside a field's domain: one shared escape slot. State
+        // conversion refuses an unsupported factor before any state exists, and the replay path refuses to arm
+        // or serve a signature carrying one, so the escape can never identify an accepted replay state.
         ModelReplayFastPath.Probe unknown = filled();
         unknown.signature[Lane2ImmediateRecorder.SIGNATURE_SRC_RGB] = 12345;
-        note(fast, unknown);
         ModelReplayFastPath.Probe otherUnknown = refilled();
         otherUnknown.signature[Lane2ImmediateRecorder.SIGNATURE_SRC_RGB] = 23456;
-        assertTrue(matches(fast, otherUnknown),
-                "every unknown factor maps to the same state fallback, so the escape identifies them");
+        assertEquals(ModelReplayFastPath.pipelineKeyOf(unknown.signature),
+                ModelReplayFastPath.pipelineKeyOf(otherUnknown.signature),
+                "the shared escape code still gives both unknowns the same key");
+        ModelReplayFastPath fast = new ModelReplayFastPath();
+        note(fast, unknown);
+        assertFalse(fast.armed(), "a state with an unsupported blend factor must not be armed");
+        assertFalse(matches(fast, otherUnknown), "the escape must not serve an unsupported factor");
         ModelReplayFastPath.Probe known = refilled();
         known.signature[Lane2ImmediateRecorder.SIGNATURE_SRC_RGB] = 768;
         assertFalse(matches(fast, known), "a defined factor is a different state");
+        ModelReplayFastPath fastValid = new ModelReplayFastPath();
+        note(fastValid);
+        ModelReplayFastPath.Probe liveUnknown = filled();
+        liveUnknown.signature[Lane2ImmediateRecorder.SIGNATURE_SRC_RGB] = 12345;
+        assertFalse(matches(fastValid, liveUnknown),
+                "an unsupported factor never matches, even with the tuple's versions");
+        int[] state = new int[18];
+        java.util.Arrays.fill(state, 0x5A5A5A5A);
+        assertFalse(Lane2ImmediateRecorder.facet$stateFromSignature(unknown.signature, state),
+                "state conversion refuses the unknown factor instead of substituting a fallback");
+    }
+
+    private static int[] blendSignature() {
+        return filled().signature.clone();
+    }
+
+    @Test void supportedBlendFactorsMapExactlyThroughProductionStateConversion() {
+        int[] glFactors = {
+                0, 1, 0x0300, 0x0301, 0x0302, 0x0303, 0x0304, 0x0305, 0x0306, 0x0307, 0x0308,
+                0x8001, 0x8002, 0x8003, 0x8004};
+        int[] vkFactors = {
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ZERO,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_COLOR,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_ALPHA,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_DST_ALPHA,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_DST_COLOR,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_ALPHA_SATURATE,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_CONSTANT_COLOR,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_CONSTANT_ALPHA,
+                org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA};
+        int[] signatureSlots = {
+                Lane2ImmediateRecorder.SIGNATURE_SRC_RGB,
+                Lane2ImmediateRecorder.SIGNATURE_DST_RGB,
+                Lane2ImmediateRecorder.SIGNATURE_SRC_ALPHA,
+                Lane2ImmediateRecorder.SIGNATURE_DST_ALPHA};
+        int[] stateSlots = {1, 2, 9, 10};
+        for (int i = 0; i < signatureSlots.length; i++) {
+            for (int j = 0; j < glFactors.length; j++) {
+                int[] signature = blendSignature();
+                signature[signatureSlots[i]] = glFactors[j];
+                int[] state = new int[18];
+                assertTrue(Lane2ImmediateRecorder.facet$stateFromSignature(signature, state),
+                        "supported GL factor 0x" + Integer.toHexString(glFactors[j]) + " must map");
+                assertEquals(vkFactors[j], state[stateSlots[i]],
+                        "factor 0x" + Integer.toHexString(glFactors[j]) + " in slot " + signatureSlots[i]);
+            }
+        }
+    }
+
+    @Test void unsupportedDualSourceAndUnknownFactorsAreRefusedWithoutSubstitution() {
+        int[] unsupported = {0x88F9, 0x8589, 0x12345};
+        int[] signatureSlots = {
+                Lane2ImmediateRecorder.SIGNATURE_SRC_RGB,
+                Lane2ImmediateRecorder.SIGNATURE_DST_RGB,
+                Lane2ImmediateRecorder.SIGNATURE_SRC_ALPHA,
+                Lane2ImmediateRecorder.SIGNATURE_DST_ALPHA};
+        for (int slot : signatureSlots) {
+            for (int glFactor : unsupported) {
+                int[] signature = blendSignature();
+                signature[slot] = glFactor;
+                assertFalse(Lane2ImmediateRecorder.facet$blendSignatureSupported(signature),
+                        "0x" + Integer.toHexString(glFactor) + " is unsupported");
+                int[] state = new int[18];
+                java.util.Arrays.fill(state, 0x5A5A5A5A);
+                assertFalse(Lane2ImmediateRecorder.facet$stateFromSignature(signature, state),
+                        "slot " + slot + " with 0x" + Integer.toHexString(glFactor) + " must be refused");
+                for (int value : state) {
+                    assertEquals(0x5A5A5A5A, value,
+                            "a refused mapping must leave state untouched, never substitute SRC_ALPHA");
+                }
+                String reason = Lane2ImmediateRecorder.facet$unsupportedBlendReason(signature);
+                assertNotNull(reason);
+                assertTrue(reason.contains("0x" + Integer.toHexString(glFactor)), reason);
+            }
+        }
+        // A disabled blend reads no factors, exactly as GL ignores them.
+        int[] disabled = blendSignature();
+        disabled[Lane2ImmediateRecorder.SIGNATURE_BLEND] = 0;
+        disabled[Lane2ImmediateRecorder.SIGNATURE_SRC_RGB] = 0x88F9;
+        int[] state = new int[18];
+        assertTrue(Lane2ImmediateRecorder.facet$stateFromSignature(disabled, state),
+                "a factor blending does not read cannot refuse the batch");
+        assertEquals(0, state[0]);
+        assertEquals(0, state[1]);
+        assertEquals(0, state[2]);
+        assertEquals(0, state[9]);
+        assertEquals(0, state[10]);
+    }
+
+    @Test void unknownBlendFactorIsRefusedByCaptureAndOfferKeyWithoutCaching() throws Exception {
+        Lane2ImmediateRecorder b = TestInstances.allocate(Lane2ImmediateRecorder.class);
+        Lane2ImmediateState state = new Lane2ImmediateState();
+        setBackendField(b, "immediateState", state);
+        setBackendField(b, "targetRegistry", new RenderTargetRegistry());
+        setBackendField(b, "immediateStatistics", new ImmediateStatistics());
+        setBackendField(b, "colorMaskHistogram", new long[16]);
+        setBackendField(b, "facet$signatureCache", new int[ModelReplayFastPath.SIGNATURE]);
+        setBackendField(b, "facet$signatureCacheState", -1L);
+        setBackendField(b, "facet$signatureCacheEnvironment", -1L);
+        setBackendField(b, "facet$signatureCacheWindowTarget", -1);
+        setBackendField(b, "facet$stateSignature", new int[ModelReplayFastPath.SIGNATURE]);
+        int[] scratch = new int[18];
+        setBackendField(b, "facet$stateScratch", scratch);
+        setBackendField(b, "facet$keyCacheKeys", new long[16]);
+        setBackendField(b, "facet$keyCacheStates", new long[16]);
+        setBackendField(b, "facet$keyCacheEnvironments", new long[16]);
+        setBackendField(b, "facet$keyCacheWindowTargets", new int[16]);
+        setBackendField(b, "facet$keyCacheFormats", new int[16]);
+        setBackendField(b, "facet$keyCacheValids", new boolean[16]);
+        setBackendField(b, "facet$keyCacheSignatures", new int[16][ModelReplayFastPath.SIGNATURE]);
+
+        state.blendEnabled(true);
+        state.blendFunc(770, 771, 1, 0);
+        assertNotNull(b.facet$captureState(), "a supported blend state still captures");
+        assertNotNull(b.facet$offerStateKey(2));
+        assertNull(b.facet$offerStateRefusal);
+        int[] acceptedScratch = scratch.clone();
+
+        state.blendFunc(0x88F9, 771, 1, 0);
+        assertNull(b.facet$captureState(),
+                "a dual-source factor must refuse capture rather than substitute SRC_ALPHA");
+        assertArrayEquals(acceptedScratch, scratch,
+                "the refused mapping must not overwrite the scratch with a substituted state");
+        assertTrue(b.facet$stateRefusalReason().contains("0x88f9"), b.facet$stateRefusalReason());
+        assertEquals(0L, b.facet$offerStateKey(2));
+        assertTrue(b.facet$offerStateRefusal.contains("0x88f9"), b.facet$offerStateRefusal);
+        assertEquals(0L, b.facet$offerStateKey(2));
+        assertNotNull(b.facet$offerStateRefusal,
+                "a refused state must not become a cached offer-key hit");
+
+        setBackendField(b, "facet$offerStateFresh", false);
+        assertFalse(b.facet$materializeOfferState());
+        assertArrayEquals(acceptedScratch, scratch);
+
+        state.blendFunc(0x12345, 0, 1, 1);
+        assertNull(b.facet$captureState());
+        assertTrue(b.facet$stateRefusalReason().contains("0x12345"), b.facet$stateRefusalReason());
+        assertEquals(0L, b.facet$offerStateKey(2));
+        assertNotNull(b.facet$offerStateRefusal);
+
+        state.blendFunc(770, 771, 1, 0);
+        assertNotNull(b.facet$offerStateKey(2));
+        assertNull(b.facet$offerStateRefusal, "a supported state clears the refusal");
+    }
+
+    private static void setBackendField(Object target, String name, Object value) throws Exception {
+        java.lang.reflect.Field field = Lane2ImmediateRecorder.class.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
     }
 
     @Test void theWindowTargetRidesOnTheTargetIdentity() {
