@@ -111,6 +111,26 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
         return shadow().asSlice(offset, length);
     }
 
+    /**
+     * A transient space has no persistent CPU mirror: after {@link #flushRange} drops the
+     * per-range chunk the bytes exist only in device memory, so a read-back cannot hand out a
+     * stored CPU view and refuses with {@code null} instead of calling {@link #segment(long, long)}
+     * (which would allocate a fresh uninitialized chunk and file it in the staging ledger
+     * without a flush, leaking it and feeding garbage to the census). A non-transient space
+     * still serves its persistent shadow mirror.
+     */
+    @Override
+    public MemorySegment readSegment(long offset, long length) {
+        if (offset < 0L || length < 0L || offset + length > capacity) {
+            throw new IndexOutOfBoundsException("range [" + offset + ", +" + length
+                    + ") is outside the device-local slab space of " + capacity + " bytes");
+        }
+        if (transientStaging) {
+            return null;
+        }
+        return shadow().asSlice(offset, length);
+    }
+
     @Override
     public void flushRange(long offset, long length) {
         if (length <= 0L) {

@@ -124,19 +124,39 @@ public final class GuiDrawCensus {
         if (raw != null) {
             // 'x' as well as ',': a probe value cannot carry commas (the probes
             // property itself is comma-separated), so legs spell the rect 0x0x3840x2160.
-            String[] parts = raw.split("[,x]");
-            if (parts.length == 4) {
-                try {
-                    for (int i = 0; i < 4; i++) {
-                        rect[i] = parseAsciiInt(asciiTrim(parts[i]));
+            // Bounds scan instead of split("[,x]"): no regex compile, and no
+            // copied segment or trimmed copy per coordinate. Trailing
+            // separators drop like split's trailing empty segments, so a
+            // rect spelled with a trailing separator still lands.
+            int end = raw.length();
+            while (end > 0 && isRectSeparator(raw.charAt(end - 1))) {
+                end--;
+            }
+            try {
+                int count = 0;
+                int start = 0;
+                for (int i = 0; i <= end; i++) {
+                    if (i == end || isRectSeparator(raw.charAt(i))) {
+                        if (count < 4) {
+                            rect[count] = parseAsciiInt(raw, start, i);
+                        }
+                        count++;
+                        start = i + 1;
                     }
-                } catch (NumberFormatException ignored) {
+                }
+                if (count != 4) {
                     rect = new int[] {520, 5, 585, 205};
                 }
+            } catch (NumberFormatException ignored) {
+                rect = new int[] {520, 5, 585, 205};
             }
         }
         return new int[] {Math.min(rect[0], rect[2]), Math.min(rect[1], rect[3]),
                 Math.max(rect[0], rect[2]), Math.max(rect[1], rect[3])};
+    }
+
+    private static boolean isRectSeparator(char c) {
+        return c == ',' || c == 'x';
     }
 
     // Coordinate digits are ASCII: Integer.parseInt alone also accepts
@@ -145,32 +165,45 @@ public final class GuiDrawCensus {
     // falling back to the default like a control-padded coordinate.
     // The optional ASCII sign and leading zeros parse as before, and
     // overflow still throws into the malformed catch.
-    private static int parseAsciiInt(String value) {
-        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
-        if (start == value.length()) {
-            throw new NumberFormatException(value);
-        }
-        for (int i = start; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (c < '0' || c > '9') {
-                throw new NumberFormatException(value);
-            }
-        }
-        return Integer.parseInt(value);
-    }
-
-    // Token whitespace is ASCII: String.trim would also strip control
-    // pads and land a control-padded rect coordinate as canonical.
-    private static String asciiTrim(String value) {
-        int start = 0;
-        int end = value.length();
+    // Parses the coordinate in value[start, end) in place, after the
+    // ASCII-whitespace bounds below are applied; overflow throws into
+    // the malformed catch exactly as Integer.parseInt's did, including
+    // the Integer.MIN_VALUE spelling.
+    private static int parseAsciiInt(String value, int start, int end) {
+        // Token whitespace is ASCII: String.trim would also strip control
+        // pads and land a control-padded rect coordinate as canonical.
         while (start < end && isAsciiWhitespace(value.charAt(start))) {
             start++;
         }
         while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
             end--;
         }
-        return value.substring(start, end);
+        boolean negative = start < end && value.charAt(start) == '-';
+        if (start < end && (negative || value.charAt(start) == '+')) {
+            start++;
+        }
+        if (start == end) {
+            throw new NumberFormatException(value);
+        }
+        int limit = negative ? Integer.MIN_VALUE : -Integer.MAX_VALUE;
+        int multmin = limit / 10;
+        int result = 0;
+        for (int i = start; i < end; i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException(value);
+            }
+            int digit = c - '0';
+            if (result < multmin) {
+                throw new NumberFormatException(value);
+            }
+            result *= 10;
+            if (result < limit + digit) {
+                throw new NumberFormatException(value);
+            }
+            result -= digit;
+        }
+        return negative ? result : -result;
     }
 
     private static boolean isAsciiWhitespace(char c) {

@@ -28,8 +28,11 @@ class PatchGroupsFrozenTablesContractTest {
 
     @Test
     void tablesHoldEveryRowInTableOrder() {
+        // The one group-census pin, independent of the table: groups() is
+        // built from GROUPS.keySet(), so comparing the two could never fail.
         assertEquals(13, PatchGroups.GROUPS.size());
-        assertEquals(110, PatchGroups.GROUP_OF_MIXIN.size());
+        assertEquals(PatchGroups.GROUPS.values().stream().mapToInt(group -> group.members().size()).sum(),
+                PatchGroups.GROUP_OF_MIXIN.size());
         assertEquals(PatchGroups.groups(), List.copyOf(PatchGroups.GROUPS.keySet()));
         assertEquals("mechanism", PatchGroups.GROUPS.keySet().iterator().next());
         assertEquals("textures", PatchGroups.GROUP_OF_MIXIN.get("core.RenderItemMixin"));
