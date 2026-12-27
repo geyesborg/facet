@@ -188,6 +188,8 @@ class CemAdditiveGeometryContractTest {
         assertTrue(south != null, "south quad present");
         assertEquals(20.0f / 64.0f, minU(south), 1e-6f);
         assertEquals(30.0f / 64.0f, maxU(south), 1e-6f);
+        assertFaceBounds(boxQuads, 2, 0.0, 0.0, 2.5, 0.0, 2.0, 0.0, 0.0);
+        assertFaceBounds(boxQuads, 2, 2.0, 0.0, 2.5, 0.0, 2.0, 2.0, 2.0);
         boolean collapsed = false;
         for (TexturedQuad quad : boxQuads) {
             PositionTextureVertex[] v = quad.vertexPositions;
@@ -206,6 +208,151 @@ class CemAdditiveGeometryContractTest {
         assertEquals(36.0f / 64.0f, maxU(front), 1e-6f);
         assertEquals(16.0f / 64.0f, minV(front), 1e-6f);
         assertEquals(20.0f / 64.0f, maxV(front), 1e-6f);
+    }
+
+    @Test
+    void subUnitPerFaceBoxesKeepAuthoredExtents() throws Exception {
+        String jem = """
+                { "textureSize": [64, 64],
+                  "models": [ { "part": "head", "id": "hat", "attach": true,
+                      "boxes": [
+                        { "coordinates": [0.25, 1, -1, 0.5, 1, 1],
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] },
+                        { "coordinates": [0, 0, 0, 0.5, 0.5, 0.5],
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] },
+                        { "coordinates": [0, 0, 0, 0.5, 0.5, 0.5], "sizeAdd": 0.25,
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] },
+                        { "coordinates": [0, 0, 0, 0, 1, 1],
+                          "uvEast": [8, 0, 10, 2] }
+                      ] } ] }
+                """;
+        CemProgram program = CemModelParser.parse("zombie", jem);
+        ModelZombie model = new ModelZombie();
+        int before = childCount(model.bipedHead);
+        CemAdditiveGeometry.ensureAttached(model, program, parts(model));
+        ModelRenderer hat = model.bipedHead.childModels.get(before);
+
+        // One sub-unit axis with a fractional origin.
+        TexturedQuad[] oneAxis = quadsOf(hat.cubeList.get(0));
+        TexturedQuad north = assertFaceBounds(oneAxis, 2, -1.0,
+                0.25, 0.75, 1.0, 2.0, -1.0, -1.0);
+        assertEquals(0.0f, minU(north), 1e-6f);
+        assertFaceBounds(oneAxis, 2, 0.0, 0.25, 0.75, 1.0, 2.0, 0.0, 0.0);
+        TexturedQuad east = assertFaceBounds(oneAxis, 0, 0.25,
+                0.25, 0.25, 1.0, 2.0, -1.0, 0.0);
+        assertEquals(8.0f / 64.0f, minU(east), 1e-6f);
+        assertFaceBounds(oneAxis, 0, 0.75, 0.75, 0.75, 1.0, 2.0, -1.0, 0.0);
+        assertFaceBounds(oneAxis, 1, 1.0, 0.25, 0.75, 1.0, 1.0, -1.0, 0.0);
+        assertFaceBounds(oneAxis, 1, 2.0, 0.25, 0.75, 2.0, 2.0, -1.0, 0.0);
+
+        // All three axes sub-unit.
+        TexturedQuad[] allSubUnit = quadsOf(hat.cubeList.get(1));
+        assertFaceBounds(allSubUnit, 2, 0.0, 0.0, 0.5, 0.0, 0.5, 0.0, 0.0);
+        assertFaceBounds(allSubUnit, 2, 0.5, 0.0, 0.5, 0.0, 0.5, 0.5, 0.5);
+        assertFaceBounds(allSubUnit, 0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.5);
+        assertFaceBounds(allSubUnit, 0, 0.5, 0.5, 0.5, 0.0, 0.5, 0.0, 0.5);
+        assertFaceBounds(allSubUnit, 1, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5);
+        assertFaceBounds(allSubUnit, 1, 0.5, 0.0, 0.5, 0.5, 0.5, 0.0, 0.5);
+
+        // Positive sizeAdd expands the remapped target, not the base span only.
+        TexturedQuad[] expanded = quadsOf(hat.cubeList.get(2));
+        assertFaceBounds(expanded, 2, -0.25, -0.25, 0.75, -0.25, 0.75, -0.25, -0.25);
+        assertFaceBounds(expanded, 2, 0.75, -0.25, 0.75, -0.25, 0.75, 0.75, 0.75);
+        assertFaceBounds(expanded, 0, -0.25, -0.25, -0.25, -0.25, 0.75, -0.25, 0.75);
+        assertFaceBounds(expanded, 0, 0.75, 0.75, 0.75, -0.25, 0.75, -0.25, 0.75);
+        assertFaceBounds(expanded, 1, -0.25, -0.25, 0.75, -0.25, -0.25, -0.25, 0.75);
+        assertFaceBounds(expanded, 1, 0.75, -0.25, 0.75, 0.75, 0.75, -0.25, 0.75);
+
+        // A zero-width box stays flat on its authored plane.
+        TexturedQuad[] flat = quadsOf(hat.cubeList.get(3));
+        assertFaceBounds(flat, 0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0);
+    }
+
+    @Test
+    void subUnitSpriteKeepsAuthoredExtents() throws Exception {
+        String jem = """
+                { "textureSize": [64, 64],
+                  "models": [ { "part": "head", "id": "hat", "attach": true,
+                      "sprites": [ { "coordinates": [0, -4, 0, 0.5, 0.5, 1],
+                                     "textureOffset": [32, 16] } ] } ] }
+                """;
+        CemProgram program = CemModelParser.parse("zombie", jem);
+        ModelZombie model = new ModelZombie();
+        int before = childCount(model.bipedHead);
+        CemAdditiveGeometry.ensureAttached(model, program, parts(model));
+        ModelRenderer hat = model.bipedHead.childModels.get(before);
+        TexturedQuad[] quads = quadsOf(hat.cubeList.get(0));
+
+        TexturedQuad front = assertFaceBounds(quads, 2, 0.0,
+                0.0, 0.5, -4.0, -3.5, 0.0, 0.0);
+        assertEquals(32.0f / 64.0f, minU(front), 1e-6f);
+        assertEquals(32.5f / 64.0f, maxU(front), 1e-6f);
+        assertEquals(16.0f / 64.0f, minV(front), 1e-6f);
+        assertEquals(16.5f / 64.0f, maxV(front), 1e-6f);
+        assertFaceBounds(quads, 2, 1.0, 0.0, 0.5, -4.0, -3.5, 1.0, 1.0);
+        assertFaceBounds(quads, 0, 0.0, 0.0, 0.0, -4.0, -3.5, 0.0, 1.0);
+        assertFaceBounds(quads, 0, 0.5, 0.5, 0.5, -4.0, -3.5, 0.0, 1.0);
+        assertFaceBounds(quads, 1, -4.0, 0.0, 0.5, -4.0, -4.0, 0.0, 1.0);
+        assertFaceBounds(quads, 1, -3.5, 0.0, 0.5, -3.5, -3.5, 0.0, 1.0);
+    }
+
+    @Test
+    void integerBoxQuadsMatchAuthoredExtents() throws Exception {
+        String jem = """
+                { "textureSize": [64, 64],
+                  "models": [ { "part": "head", "id": "hat", "attach": true,
+                      "boxes": [ { "coordinates": [1, 2, 3, 3, 2, 1],
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] } ] } ] }
+                """;
+        CemProgram program = CemModelParser.parse("zombie", jem);
+        ModelZombie model = new ModelZombie();
+        int before = childCount(model.bipedHead);
+        CemAdditiveGeometry.ensureAttached(model, program, parts(model));
+        ModelRenderer hat = model.bipedHead.childModels.get(before);
+        TexturedQuad[] quads = quadsOf(hat.cubeList.get(0));
+
+        assertFaceBounds(quads, 2, 3.0, 1.0, 4.0, 2.0, 4.0, 3.0, 3.0);
+        assertFaceBounds(quads, 2, 4.0, 1.0, 4.0, 2.0, 4.0, 4.0, 4.0);
+        assertFaceBounds(quads, 0, 1.0, 1.0, 1.0, 2.0, 4.0, 3.0, 4.0);
+        assertFaceBounds(quads, 0, 4.0, 4.0, 4.0, 2.0, 4.0, 3.0, 4.0);
+        assertFaceBounds(quads, 1, 2.0, 1.0, 4.0, 2.0, 2.0, 3.0, 4.0);
+        assertFaceBounds(quads, 1, 4.0, 1.0, 4.0, 4.0, 4.0, 3.0, 4.0);
+    }
+
+    private static TexturedQuad assertFaceBounds(TexturedQuad[] quads, int axis, double plane,
+            double minX, double maxX, double minY, double maxY,
+            double minZ, double maxZ) {
+        TexturedQuad quad = faceQuad(quads, axis, plane);
+        assertTrue(quad != null, "face quad present on plane " + plane);
+        double actualMinX = Double.POSITIVE_INFINITY;
+        double actualMaxX = Double.NEGATIVE_INFINITY;
+        double actualMinY = Double.POSITIVE_INFINITY;
+        double actualMaxY = Double.NEGATIVE_INFINITY;
+        double actualMinZ = Double.POSITIVE_INFINITY;
+        double actualMaxZ = Double.NEGATIVE_INFINITY;
+        for (PositionTextureVertex vertex : quad.vertexPositions) {
+            actualMinX = Math.min(actualMinX, vertex.vector3D.x);
+            actualMaxX = Math.max(actualMaxX, vertex.vector3D.x);
+            actualMinY = Math.min(actualMinY, vertex.vector3D.y);
+            actualMaxY = Math.max(actualMaxY, vertex.vector3D.y);
+            actualMinZ = Math.min(actualMinZ, vertex.vector3D.z);
+            actualMaxZ = Math.max(actualMaxZ, vertex.vector3D.z);
+        }
+        assertEquals(minX, actualMinX, 1e-6, "quad min x");
+        assertEquals(maxX, actualMaxX, 1e-6, "quad max x");
+        assertEquals(minY, actualMinY, 1e-6, "quad min y");
+        assertEquals(maxY, actualMaxY, 1e-6, "quad max y");
+        assertEquals(minZ, actualMinZ, 1e-6, "quad min z");
+        assertEquals(maxZ, actualMaxZ, 1e-6, "quad max z");
+        return quad;
     }
 
     private static TexturedQuad faceQuad(TexturedQuad[] quads, int axis, double plane) {

@@ -305,8 +305,15 @@ public final class CemAdditiveGeometry {
     private static ModelBox rebuiltCube(ModelRenderer renderer, CemPart part,
             float x, float y, float z, float width, float height, float depth,
             float sizeAdd, boolean mirrorU, boolean mirrorV, float[][] rects) {
+        // ModelBox takes integer dimensions; a positive sub-pixel axis still
+        // needs a non-degenerate base cube to remap from, or every corner
+        // collapses onto the minimum. Non-positive spans keep the truncating
+        // cast so zero/negative boxes stay as collapsed as before.
+        int baseWidth = baseSpan(width);
+        int baseHeight = baseSpan(height);
+        int baseDepth = baseSpan(depth);
         ModelBox cube = new ModelBox(renderer, 0, 0, x, y, z,
-                (int) width, (int) height, (int) depth, sizeAdd, false);
+                baseWidth, baseHeight, baseDepth, sizeAdd, false);
         TexturedQuad[] quads = quadsOf(cube);
         float minX = x - sizeAdd;
         float maxX = x + width + sizeAdd;
@@ -323,9 +330,9 @@ public final class CemAdditiveGeometry {
                 double vy = vertices[j].vector3D.y;
                 double vz = vertices[j].vector3D.z;
                 rebuilt[j] = new PositionTextureVertex(new Vec3d(
-                        remap(vx, x - sizeAdd, x + (int) width + sizeAdd, minX, maxX),
-                        remap(vy, y - sizeAdd, y + (int) height + sizeAdd, minY, maxY),
-                        remap(vz, z - sizeAdd, z + (int) depth + sizeAdd, minZ, maxZ)),
+                        remap(vx, x - sizeAdd, x + baseWidth + sizeAdd, minX, maxX),
+                        remap(vy, y - sizeAdd, y + baseHeight + sizeAdd, minY, maxY),
+                        remap(vz, z - sizeAdd, z + baseDepth + sizeAdd, minZ, maxZ)),
                         0.0f, 0.0f);
             }
             float[] rect = face < 0 ? null : rects[face];
@@ -360,6 +367,10 @@ public final class CemAdditiveGeometry {
             }
         }
         return cube;
+    }
+
+    private static int baseSpan(float dimension) {
+        return dimension > 0.0f ? (int) Math.ceil(dimension) : (int) dimension;
     }
 
     /** Which model-space face a quad lies on, by its constant plane, or -1. */
