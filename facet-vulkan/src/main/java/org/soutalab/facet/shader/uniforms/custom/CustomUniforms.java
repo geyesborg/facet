@@ -185,8 +185,9 @@ public class CustomUniforms implements FunctionContext {
     }
 
     public void updateAll() {
-        for (CachedUniform uniform : uniformOrder) {
-            uniform.update();
+        // Indexed loop: the unmodifiable List iterator would allocate one object per frame.
+        for (int i = 0; i < uniformOrder.size(); i++) {
+            uniformOrder.get(i).update();
         }
     }
 

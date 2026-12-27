@@ -87,6 +87,14 @@ public final class Std140UniformPacker {
      */
     static final class ActiveState {
         ShaderFrameState state;
+        // Scratch carriers for the derived stareval inputs (camera split forms, eye
+        // brightness, atlas extent): the fixed-input holder copies a supplied vector
+        // into its own cache immediately and never retains it, so one scratch per
+        // shape shared across a frame's updates keeps updateAll allocation-free.
+        final Vector3d scratchVec3d = new Vector3d();
+        final Vector3f scratchVec3f = new Vector3f();
+        final Vector2i scratchVec2i = new Vector2i();
+        final Vector3i scratchVec3i = new Vector3i();
 
         ActiveState(ShaderFrameState initial) {
             this.state = Objects.requireNonNull(initial, "initial state");
@@ -392,18 +400,16 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "centerDepthSmooth", () -> active.state.centerDepthSmooth);
         h.uniform1f(perFrame, "cloudHeight", () -> active.state.cloudHeight);
         h.uniform1f(perFrame, "eyeAltitude", () -> (float) active.state.cameraPosition.y);
-        h.uniform3d(perFrame, "cameraPosition", () -> new Vector3d(active.state.cameraPosition));
+        h.uniform3d(perFrame, "cameraPosition", () -> active.state.cameraPosition);
         // The eye spellings (Euphoria S2 supply): eyePosition is the eye's
         // absolute world position - in this host the eye is the camera - and
         // relativeEyePosition is that position relative to the integer block
         // origin the frame's relative coordinates hang off (cameraPositionInt),
         // the same split the cameraPositionFract input carries.
-        h.uniform3d(perFrame, "eyePosition", () -> new Vector3d(active.state.cameraPosition));
-        h.uniform3d(perFrame, "relativeEyePosition", () -> new Vector3d(
-                active.state.cameraPosition.x - Math.floor(active.state.cameraPosition.x),
-                active.state.cameraPosition.y - Math.floor(active.state.cameraPosition.y),
-                active.state.cameraPosition.z - Math.floor(active.state.cameraPosition.z)));
-        h.uniform3d(perFrame, "previousCameraPosition", () -> new Vector3d(active.state.previousCameraPosition));
+        h.uniform3d(perFrame, "eyePosition", () -> active.state.cameraPosition);
+        h.uniform3d(perFrame, "relativeEyePosition",
+                () -> fractInto(active.scratchVec3d, active.state.cameraPosition));
+        h.uniform3d(perFrame, "previousCameraPosition", () -> active.state.previousCameraPosition);
         h.uniform3f(perFrame, "skyColor", (Supplier<Vector3fc>) () -> active.state.skyColor());
         h.uniform3f(perFrame, "fogColor", (Supplier<Vector3fc>) () -> active.state.fogColor());
         h.uniform1f(perFrame, "fogDensity", () -> active.state.fogDensity);
@@ -450,8 +456,13 @@ public final class Std140UniformPacker {
         h.uniform1f(perFrame, "playerMood", () -> active.state.playerMood);
         h.uniform1f(perFrame, "currentPlayerHealth", () -> active.state.currentPlayerHealth);
         h.uniform1f(perFrame, "maxPlayerHealth", () -> active.state.maxPlayerHealth);
-        h.uniform2i(perFrame, "eyeBrightness", () -> new Vector2i(active.state.eyeBrightnessBlock, active.state.eyeBrightnessSky));
-        h.uniform2i(perFrame, "eyeBrightnessSmooth", () -> new Vector2i((int) active.state.eyeBrightnessSmoothBlock, (int) active.state.eyeBrightnessSmoothSky));
+        h.uniform2i(perFrame, "eyeBrightness",
+                () -> active.scratchVec2i.set(
+                        active.state.eyeBrightnessBlock, active.state.eyeBrightnessSky));
+        h.uniform2i(perFrame, "eyeBrightnessSmooth",
+                () -> active.scratchVec2i.set(
+                        (int) active.state.eyeBrightnessSmoothBlock,
+                        (int) active.state.eyeBrightnessSmoothSky));
         h.uniformMatrix(perFrame, "gbufferModelView", (Supplier<Matrix4fc>) () -> active.state.gbufferModelView());
         h.uniformMatrix(perFrame, "gbufferModelViewInverse", (Supplier<Matrix4fc>) () -> active.state.gbufferModelViewInverse());
         h.uniformMatrix(perFrame, "gbufferPreviousModelView", (Supplier<Matrix4fc>) () -> active.state.gbufferPreviousModelView());
@@ -479,7 +490,8 @@ public final class Std140UniformPacker {
         h.uniform1i(perFrame, "currentSelectedBlockId", () -> active.state.currentSelectedBlockId);
         h.uniform3f(perFrame, "currentSelectedBlockPos", () -> active.state.currentSelectedBlockPos);
         h.uniform1i(perFrame, "fogShape", () -> active.state.fogShape);
-        h.uniform2i(perFrame, "atlasSize", () -> new Vector2i(active.state.atlasWidth, active.state.atlasHeight));
+        h.uniform2i(perFrame, "atlasSize",
+                () -> active.scratchVec2i.set(active.state.atlasWidth, active.state.atlasHeight));
         h.uniform1f(perFrame, "currentPlayerHunger", () -> active.state.currentPlayerHunger);
         h.uniform1f(perFrame, "maxPlayerHunger", () -> active.state.maxPlayerHunger);
         h.uniform1f(perFrame, "currentPlayerAir", () -> active.state.currentPlayerAir);
@@ -493,17 +505,20 @@ public final class Std140UniformPacker {
         // block writers below already carried (bundle L-H): a custom uniform
         // reading cameraPositionInt or lightningBoltPosition by name failed
         // to resolve even though the block supplied both.
-        h.uniform3i(perFrame, "cameraPositionInt", () -> new Vector3i(
-                (int) Math.floor(active.state.cameraPosition.x),
-                (int) Math.floor(active.state.cameraPosition.y),
-                (int) Math.floor(active.state.cameraPosition.z)));
-        h.uniform3i(perFrame, "previousCameraPositionInt", () -> new Vector3i(
-                (int) Math.floor(active.state.previousCameraPosition.x),
-                (int) Math.floor(active.state.previousCameraPosition.y),
-                (int) Math.floor(active.state.previousCameraPosition.z)));
-        h.uniform3f(perFrame, "cameraPositionFract", () -> fractOf(active.state.cameraPosition));
+        h.uniform3i(perFrame, "cameraPositionInt",
+                () -> active.scratchVec3i.set(
+                        (int) Math.floor(active.state.cameraPosition.x),
+                        (int) Math.floor(active.state.cameraPosition.y),
+                        (int) Math.floor(active.state.cameraPosition.z)));
+        h.uniform3i(perFrame, "previousCameraPositionInt",
+                () -> active.scratchVec3i.set(
+                        (int) Math.floor(active.state.previousCameraPosition.x),
+                        (int) Math.floor(active.state.previousCameraPosition.y),
+                        (int) Math.floor(active.state.previousCameraPosition.z)));
+        h.uniform3f(perFrame, "cameraPositionFract",
+                () -> fractInto(active.scratchVec3f, active.state.cameraPosition));
         h.uniform3f(perFrame, "previousCameraPositionFract",
-                () -> fractOf(active.state.previousCameraPosition));
+                () -> fractInto(active.scratchVec3f, active.state.previousCameraPosition));
         h.uniform4f(perFrame, "lightningBoltPosition", () -> active.state.lightningBoltPosition);
         // The biome comparison constants the packs' custom uniforms are
         // written against (Iris ShaderDoc, Biome Uniforms): CAT_* are the
@@ -536,10 +551,14 @@ public final class Std140UniformPacker {
 
         // Vec4 / Vec3 (16-byte aligned)
         b.addVec4("entityColor", (c, s) -> s.entityColor());
-        b.addVec3("cameraPosition", (c, s) -> new org.joml.Vector3f(
-                (float) s.cameraPosition.x, (float) s.cameraPosition.y, (float) s.cameraPosition.z));
-        b.addVec3("previousCameraPosition", (c, s) -> new org.joml.Vector3f(
-                (float) s.previousCameraPosition.x, (float) s.previousCameraPosition.y, (float) s.previousCameraPosition.z));
+        b.addVec3("cameraPosition",
+                (c, s) -> (float) s.cameraPosition.x,
+                (c, s) -> (float) s.cameraPosition.y,
+                (c, s) -> (float) s.cameraPosition.z);
+        b.addVec3("previousCameraPosition",
+                (c, s) -> (float) s.previousCameraPosition.x,
+                (c, s) -> (float) s.previousCameraPosition.y,
+                (c, s) -> (float) s.previousCameraPosition.z);
         b.addVec3("sunPosition", (c, s) -> s.sunPosition);
         b.addVec3("moonPosition", (c, s) -> s.moonPosition);
         b.addVec3("shadowLightPosition", (c, s) -> s.shadowLightPosition);
@@ -673,8 +692,14 @@ public final class Std140UniformPacker {
         // falling to the harvest's zero writer. Appended last so every
         // pre-existing field keeps its offset.
         b.addFloat("darknessLightFactor", (c, s) -> s.darknessLightFactor);
-        b.addVec3("cameraPositionFract", (c, s) -> fractOf(s.cameraPosition));
-        b.addVec3("previousCameraPositionFract", (c, s) -> fractOf(s.previousCameraPosition));
+        b.addVec3("cameraPositionFract",
+                (c, s) -> (float) fract(s.cameraPosition.x),
+                (c, s) -> (float) fract(s.cameraPosition.y),
+                (c, s) -> (float) fract(s.cameraPosition.z));
+        b.addVec3("previousCameraPositionFract",
+                (c, s) -> (float) fract(s.previousCameraPosition.x),
+                (c, s) -> (float) fract(s.previousCameraPosition.y),
+                (c, s) -> (float) fract(s.previousCameraPosition.z));
         b.addIVec3("cameraPositionInt",
                 (c, s) -> (int) Math.floor(s.cameraPosition.x),
                 (c, s) -> (int) Math.floor(s.cameraPosition.y),
@@ -703,8 +728,11 @@ public final class Std140UniformPacker {
         b.addFloat("iris_FogDensity", (c, s) -> s.fogDensity);
         b.addFloat("iris_FogStart", (c, s) -> s.fogStart);
         b.addFloat("iris_FogEnd", (c, s) -> s.fogEnd);
-        b.addVec4("iris_FogColor", (c, s) -> new org.joml.Vector4f(
-                s.fogColor.x, s.fogColor.y, s.fogColor.z, s.fogColorAlpha));
+        b.addVec4("iris_FogColor",
+                (c, s) -> s.fogColor.x,
+                (c, s) -> s.fogColor.y,
+                (c, s) -> s.fogColor.z,
+                (c, s) -> s.fogColorAlpha);
         // The fixed-function colour modulator (AttributeTransformer rewrites
         // gl_Color reads of colour-less Lane 2 programs onto it): the frame
         // state's colour - white unless a host seat sets it - with the Lane 2
@@ -797,9 +825,14 @@ public final class Std140UniformPacker {
         // field keeps its offset.
         b.addFloat("worldTimeSmooth", (c, s) -> s.worldTimeSmoothOrRaw());
         b.addFloat("worldAgeSmooth", (c, s) -> s.worldAgeSmoothOrRaw());
-        b.addVec3("eyePosition", (c, s) -> new org.joml.Vector3f(
-                (float) s.cameraPosition.x, (float) s.cameraPosition.y, (float) s.cameraPosition.z));
-        b.addVec3("relativeEyePosition", (c, s) -> fractOf(s.cameraPosition));
+        b.addVec3("eyePosition",
+                (c, s) -> (float) s.cameraPosition.x,
+                (c, s) -> (float) s.cameraPosition.y,
+                (c, s) -> (float) s.cameraPosition.z);
+        b.addVec3("relativeEyePosition",
+                (c, s) -> (float) fract(s.cameraPosition.x),
+                (c, s) -> (float) fract(s.cameraPosition.y),
+                (c, s) -> (float) fract(s.cameraPosition.z));
         // The sky angle the feeder stores beside sunAngle/shadowAngle:
         // fed and copied with the frame state but registered in neither
         // seat, so a declaring pack read the harvest's zero and a custom
@@ -808,12 +841,19 @@ public final class Std140UniformPacker {
         b.addFloat("skyAngle", (c, s) -> s.skyAngle);
     }
 
-    /** The GLSL fract() of a double-precision position: x - floor(x), in [0, 1) per component. */
-    private static Vector3f fractOf(Vector3d v) {
-        return new Vector3f(
-                (float) (v.x - Math.floor(v.x)),
-                (float) (v.y - Math.floor(v.y)),
-                (float) (v.z - Math.floor(v.z)));
+    /** The GLSL fract() of a double-precision coordinate: x - floor(x), in [0, 1). */
+    private static double fract(double x) {
+        return x - Math.floor(x);
+    }
+
+    /** Writes the double-precision fract() of {@code v} into {@code target}, without allocating. */
+    private static Vector3d fractInto(Vector3d target, Vector3d v) {
+        return target.set(fract(v.x), fract(v.y), fract(v.z));
+    }
+
+    /** Writes the float components of the double-precision fract() of {@code v} into {@code target}. */
+    private static Vector3f fractInto(Vector3f target, Vector3d v) {
+        return target.set((float) fract(v.x), (float) fract(v.y), (float) fract(v.z));
     }
 
     private static final Matrix4f IDENTITY_MATRIX = new Matrix4f();
@@ -1089,12 +1129,34 @@ public final class Std140UniformPacker {
             return this;
         }
 
+        /** A vec3 written directly from three float suppliers, without a carrier vector. */
+        public Builder addVec3(String name, FrameFloatFn xFn, FrameFloatFn yFn, FrameFloatFn zFn) {
+            register(name, UniformType.VEC3, (seg, off, c, s, slice) -> {
+                seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, xFn.apply(c, s));
+                seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4, yFn.apply(c, s));
+                seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 8, zFn.apply(c, s));
+            });
+            return this;
+        }
+
         public Builder addVec3(String name, FrameVec3Fn fn) {
             register(name, UniformType.VEC3, (seg, off, c, s, slice) -> {
                 Vector3fc v = fn.apply(c, s);
                 seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, v.x());
                 seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4, v.y());
                 seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 8, v.z());
+            });
+            return this;
+        }
+
+        /** A vec4 written directly from four float suppliers, without a carrier vector. */
+        public Builder addVec4(String name, FrameFloatFn xFn, FrameFloatFn yFn, FrameFloatFn zFn,
+                               FrameFloatFn wFn) {
+            register(name, UniformType.VEC4, (seg, off, c, s, slice) -> {
+                seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, xFn.apply(c, s));
+                seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4, yFn.apply(c, s));
+                seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 8, zFn.apply(c, s));
+                seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 12, wFn.apply(c, s));
             });
             return this;
         }
