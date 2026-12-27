@@ -8,13 +8,12 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * Custom Colors {@code palette.format} (round 23 F53): the era
- * {@code vanilla} value names the climate sampling Facet already
- * performs, so it is honoured and leaves the unsupported-key warn
- * list; {@code grid} needs biome-id/height inputs the resolve seat
- * does not carry, so it stays recorded unsupported (support
- * follow-up queued) with the declared format still exposed; garbled
- * values stay unsupported instead of silently widening to vanilla.
+ * Custom Colors {@code palette.format} (round 23 F53, grid consumer
+ * #2742): the era {@code vanilla} value names the climate sampling
+ * {@code resolve} performs and {@code grid} the biome-id/height
+ * sampling {@code resolveGrid} performs, so both are honoured and
+ * leave the unsupported-key warn list; garbled values stay
+ * unsupported instead of silently widening to vanilla.
  */
 class CustomColorsPaletteFormatContractTest {
 
@@ -36,11 +35,12 @@ class CustomColorsPaletteFormatContractTest {
     }
 
     @Test
-    void gridStaysUnsupportedButIsRecorded() {
+    void gridIsHonouredAndSilent() {
         CustomColors colors = CustomColors.parse(
                 McPatcherProperties.parse("palette.format=grid\ngrass=112233\n"));
         assertEquals("grid", colors.paletteFormat());
-        assertEquals(List.of("palette.format"), colors.unsupportedKeys());
+        assertTrue(colors.isGridFormat());
+        assertEquals(List.of(), colors.unsupportedKeys());
     }
 
     @Test
