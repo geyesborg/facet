@@ -63,6 +63,10 @@ class CemMat4AffineContractTest {
         assertEquals(1.0f, columnMajor[15], 0.0f);
         CemMat4 inf = CemMat4.localTransform(
                 0, 0, 0, 0, 0, 0, 0, 0, 0, Float.POSITIVE_INFINITY, 1, 1, 1.0f);
-        assertEquals(1.0f, CemMat4.IDENTITY.multiply(inf).toColumnMajor()[15], 0.0f);
+        float[] infColumnMajor = CemMat4.IDENTITY.multiply(inf).toColumnMajor();
+        assertEquals(0.0f, infColumnMajor[3], 0.0f);
+        assertEquals(0.0f, infColumnMajor[7], 0.0f);
+        assertEquals(0.0f, infColumnMajor[11], 0.0f);
+        assertEquals(1.0f, infColumnMajor[15], 0.0f);
     }
 }
