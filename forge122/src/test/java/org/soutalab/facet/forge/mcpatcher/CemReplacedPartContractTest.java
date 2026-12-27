@@ -18,6 +18,8 @@ import net.minecraft.client.model.ModelBox;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.client.model.ModelVillager;
 import net.minecraft.client.model.ModelWitch;
+import net.minecraft.client.model.PositionTextureVertex;
+import net.minecraft.client.model.TexturedQuad;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.cem.CemModelParser;
@@ -180,8 +182,41 @@ class CemReplacedPartContractTest {
                 leg.childModels.stream().map(child -> child.boxName).toList());
     }
 
+    /**
+     * The authored rectangles of a standard 8x8x8 head box are the vanilla layout, so every
+     * corner must land on the pixel vanilla puts there, on all six faces.
+     */
+    @Test
+    void standardLayoutPerFaceBoxMatchesTheVanillaBoxOnEveryFace() throws Exception {
+        ModelVillager model = new ModelVillager(0.0f);
+        ModelRenderer head = part(parts(model, "villager"), "head");
+        attach(model, "villager", VILLAGER);
+        ModelBox custom = head.childModels.get(1).cubeList.get(0);
+        ModelRenderer plain = new ModelRenderer(new ModelVillager(0.0f), 0, 0)
+                .setTextureSize(64, 64);
+        ModelBox vanilla = new ModelBox(plain, 0, 0, -4.0f, -8.0f, -4.0f, 8, 8, 8, 0.0f);
+
+        TexturedQuad[] expected = quads(vanilla);
+        TexturedQuad[] actual = quads(custom);
+        assertEquals(expected.length, actual.length);
+        for (int face = 0; face < expected.length; face++) {
+            for (int corner = 0; corner < 4; corner++) {
+                PositionTextureVertex want = expected[face].vertexPositions[corner];
+                PositionTextureVertex got = actual[face].vertexPositions[corner];
+                String at = "face " + face + " corner " + corner;
+                assertEquals(want.vector3D, got.vector3D, at);
+                assertEquals(want.texturePositionX, got.texturePositionX, 1e-6f, at + " u");
+                assertEquals(want.texturePositionY, got.texturePositionY, 1e-6f, at + " v");
+            }
+        }
+    }
+
     private static Field compiledField() throws NoSuchFieldException {
         return field(ModelRenderer.class, "compiled", "field_78812_q");
+    }
+
+    private static TexturedQuad[] quads(ModelBox box) throws Exception {
+        return (TexturedQuad[]) field(ModelBox.class, "quadList", "field_78254_i").get(box);
     }
 
     private static Field field(Class<?> owner, String... names) throws NoSuchFieldException {

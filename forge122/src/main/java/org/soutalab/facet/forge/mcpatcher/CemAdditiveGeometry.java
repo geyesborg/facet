@@ -389,8 +389,8 @@ public final class CemAdditiveGeometry {
         rects[FACE_SOUTH] = rect(faces.south());
         rects[FACE_EAST] = rect(faces.east());
         rects[FACE_WEST] = rect(faces.west());
-        rects[FACE_UP] = rect(faces.up());
-        rects[FACE_DOWN] = rect(faces.down());
+        rects[FACE_UP] = turned(faces.up());
+        rects[FACE_DOWN] = turned(faces.down());
         return rebuiltCube(renderer, part, box.x(), box.y(), box.z(),
                 box.width(), box.height(), box.depth(), box.sizeAdd(),
                 box.mirrorU(), box.mirrorV(), rects);
@@ -414,6 +414,17 @@ public final class CemAdditiveGeometry {
         float depth = Math.max(1.0f, sprite.depth());
         return rebuiltCube(renderer, part, sprite.x(), sprite.y(), sprite.z(),
                 w, h, depth, sprite.sizeAdd(), part.mirrorU(), part.mirrorV(), rects);
+    }
+
+    /**
+     * An up or down face's rectangle with its corners exchanged. The format authors those
+     * two faces seen from the opposite end to the game's own quad order: a pack's
+     * {@code uvUp [16, 8, 8, 0]} and {@code uvDown [24, 0, 16, 8]} are the top and bottom
+     * of a vanilla 8x8x8 head box, whose quads run (8, 0)-(16, 8) and (16, 8)-(24, 0).
+     * Taken as written, both faces come out half a turn round.
+     */
+    private static float[] turned(CemBox.FaceUv face) {
+        return face == null ? null : new float[] {face.u2(), face.v2(), face.u1(), face.v1()};
     }
 
     private static float[] rect(CemBox.FaceUv face) {
