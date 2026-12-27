@@ -2,6 +2,11 @@ package org.soutalab.facet.glcompat;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
+import org.soutalab.facet.glcompat.recording.CompiledDisplayList;
+import org.soutalab.facet.glcompat.recording.GLCommand;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -13,16 +18,22 @@ import org.junit.jupiter.api.Test;
  * GL_INVALID_ENUM with state unchanged. Recording it installed a value
  * the GL_DRAW_BUFFER query answered back, routed the bound
  * framebuffer's draws to a buffer that does not exist, and replayed
- * from any display list that recorded it. The read seat's set is
- * narrower: GL_LEFT/GL_RIGHT/GL_FRONT_AND_BACK name a pair and cannot
- * be read from.
+ * from any display list that recorded it. The read seat's set is the
+ * draw seat's minus GL_FRONT_AND_BACK only: GL_LEFT/GL_RIGHT are valid
+ * read buffers (aliases of GL_FRONT_LEFT/GL_FRONT_RIGHT), while
+ * GL_FRONT_AND_BACK names a pair and cannot be read from. A refused
+ * call records GL_INVALID_ENUM instead of reporting GL_NO_ERROR.
  */
 final class GLSMDrawBufferModeContractTest {
 
     private static final int GL_NONE = 0;
     private static final int GL_FRONT_LEFT = 0x0400;
     private static final int GL_BACK = 0x0405;
+    private static final int GL_LEFT = 0x0406;
+    private static final int GL_RIGHT = 0x0407;
     private static final int GL_FRONT_AND_BACK = 0x0408;
+    private static final int GL_INVALID_ENUM = 0x0500;
+    private static final int GL_NO_ERROR = 0;
     private static final int GL_COLOR_ATTACHMENT0 = 0x8CE0;
     private static final int GL_COMPILE = 0x1300;
     private static final int BAD = 0x1234;
@@ -75,14 +86,57 @@ final class GLSMDrawBufferModeContractTest {
     }
 
     @Test
-    void readBufferRefusesUndefinedAndPairModes() {
-        // No recorded read state is observable from here; the pin is that
-        // the refused calls are dropped quietly and defined modes pass.
+    void readBufferRefusesUndefinedAndFrontAndBackOnly() {
+        // Drain any error an earlier test left on the shared executor.
+        DirectGlExecutor.EXECUTOR.getError();
         assertDoesNotThrow(() -> {
             GLSMFramebuffer.glReadBuffer(BAD);
+            assertEquals(GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "an undefined read mode records GL_INVALID_ENUM, not GL_NO_ERROR");
             GLSMFramebuffer.glReadBuffer(GL_FRONT_AND_BACK);
+            assertEquals(GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "GL_FRONT_AND_BACK cannot be read from and records GL_INVALID_ENUM");
             GLSMFramebuffer.glReadBuffer(GL_BACK);
             GLSMFramebuffer.glReadBuffer(GL_COLOR_ATTACHMENT0);
+            assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "defined read modes record no error");
         });
+    }
+
+    @Test
+    void readBufferAcceptsLeftAndRight() {
+        // GL_LEFT/GL_RIGHT are valid read buffers (front-left/front-right
+        // aliases). No recorded read state is queryable from here, so the
+        // pin is display-list recording: an accepted call records a
+        // READ_BUFFER command, a refused one records nothing.
+        DirectGlExecutor.EXECUTOR.getError();
+        for (int mode : new int[] {GL_LEFT, GL_RIGHT}) {
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+            GLSMFramebuffer.glReadBuffer(mode);
+            DisplayListManager.glEndList();
+            CompiledDisplayList compiled = DisplayListManager.getDisplayList(LIST_ID);
+            assertTrue(compiled != null
+                            && compiled.getCommandOpcodes().contains(GLCommand.READ_BUFFER),
+                    "glReadBuffer(0x" + Integer.toHexString(mode)
+                            + ") is a defined mode and must be recorded, not dropped");
+            DisplayListManager.glDeleteLists(LIST_ID, 1);
+        }
+        GLSMFramebuffer.glReadBuffer(GL_LEFT);
+        GLSMFramebuffer.glReadBuffer(GL_RIGHT);
+        assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                "GL_LEFT/GL_RIGHT read buffers record no error");
+    }
+
+    @Test
+    void refusedDrawBufferModeRecordsInvalidEnum() {
+        DirectGlExecutor.EXECUTOR.getError();
+        int before = GLStateManager.ctx().drawBuffer.getValue();
+        GLSMFramebuffer.glDrawBuffer(BAD);
+        assertEquals(GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                "an undefined draw mode records GL_INVALID_ENUM, not GL_NO_ERROR");
+        assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                "the recorded error is read-and-clear");
+        assertEquals(before, GLStateManager.ctx().drawBuffer.getValue(),
+                "recording the error must not move the recorded buffer");
     }
 }

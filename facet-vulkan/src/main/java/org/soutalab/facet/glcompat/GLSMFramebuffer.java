@@ -53,8 +53,10 @@ public final class GLSMFramebuffer {
      * select: GL_NONE, the default-framebuffer buffers, an auxiliary
      * buffer, or one of the colour attachments Facet's framebuffer table
      * holds (32 slots). The read seat's set is the draw seat's minus
-     * GL_LEFT/GL_RIGHT/GL_FRONT_AND_BACK, which name a pair and so cannot
-     * be read from. Anything else is GL_INVALID_ENUM.
+     * GL_FRONT_AND_BACK only: GL_LEFT/GL_RIGHT are valid read buffers
+     * (aliases of GL_FRONT_LEFT/GL_FRONT_RIGHT in the GL spec), while
+     * GL_FRONT_AND_BACK names a pair and cannot be read from. Anything
+     * else is GL_INVALID_ENUM.
      */
     private static boolean validBufferMode(int mode, boolean read) {
         if (mode == GL11.GL_NONE
@@ -65,8 +67,7 @@ public final class GLSMFramebuffer {
         if (mode < 0x0400 || mode > GL11.GL_FRONT_AND_BACK) {
             return false;
         }
-        return !read || (mode != 0x0406 && mode != 0x0407
-                && mode != GL11.GL_FRONT_AND_BACK);
+        return !read || mode != GL11.GL_FRONT_AND_BACK;
     }
 
     public static void glDrawBuffer(int mode) {
@@ -77,6 +78,13 @@ public final class GLSMFramebuffer {
         // does not exist, and replayed from any display list that
         // recorded it.
         if (!validBufferMode(mode, false)) {
+            // The refusal still records GL_INVALID_ENUM (except while
+            // merely compiling a display list, where the call is dropped
+            // unrecorded and never executes): returning silently would
+            // make glGetError report GL_NO_ERROR for an undefined mode.
+            if (DisplayListManager.getRecordMode() != RecordMode.COMPILE) {
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            }
             return;
         }
         final RecordMode recordMode = DisplayListManager.getRecordMode();
@@ -132,6 +140,9 @@ public final class GLSMFramebuffer {
         // Same undefined-mode refusal as glDrawBuffer, with the read
         // seat's narrower set (see validBufferMode).
         if (!validBufferMode(mode, true)) {
+            if (DisplayListManager.getRecordMode() != RecordMode.COMPILE) {
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            }
             return;
         }
         final RecordMode recordMode = DisplayListManager.getRecordMode();
