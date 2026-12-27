@@ -165,6 +165,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final boolean[] pillarState;   // per state: shows a CTM mod pillar texture (#2006)
     private final boolean[] positionOffset; // per state: the block shifts its model by position
     private final int[] boardFlags;        // precomputed packed SectionMesher.buildBoards flags per state
+    // Per-state block registry name ("namespace:path", or "" when the block has none),
+    // resolved once at table build through one canonical string per block identity. The
+    // CTM face and neighbour probes read this immutable array on mesh workers; resolving
+    // per call allocated a fresh String from ResourceLocation.toString() every time (#6817).
+    private final String[] ctmBlockNames;
     private final Tables tables;
     private final org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings;
     // 0 = unbuilt, 1 = built on demand. Atomic so the background row warmer's
@@ -478,6 +483,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.pillarState = tables.pillarState;
         this.positionOffset = tables.positionOffset;
         this.boardFlags = precomputeBoardFlags(tables);
+        this.ctmBlockNames = precomputeCtmBlockNames(tables);
         this.terrainCtm = CtmAtlas.bind(sprites, this);
     }
 
@@ -488,6 +494,44 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             out[s] = computeBoardFlags(t, s);
         }
         return out;
+    }
+
+    /**
+     * Resolves each dense state's block registry name once at table build: one immutable
+     * {@code "namespace:path"} string per distinct block identity, shared by every state
+     * of the block, or {@code ""} when the block has no registry name. A table rebuilt on
+     * a pack or registry change computes its own array, so nothing stale is carried across
+     * table generations, and the published array is read-only on mesh workers.
+     */
+    private static String[] precomputeCtmBlockNames(Tables tables) {
+        if (tables.size <= 0) {
+            return new String[0];
+        }
+        String[] names = new String[tables.size];
+        List<IBlockState> states = tables.statesList;
+        if (states == null) {
+            Arrays.fill(names, "");
+            return names;
+        }
+        IdentityHashMap<Block, String> byBlock = new IdentityHashMap<>();
+        int count = Math.min(tables.size, states.size());
+        for (int id = 0; id < count; id++) {
+            IBlockState state = states.get(id);
+            Block block = state == null ? null : state.getBlock();
+            if (block == null) {
+                names[id] = "";
+                continue;
+            }
+            String name = byBlock.get(block);
+            if (name == null) {
+                var location = block.getRegistryName();
+                name = location == null ? "" : location.toString();
+                byBlock.put(block, name);
+            }
+            names[id] = name;
+        }
+        Arrays.fill(names, count, tables.size, "");
+        return names;
     }
 
     /**
@@ -3712,8 +3756,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     String ctmBlockName(int id) {
-        var name = states.get(id).getBlock().getRegistryName();
-        return name == null ? "" : name.toString();
+        if (id < 0 || id >= ctmBlockNames.length) {
+            return "";
+        }
+        return ctmBlockNames[id];
     }
 
     int ctmMetadata(int id) {
