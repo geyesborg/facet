@@ -68,7 +68,6 @@ public final class GLSMRasterizer {
     }
 
     public static void glShadeModel(int mode) {
-        ctx().exitCapture.write(ExitStateCapture.SHADE_MODEL);
         final RecordMode recordMode = DisplayListManager.getRecordMode();
         if (recordMode != RecordMode.NONE) {
             DisplayListManager.recordShadeModel(mode);
@@ -76,6 +75,14 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        // GL defines only GL_FLAT and GL_SMOOTH; anything else is GL_INVALID_ENUM and
+        // leaves the shade model unchanged instead of being recorded and answered back
+        // by the GL_SHADE_MODEL query. Recorded display-list calls re-enter here on
+        // replay, so a refused mode stays refused there too.
+        if (mode != GL11.GL_FLAT && mode != GL11.GL_SMOOTH) {
+            return;
+        }
+        ctx().exitCapture.write(ExitStateCapture.SHADE_MODEL);
         final boolean caching = isCachingEnabled();
         final int oldValue = ctx().shadeModelState.getValue();
         final boolean needsUpdate = BYPASS_CACHE || !caching || oldValue != mode;
