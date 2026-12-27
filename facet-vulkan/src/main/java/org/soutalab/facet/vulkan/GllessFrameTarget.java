@@ -6227,6 +6227,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
         }
         this.sharedDepths.clear();
         if (this.colorView != VK_NULL_HANDLE) {
+            // Same rule as the swapchain's views: a saved recording may still draw into this one.
+            this.context.noteImageViewRetired(this.colorView);
             vkDestroyImageView(device, this.colorView, null);
             this.colorView = VK_NULL_HANDLE;
         }
