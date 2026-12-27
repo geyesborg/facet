@@ -115,7 +115,7 @@ public final class FragmentRegisterPressurePass {
         if (fragmentGlsl == null || fragmentGlsl.isEmpty()) {
             return fragmentGlsl;
         }
-        String[] lines = fragmentGlsl.split("\n", -1);
+        String[] lines = splitLines(fragmentGlsl);
         String[] codeLines = stripCommentsPerLine(lines);
 
         // 1. Discover top-level mutable globals and out/inout function parameters.
@@ -251,7 +251,7 @@ public final class FragmentRegisterPressurePass {
      * lines and performs a texture fetch.
      */
     static String annotateBranchTextureLoops(String glsl) {
-        String[] lines = glsl.split("\n", -1);
+        String[] lines = splitLines(glsl);
         String[] codeLines = stripCommentsPerLine(lines);
         List<Integer> markedIndices = new ArrayList<>();
 
@@ -590,6 +590,36 @@ public final class FragmentRegisterPressurePass {
         }
         parts.add(s.substring(start));
         return parts;
+    }
+
+    /**
+     * Splits on {@code '\n'} exactly as {@code split("\n", -1)} did, trailing
+     * empty lines included, without the split machinery: this pass cuts the
+     * whole fragment shader into lines twice per pack load (once in
+     * {@link #apply}, once in {@link #annotateBranchTextureLoops}), and the
+     * regex split paid a growing list plus its copy into the result array on
+     * top of the same per-line substrings. Counting the newlines first sizes
+     * the array once; every other character, {@code '\r'} included, stays in
+     * its line exactly as before.
+     */
+    static String[] splitLines(String s) {
+        int count = 1;
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) == '\n') {
+                count++;
+            }
+        }
+        String[] lines = new String[count];
+        int start = 0;
+        int next = 0;
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) == '\n') {
+                lines[next++] = s.substring(start, i);
+                start = i + 1;
+            }
+        }
+        lines[next] = s.substring(start);
+        return lines;
     }
 
     private static String leadingIdentifier(String s) {
