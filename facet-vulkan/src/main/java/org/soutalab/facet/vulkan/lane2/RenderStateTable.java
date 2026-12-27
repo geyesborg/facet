@@ -1326,7 +1326,10 @@ public final class RenderStateTable {
 
     /** {@code GlStateManager.rotate}: angle in degrees around the (unnormalised) axis. */
     public void rotate(float angleDegrees, float x, float y, float z) {
-        if (angleDegrees == 0.0f) {
+        // Non-finite angle/axis: no-op before the dirty mark, as in
+        // LightStateRegister.rotateCurrentMatrix - NaN would poison the stack top.
+        if (angleDegrees == 0.0f || !Float.isFinite(angleDegrees) || !Float.isFinite(x)
+                || !Float.isFinite(y) || !Float.isFinite(z)) {
             return;
         }
         float[] stack = activeStack();

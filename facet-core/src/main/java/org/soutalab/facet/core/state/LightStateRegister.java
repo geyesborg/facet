@@ -203,6 +203,14 @@ public final class LightStateRegister implements AutoCloseable {
      * 3-column in-place update for general axes (zero allocations).
      */
     public void rotateCurrentMatrix(float angleDegrees, float x, float y, float z) {
+        // A non-finite angle or axis has no rotation to apply: cos/sin of it (or
+        // normalising it) is NaN, and writing that through would poison the stack
+        // top for every later draw until a pop or loadIdentity. Refuse it as a
+        // no-op, the same answer the zero axis below already gives.
+        if (!Float.isFinite(angleDegrees) || !Float.isFinite(x) || !Float.isFinite(y)
+                || !Float.isFinite(z)) {
+            return;
+        }
         long base = slotOffset(depth - 1);
         int axis = x == 1.0f && y == 0.0f && z == 0.0f ? 0
                 : x == 0.0f && y == 1.0f && z == 0.0f ? 1

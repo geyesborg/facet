@@ -391,6 +391,12 @@ public final class Lane2ImmediateState {
     }
 
     public void rotate(double angleDegrees, double x, double y, double z) {
+        // Non-finite angle/axis: no-op, as in LightStateRegister.rotateCurrentMatrix -
+        // NaN would poison the stack top (and the table cast of it) for later draws.
+        if (!Double.isFinite(angleDegrees) || !Double.isFinite(x) || !Double.isFinite(y)
+                || !Double.isFinite(z)) {
+            return;
+        }
         if (this.table != null) {
             // The legacy body below returns without a mutation for a zero axis; the
             // table's rotate would still mark the group dirty, so the guard lives here.
@@ -424,7 +430,9 @@ public final class Lane2ImmediateState {
         }
         double radians = Math.toRadians(angleDegrees);
         double length = Math.sqrt((x * x) + (y * y) + (z * z));
-        if (length == 0.0) {
+        // A finite axis large enough to overflow the squared length has no usable
+        // normalisation here either (invLen 0, components NaN); refuse it too.
+        if (!(length > 0.0) || !Double.isFinite(length)) {
             return;
         }
         double invLen = 1.0 / length;
