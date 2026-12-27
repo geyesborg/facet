@@ -14,11 +14,13 @@ import java.io.StringReader;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
 import com.google.gson.JsonArray;
@@ -32,6 +34,7 @@ import com.google.gson.stream.JsonToken;
 final class ClsScreen {
     private static final int MAX_ELEMENTS = 64;
     private static final int MAX_HISTORY = 64;
+    private static final int MAX_CONFIG_PARENTS = 8;
     private static final Pattern SIGNATURE = Pattern.compile("([a-zA-Z_]\\w*)\\(([^()]*)\\)");
     private static final Pattern IS_RELOADING = Pattern.compile("\\bis_reloading\\b");
     private static final Pattern PARAMETER_NAME = Pattern.compile("[a-zA-Z_]\\w*");
@@ -182,25 +185,25 @@ final class ClsScreen {
             else root = settings.random().get(ThreadLocalRandom.current().nextInt(settings.random().size()));
         }
         JsonObject data;
+        String rootIdentity = null;
         if (List.of("sample/default", "sample/white", "sample/scrolling", "sample/slideshow").contains(root)) {
             data = readJson(PRESET).getAsJsonObject();
             if (root.equals("sample/scrolling")) {
                 data.add("factories", readJson(SCROLLING));
             }
         } else {
-            String definition;
-            if (root.startsWith("config/")) {
-                definition = assets.text(ClsAssets.NAMESPACE, "config/" + root.substring(7) + ".json");
-            } else {
-                definition = reference(assets, "config", root);
-            }
-            if (definition == null) throw new IOException("missing screen " + root);
-            data = readJson(definition).getAsJsonObject();
+            Resolved resolved = root.startsWith("config/")
+                    ? resolved(assets, ClsAssets.NAMESPACE, "config/" + root.substring(7) + ".json")
+                    : resolveReference(assets, "config", root);
+            if (resolved == null) throw new IOException("missing screen " + root);
+            rootIdentity = resolved.identity();
+            data = readJson(resolved.text()).getAsJsonObject();
         }
-        return new ClsScreen(assets, data, root, language);
+        return new ClsScreen(assets, data, root, rootIdentity, language);
     }
 
-    private ClsScreen(ClsAssets assets, JsonObject data, String root, String language) throws IOException {
+    private ClsScreen(ClsAssets assets, JsonObject data, String root, String rootIdentity,
+            String language) throws IOException {
         this.assets = assets;
         boolean white = root.equals("sample/white");
         this.background = white ? Color.WHITE : Color.BLACK;
@@ -208,6 +211,9 @@ final class ClsScreen {
             data.getAsJsonArray("renders").get(0).getAsJsonObject().addProperty("colour", "0xff222222");
         }
         checkIsReloading(data);
+        Set<String> seen = new HashSet<>();
+        if (rootIdentity != null) seen.add(rootIdentity);
+        data = mergeConfigParent(data, seen, 0);
         readDefinitions(data.get("constants"), true);
         readDefinitions(data.get("variables"), false);
         readFunctions(data.get("functions"));
@@ -495,17 +501,130 @@ final class ClsScreen {
         return new Element(object(wrapper, "image"), expression(wrapper, "should_render", ALWAYS), assets, fonts);
     }
 
+    /**
+     * Merges a config {@code parent} reference: the parent Config's
+     * fields are added before the child's, so parent renders/factories
+     * come first and a child constant/variable/function overrides a
+     * same-named parent entry. Parents may themselves declare a parent.
+     * A missing, invalid, cyclic or over-deep parent is named in a
+     * warning and skipped, leaving the child config to load on its own
+     * instead of the parent being silently ignored. Cycles are keyed
+     * by the source file actually read, seeded with the root config,
+     * so alias spellings of a config already in the chain
+     * ({@code example}, {@code config/example},
+     * {@code customloadingscreen:example},
+     * {@code customloadingscreen:config/example} through the
+     * config-dir strip fallback) are refused before merging instead
+     * of duplicating its renders and factories.
+     */
+    private JsonObject mergeConfigParent(JsonObject data, Set<String> seen, int depth) {
+        JsonElement parent = data.get("parent");
+        if (parent == null) return data;
+        if (!parent.isJsonPrimitive() || !parent.getAsJsonPrimitive().isString()) {
+            warn("invalid config parent: " + parent);
+            return withoutParent(data);
+        }
+        String ref = parent.getAsString();
+        if (depth >= MAX_CONFIG_PARENTS) {
+            warn("config parent cycle or chain too deep: " + ref);
+            return withoutParent(data);
+        }
+        JsonObject parentData;
+        try {
+            Resolved resolved = configReference(ref);
+            if (resolved == null) {
+                warn("missing config parent: " + ref);
+                return withoutParent(data);
+            }
+            if (!seen.add(resolved.identity())) {
+                warn("config parent cycle or chain too deep: " + ref);
+                return withoutParent(data);
+            }
+            parentData = readJson(resolved.text()).getAsJsonObject();
+        } catch (IOException | RuntimeException error) {
+            warn("config parent " + ref + " ignored: " + error.getMessage());
+            return withoutParent(data);
+        }
+        checkIsReloading(parentData);
+        JsonObject merged = mergeConfigParent(parentData, seen, depth + 1);
+        for (var entry : data.entrySet()) {
+            if (entry.getKey().equals("parent")) continue;
+            merged.add(entry.getKey(), mergeField(merged.get(entry.getKey()), entry.getValue()));
+        }
+        return merged;
+    }
+
+    /** Parent array entries first; parent object entries first, child overriding. */
+    private static JsonElement mergeField(JsonElement parentValue, JsonElement childValue) {
+        if (parentValue != null && parentValue.isJsonArray() && childValue.isJsonArray()) {
+            JsonArray merged = new JsonArray();
+            merged.addAll(parentValue.getAsJsonArray());
+            merged.addAll(childValue.getAsJsonArray());
+            return merged;
+        }
+        if (parentValue != null && parentValue.isJsonObject() && childValue.isJsonObject()) {
+            JsonObject merged = new JsonObject();
+            for (var entry : parentValue.getAsJsonObject().entrySet()) {
+                merged.add(entry.getKey(), entry.getValue());
+            }
+            for (var entry : childValue.getAsJsonObject().entrySet()) {
+                merged.add(entry.getKey(), entry.getValue());
+            }
+            return merged;
+        }
+        return childValue;
+    }
+
+    private static JsonObject withoutParent(JsonObject data) {
+        JsonObject copy = new JsonObject();
+        for (var entry : data.entrySet()) {
+            if (!entry.getKey().equals("parent")) copy.add(entry.getKey(), entry.getValue());
+        }
+        return copy;
+    }
+
+    /** A Config reference: {@code config/} and {@code sample/} prefixes, else the config folder. */
+    private Resolved configReference(String ref) throws IOException {
+        if (ref.startsWith("config/")) {
+            return resolved(assets, ClsAssets.NAMESPACE,
+                    "config/" + ref.substring("config/".length()) + ".json");
+        }
+        if (ref.startsWith("sample/")) {
+            return resolved(assets, ClsAssets.NAMESPACE,
+                    "sample/config/" + ref.substring("sample/".length()) + ".json");
+        }
+        return resolveReference(assets, "config", ref);
+    }
+
+    /** A resolved reference: the source file read, beside its text. */
+    private record Resolved(String identity, String text) {}
+
+    private static Resolved resolved(ClsAssets assets, String namespace, String path) throws IOException {
+        // Identity is the source ClsAssets actually read, not the
+        // lookup spelling: the config-dir strip fallback lets
+        // customloadingscreen:config/example and example reach one
+        // file under different lookup paths.
+        ClsAssets.LocatedText found = assets.textLocated(namespace, path);
+        return found == null ? null : new Resolved(found.source(), found.text());
+    }
+
     private static String reference(ClsAssets assets, String folder, String name) throws IOException {
+        Resolved resolved = resolveReference(assets, folder, name);
+        return resolved == null ? null : resolved.text();
+    }
+
+    private static Resolved resolveReference(ClsAssets assets, String folder, String name) throws IOException {
         String namespace = ClsAssets.NAMESPACE;
         int colon = name.indexOf(':');
         if (colon >= 0) {
             namespace = name.substring(0, colon);
             name = name.substring(colon + 1);
         }
-        String result = assets.text(namespace, folder + "/" + name + ".json");
+        Resolved result = resolved(assets, namespace, folder + "/" + name + ".json");
         if (result == null && colon < 0 && name.indexOf('/') >= 0) {
             int slash = name.indexOf('/');
-            result = assets.text(name.substring(0, slash), folder + "/" + name.substring(slash + 1) + ".json");
+            result = resolved(assets, name.substring(0, slash),
+                    folder + "/" + name.substring(slash + 1) + ".json");
         }
         return result;
     }

@@ -99,6 +99,22 @@ final class ClsAssets {
         return text(find(namespace, path, MAX_TEXT_BYTES));
     }
 
+    /**
+     * Text beside the source it was actually read from. Two lookup
+     * spellings can reach one file (the {@code config/}-strip fallback
+     * below), and one spelling can reach different files as packs
+     * change, so callers that must tell "same file again" from "a
+     * different file" key on {@code source}, never on the spelling.
+     */
+    record LocatedText(String source, String text) {}
+
+    LocatedText textLocated(String namespace, String path) throws IOException {
+        Located found = findLocated(namespace, path, MAX_TEXT_BYTES);
+        return found == null ? null : new LocatedText(found.source(), text(found.data()));
+    }
+
+    private record Located(String source, byte[] data) {}
+
     private static String text(byte[] data) {
         return data == null ? null : new String(data, StandardCharsets.UTF_8);
     }
@@ -154,6 +170,11 @@ final class ClsAssets {
     }
 
     private byte[] find(String namespace, String path, int limit) throws IOException {
+        Located found = findLocated(namespace, path, limit);
+        return found == null ? null : found.data();
+    }
+
+    private Located findLocated(String namespace, String path, int limit) throws IOException {
         // 1.12.2 ResourceLocation lowercases the namespace, so a pack writing
         // CustomLoadingScreen:pixel.png names the customloadingscreen assets.
         // The path stays case-sensitive: zip entries and files are.
@@ -166,15 +187,17 @@ final class ClsAssets {
             throw new IOException("invalid resource path");
         }
         byte[] data = read(game.resolve("config").resolve(namespace).resolve(path), limit);
-        if (data != null) return data;
+        if (data != null) return new Located("config/" + namespace + "/" + path, data);
         if (namespace.equals(NAMESPACE) && (path.startsWith("config/") || path.startsWith("image/"))) {
-            data = read(game.resolve("config").resolve(namespace).resolve(path.substring(path.indexOf('/') + 1)), limit);
-            if (data != null) return data;
+            String stripped = path.substring(path.indexOf('/') + 1);
+            data = read(game.resolve("config").resolve(namespace).resolve(stripped), limit);
+            if (data != null) return new Located("config/" + namespace + "/" + stripped, data);
         }
         data = read(game.resolve("resources").resolve(namespace).resolve(path), limit);
-        if (data != null) return data;
+        if (data != null) return new Located("resources/" + namespace + "/" + path, data);
         String entry = "assets/" + namespace + "/" + path;
-        for (Path pack : packs) {
+        for (int i = 0; i < packs.size(); i++) {
+            Path pack = packs.get(i);
             if (Files.isDirectory(pack)) {
                 data = read(pack.resolve(entry), limit);
             } else if (Files.isRegularFile(pack)) {
@@ -185,10 +208,11 @@ final class ClsAssets {
                     continue;
                 }
             }
-            if (data != null) return data;
+            if (data != null) return new Located("pack" + i + ":" + entry, data);
         }
         try (InputStream input = defaults.open(namespace, path)) {
-            return input == null ? null : readBytes(input, limit);
+            return input == null ? null
+                    : new Located("defaults:" + namespace + "/" + path, readBytes(input, limit));
         }
     }
 
