@@ -1010,7 +1010,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 Map<Integer, String> names = namesByBinding(named);
                 Map<Integer, String> types = typesByBinding(named);
                 info.shadowByBinding.putAll(shadowByBinding(named));
-                pass.program().ifPresent(bundle -> {
+                var bundle = pass.programOrNull();
+                if (bundle != null) {
                     info.fragmentHasDiscard = fragmentHasDiscard(bundle.fragmentWords());
                     info.fragmentOutputMask = fragmentOutputLocationMask(bundle.fragmentWords());
                     Map<Integer, SpirvReflection.DescriptorVariable> varByBinding = new LinkedHashMap<>();
@@ -1034,7 +1035,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                                 1, names.getOrDefault(bindingNum, variable.name()),
                                 types.get(bindingNum));
                     }
-                });
+                }
                 programs.put(key, info);
                 descriptors.registerProgram(key, info.layoutBindings);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass) {
@@ -1361,7 +1362,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     static Map<String, List<String>> buildMipmappedInputsMap(PackExecutionPlan plan) {
         Map<String, List<String>> map = new HashMap<>();
         for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
-            if (pass.program().isPresent()) {
+            if (pass.programOrNull() != null) {
                 map.put(passKey(pass.name()), pass.mipmappedInputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass) {
                 map.put(computeKey(pass.name()), pass.mipmappedInputs());
@@ -1376,13 +1377,13 @@ public final class PackFrameExecutor implements AutoCloseable {
         List<String> prunedLog = new ArrayList<>();
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
             List<String> declared = pass.mipmappedInputs();
-            if (pass.program().isPresent()) {
+            var bundle = pass.programOrNull();
+            if (bundle != null) {
                 String key = passKey(pass.name());
                 if (declared.isEmpty()) {
                     map.put(key, declared);
                     continue;
                 }
-                var bundle = pass.program().get();
                 ProgramInfo info = programs.get(key);
                 List<String> kept = pruneUnusedMipTargets(
                         pass.name(), declared, info, bundle.vertexWords(), bundle.fragmentWords(), null, prunedLog);
@@ -2171,21 +2172,21 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (int passIdx2 = 0; passIdx2 < prewarmPasses.size(); passIdx2++) {
             var pass = prewarmPasses.get(passIdx2);
             if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
-                prewarmFullscreenPipeline(passKey(begin.name()), begin.program().orElse(null),
+                prewarmFullscreenPipeline(passKey(begin.name()), begin.programOrNull(),
                         begin.outputTargets(), null);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
-                prewarmFullscreenPipeline(passKey(shadowcomp.name()), shadowcomp.program().orElse(null),
+                prewarmFullscreenPipeline(passKey(shadowcomp.name()), shadowcomp.programOrNull(),
                         shadowcomp.outputTargets(), null);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
-                prewarmFullscreenPipeline(passKey(prepare.name()), prepare.program().orElse(null),
+                prewarmFullscreenPipeline(passKey(prepare.name()), prepare.programOrNull(),
                         prepare.outputTargets(), prepare.blendSpec());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred
                     && !shouldRunHalfRes(deferred.halfResPlan(), deferred.outputTargets())) {
-                prewarmFullscreenPipeline(passKey(deferred.name()), deferred.program().orElse(null),
+                prewarmFullscreenPipeline(passKey(deferred.name()), deferred.programOrNull(),
                         deferred.outputTargets(), deferred.blendSpec());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite
                     && !shouldRunHalfRes(composite.halfResPlan(), composite.outputTargets())) {
-                prewarmFullscreenPipeline(passKey(composite.name()), composite.program().orElse(null),
+                prewarmFullscreenPipeline(passKey(composite.name()), composite.programOrNull(),
                         composite.outputTargets(), composite.blendSpec());
             }
         }
@@ -2306,17 +2307,17 @@ public final class PackFrameExecutor implements AutoCloseable {
                     statsShadowRecorded[slot] = true;
                 }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
-                runFullscreenPass(cmd, passKey(begin.name()), begin.program().orElse(null),
+                runFullscreenPass(cmd, passKey(begin.name()), begin.programOrNull(),
                         begin.inputTargets(), begin.outputTargets(), begin.barrier(),
                         slot, env, null, begin.flipTargets(), null, begin.viewport(), null,
                         begin.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
-                runFullscreenPass(cmd, passKey(shadowcomp.name()), shadowcomp.program().orElse(null),
+                runFullscreenPass(cmd, passKey(shadowcomp.name()), shadowcomp.programOrNull(),
                         shadowcomp.inputTargets(), shadowcomp.outputTargets(), shadowcomp.barrier(),
                         slot, env, null, shadowcomp.flipTargets(), null, shadowcomp.viewport(), null,
                         shadowcomp.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
-                runFullscreenPass(cmd, passKey(prepare.name()), prepare.program().orElse(null),
+                runFullscreenPass(cmd, passKey(prepare.name()), prepare.programOrNull(),
                         prepare.inputTargets(), prepare.outputTargets(), prepare.barrier(),
                         slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
                         prepare.viewport(), null, prepare.deadOutputs());
@@ -2375,7 +2376,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
                 seenDeferred = true;
-                runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
+                runFullscreenPass(cmd, passKey(deferred.name()), deferred.programOrNull(),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
                         slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
                         deferred.viewport(), deferred.halfResPlan(), deferred.deadOutputs());
@@ -2396,7 +2397,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                             PackAttachmentReadbackProbe.Point.COMPOSITE_HEAD, slot, ctx.frameId());
                     attachmentReadbackRecorded = true;
                 }
-                runFullscreenPass(cmd, passKey(composite.name()), composite.program().orElse(null),
+                runFullscreenPass(cmd, passKey(composite.name()), composite.programOrNull(),
                         composite.inputTargets(), composite.outputTargets(), composite.barrier(),
                         slot, env, null, composite.flipTargets(), composite.blendSpec(),
                         composite.viewport(), composite.halfResPlan(), composite.deadOutputs());
@@ -2409,7 +2410,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 if (swapchain == null) {
                     skippedFinalPasses++;
                 } else if (runFullscreenPass(cmd, passKey(finalPass.name()),
-                        finalPass.program().orElse(null),
+                        finalPass.programOrNull(),
                         finalPass.inputTargets(), List.of(), finalPass.barrier(),
                         slot, env, swapchain, List.of(), finalPass.blendSpec(),
                         finalPass.viewport(), null, List.of())) {
@@ -8287,23 +8288,23 @@ public final class PackFrameExecutor implements AutoCloseable {
     private boolean isCacheableFullscreenPass(PackExecutionPlan.OrderedPass pass,
                                               ActiveRenderTargets swapchain) {
         if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass b) {
-            return b.program().isPresent();
+            return b.programOrNull() != null;
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass sc) {
-            return sc.program().isPresent();
+            return sc.programOrNull() != null;
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass p) {
-            return p.program().isPresent();
+            return p.programOrNull() != null;
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass d) {
-            return d.program().isPresent();
+            return d.programOrNull() != null;
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass c) {
-            return c.program().isPresent();
+            return c.programOrNull() != null;
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass f) {
             return swapchain != null && !swapchain.colorAttachments().isEmpty()
-                    && f.program().isPresent();
+                    && f.programOrNull() != null;
         }
         return false;
     }
@@ -8537,32 +8538,32 @@ public final class PackFrameExecutor implements AutoCloseable {
                 PackExecutionPlan.OrderedPass p = passes.get(i);
                 if (p instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
                     runFullscreenPass(cachedCmd, passKey(begin.name()),
-                            begin.program().orElse(null),
+                            begin.programOrNull(),
                             begin.inputTargets(), begin.outputTargets(), begin.barrier(),
                             slot, env, null, begin.flipTargets(), null,
                             begin.viewport(), null, begin.deadOutputs());
                 } else if (p instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
                     runFullscreenPass(cachedCmd, passKey(shadowcomp.name()),
-                            shadowcomp.program().orElse(null),
+                            shadowcomp.programOrNull(),
                             shadowcomp.inputTargets(), shadowcomp.outputTargets(), shadowcomp.barrier(),
                             slot, env, null, shadowcomp.flipTargets(), null,
                             shadowcomp.viewport(), null, shadowcomp.deadOutputs());
                 } else if (p instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
                     runFullscreenPass(cachedCmd, passKey(prepare.name()),
-                            prepare.program().orElse(null),
+                            prepare.programOrNull(),
                             prepare.inputTargets(), prepare.outputTargets(), prepare.barrier(),
                             slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
                             prepare.viewport(), null, prepare.deadOutputs());
                 } else if (p instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
                     chainSeenDeferred = true;
                     runFullscreenPass(cachedCmd, passKey(deferred.name()),
-                            deferred.program().orElse(null),
+                            deferred.programOrNull(),
                             deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
                             slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
                             deferred.viewport(), deferred.halfResPlan(), deferred.deadOutputs());
                 } else if (p instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
                     runFullscreenPass(cachedCmd, passKey(composite.name()),
-                            composite.program().orElse(null),
+                            composite.programOrNull(),
                             composite.inputTargets(), composite.outputTargets(), composite.barrier(),
                             slot, env, null, composite.flipTargets(), composite.blendSpec(),
                             composite.viewport(), composite.halfResPlan(), composite.deadOutputs());
@@ -8570,7 +8571,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     if (swapchain == null) {
                         chainSkippedFinal++;
                     } else if (runFullscreenPass(cachedCmd, passKey(finalPass.name()),
-                            finalPass.program().orElse(null),
+                            finalPass.programOrNull(),
                             finalPass.inputTargets(), List.of(), finalPass.barrier(),
                             slot, env, swapchain, List.of(), finalPass.blendSpec(),
                             finalPass.viewport(), null, List.of())) {
