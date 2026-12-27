@@ -3,6 +3,10 @@ package org.soutalab.facet.vulkan.terrain.lane1;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -12,18 +16,21 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Contract for {@code Lane1TerrainFrontend.shaderModules}: the cache key must
  * distinguish shader modules by their complete SPIR-V word sequence. The old key
- * was {@code (long) spirvWords.hashCode() << 32 | spirvWords.length}, so two
- * distinct same-length modules with the same 32-bit hash aliased and the second
- * lookup returned the first module's {@code VkShaderModule}.
+ * was {@code (long) spirvWords.hashCode() << 32 | spirvWords.length}, which on an
+ * {@code int[]} used the identity hash: equal-content recompiled modules missed
+ * the cache, and an identity-hash collision at equal length could alias. The new
+ * key must also not degrade into a 32-bit content hash, so the collision pair
+ * below guards against that.
  */
 class TerrainShaderModuleCacheKeyContractTest {
 
     @Test
-    @DisplayName("distinct word sequences with the old hash-plus-length collision do not alias")
+    @DisplayName("distinct word sequences with a colliding content hash do not alias")
     void distinctSameHashWordsAreDistinctKeys() {
         int[][] pair = sameHashDistinctPair();
         int[] first = pair[0];
@@ -32,7 +39,7 @@ class TerrainShaderModuleCacheKeyContractTest {
         assertEquals(first.length, second.length);
         assertFalse(Arrays.equals(first, second));
         assertEquals(Arrays.hashCode(first), Arrays.hashCode(second));
-        assertEquals(oldHashLengthKey(first), oldHashLengthKey(second));
+        assertEquals(contentHashLengthKey(first), contentHashLengthKey(second));
 
         Lane1TerrainFrontend.ShaderModuleKey firstKey =
                 new Lane1TerrainFrontend.ShaderModuleKey(first);
@@ -50,14 +57,16 @@ class TerrainShaderModuleCacheKeyContractTest {
     @DisplayName("key clones its words so later caller mutation cannot corrupt it")
     void keyIsImmuneToCallerMutation() {
         int[] words = {1, 2, 3, 4};
+        int[] before = words.clone();
         Lane1TerrainFrontend.ShaderModuleKey key =
-                new Lane1TerrainFrontend.ShaderModuleKey(words);
-        Lane1TerrainFrontend.ShaderModuleKey originalContent =
                 new Lane1TerrainFrontend.ShaderModuleKey(words);
         words[0] = 0x7fff_ffff;
 
+        Lane1TerrainFrontend.ShaderModuleKey originalContent =
+                new Lane1TerrainFrontend.ShaderModuleKey(before);
         assertEquals(originalContent, key);
         assertEquals(originalContent.hashCode(), key.hashCode());
+        assertNotEquals(originalContent, new Lane1TerrainFrontend.ShaderModuleKey(words));
         assertNotEquals(key, new Lane1TerrainFrontend.ShaderModuleKey(words));
     }
 
@@ -111,6 +120,26 @@ class TerrainShaderModuleCacheKeyContractTest {
         assertEquals(3, creations.get());
     }
 
+    /**
+     * Source-shape contract: the shape itself is the contract. Every created module
+     * stays owned by {@code shaderModules} until the frontend's delete(); ComputeProgram
+     * must not destroy the cached module after creating its pipeline, or the map would
+     * keep a dangling handle and close would destroy it a second time (and content-keyed
+     * hits would hand out a dead module).
+     */
+    @Test
+    void computeProgramLeavesCachedModuleOwnershipToTheFrontend() throws IOException {
+        String repoRelative = "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/"
+                + "Lane1TerrainFrontend.java";
+        Path direct = Paths.get(repoRelative);
+        String src = Files.readString(Files.exists(direct) ? direct : Paths.get("..").resolve(repoRelative));
+        int start = src.indexOf("private final class ComputeProgram");
+        int end = src.indexOf("void bind(VkCommandBuffer commandBuffer, int set", start);
+        assertTrue(start >= 0 && end > start, "ComputeProgram constructor body must exist");
+        assertFalse(src.substring(start, end).contains("vkDestroyShaderModule"),
+                "ComputeProgram must leave cached shader module destruction to the frontend delete()");
+    }
+
     @Test
     @DisplayName("failed module creation is not cached")
     void failedCreationIsNotCached() {
@@ -146,7 +175,7 @@ class TerrainShaderModuleCacheKeyContractTest {
         throw new AssertionError("no same-hash distinct 3-word pair found in [0, 31]^3");
     }
 
-    private static long oldHashLengthKey(int[] words) {
+    private static long contentHashLengthKey(int[] words) {
         return (long) Arrays.hashCode(words) << 32 | words.length;
     }
 }

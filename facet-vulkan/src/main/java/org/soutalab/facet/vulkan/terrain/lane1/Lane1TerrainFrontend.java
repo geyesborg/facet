@@ -5820,6 +5820,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
         ComputeProgram(String source, int pushBytes, int setCount, int... types) {
             sets = new long[setCount];
+            // The module is owned by shaderModules until the frontend's delete();
+            // destroying it here would leave a dangling cached handle and a second
+            // destroy at close.
             long module = shaderModule(words(ModShaderCompiler.compileCompute(source)));
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 VkDescriptorSetLayoutBinding.Buffer bindings = VkDescriptorSetLayoutBinding.calloc(types.length, stack);
@@ -5877,8 +5880,6 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             } catch (RuntimeException | LinkageError error) {
                 delete();
                 throw error;
-            } finally {
-                VK10.vkDestroyShaderModule(context.device(), module, null);
             }
         }
 
@@ -6331,10 +6332,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     /**
      * Cache key for {@link #shaderModules}: equality compares the complete SPIR-V
-     * word sequence, not only a 32-bit hash. Distinct modules can collide in
-     * {@link Arrays#hashCode}, and the previous hash-plus-length key then served one
-     * module's {@code VkShaderModule} for another module's code (same defect as
-     * #6586 in the pack pipeline factory). The constructor clones the words so
+     * word sequence. The previous {@code (long) spirvWords.hashCode() << 32 |
+     * length} key used {@code int[]}'s identity hash, so equal-content modules from
+     * recompiled word arrays missed the cache and an identity-hash collision at
+     * equal length could alias two modules. The constructor clones the words so
      * mutation of the caller's array after keying cannot corrupt the key.
      */
     static final class ShaderModuleKey {
