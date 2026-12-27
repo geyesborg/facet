@@ -86,8 +86,16 @@ class PreAcquireFailureSemaphoreContractTest {
                 "the failed pre-acquire releases its slot ownership");
         assertTrue(failure.contains("replacePresentAcquireSemaphore(slot)"),
                 "the failed pre-acquire replaces the slot's semaphore");
-        assertTrue(failure.contains("drainUnconsumedAcquire(acquireSemaphore)"),
-                "an out-of-range success drains its orphaned acquire signal");
+        assertFalse(failure.contains("drainUnconsumedAcquire"),
+                "the failure branch must not drain the orphaned signal on the present worker: the job "
+                        + "that runs the hook is still counted in flight, so the drain's flush would wait "
+                        + "for that same worker until the stall bound or permanently");
+        assertFalse(seat.contains("drainUnconsumedAcquire"),
+                "no pre-acquire failure or stale path drains the orphaned signal on the present worker");
+        assertFalse(seat.contains("flushBatchedSubmits"),
+                "the present worker never flushes batched submits from inside its own in-flight job");
+        assertFalse(seat.contains("await"),
+                "the present worker never waits for async present idleness from inside its own in-flight job");
         assertTrue(failure.contains("facet$preAcquireVerdict(attemptResult)"),
                 "the attempted result is classified into a verdict");
         assertTrue(failure.contains("facet$isFatalBorrowVerdict(verdict)"),

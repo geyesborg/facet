@@ -981,11 +981,17 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     return true;
                 }
                 engine.abandon(pre);
-                if (preSem != VK_NULL_HANDLE) {
-                    drainUnconsumedAcquire(preSem);
-                }
                 if (preSlot >= 0 && preSlot < this.presentAcquireOwnerImage.length) {
                     this.presentAcquireOwnerImage[preSlot] = -1L;
+                }
+                if (preSem != VK_NULL_HANDLE
+                        && preSlot >= 0 && preSlot < this.presentAcquireSemaphores.length
+                        && this.presentAcquireSemaphores[preSlot] == preSem) {
+                    // The stale pre-acquired handle's acquire signaled its semaphore: replace it
+                    // through the retire queue rather than flushing the submit queue while holding
+                    // presentAcquireLock, where the present worker's pre-acquire hook could be
+                    // waiting for this lock inside its own in-flight job.
+                    replacePresentAcquireSemaphore(preSlot);
                 }
             }
             if (!ensurePresentAcquirePool(engine.imageCount())) {
@@ -1044,6 +1050,12 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * Wave 14A: speculatively pre-acquires the next swapchain image on the async present worker
      * thread using a non-blocking ({@code timeout = 0}) acquire, hiding {@code vkAcquireNextImageKHR}
      * WSI latency off the Minecraft client thread.
+     * <p>
+     * This runs as the present worker's post-direct-present hook, while the job that invoked it is
+     * still counted in flight: it must never flush batched submits or wait for async present idleness,
+     * because that wait would block the very worker whose job has to finish to answer it. Failed and
+     * orphaned acquires therefore release their slot and retire their semaphore through the retire
+     * queue instead of draining the orphaned signal on the queue.
      */
     public boolean tryPreAcquireNextPresentImage(PresentEngine engine) {
         if (!ASYNC_PRE_ACQUIRE_ENABLED || this.deleted || engine == null
@@ -1067,11 +1079,15 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 this.preAcquiredSemaphore = VK_NULL_HANDLE;
                 this.preAcquiredSlot = -1;
                 engine.abandon(stale);
-                if (staleSem != VK_NULL_HANDLE) {
-                    drainUnconsumedAcquire(staleSem);
-                }
                 if (staleSlot >= 0 && staleSlot < this.presentAcquireOwnerImage.length) {
                     this.presentAcquireOwnerImage[staleSlot] = -1L;
+                }
+                if (staleSem != VK_NULL_HANDLE
+                        && staleSlot >= 0 && staleSlot < this.presentAcquireSemaphores.length
+                        && this.presentAcquireSemaphores[staleSlot] == staleSem) {
+                    // The stale handle's acquire signaled its semaphore; retire it with a replacement
+                    // rather than consuming the signal on the present worker's own thread.
+                    replacePresentAcquireSemaphore(staleSlot);
                 }
             }
             if (this.presentAcquireSemaphores.length == 0
@@ -1091,39 +1107,31 @@ public final class GllessFrameTarget implements FrameImageTarget {
         PresentEngine.BorrowedImage borrowed = engine.tryAcquireNextImageNonBlocking(acquireSemaphore, 0);
         int attemptResult = engine.lastTryAcquireResult();
         if (borrowed == null) {
-            boolean acquireSucceeded = attemptResult == VK_SUCCESS || attemptResult == VK_SUBOPTIMAL_KHR;
             synchronized (this.presentAcquireLock) {
                 boolean ownsSlot = slot >= 0 && slot < this.presentAcquireOwnerImage.length
                         && slot < this.presentAcquireSemaphores.length
                         && this.presentAcquireSemaphores[slot] == acquireSemaphore
                         && this.presentAcquireOwnerImage[slot] == Long.MAX_VALUE;
-                try {
-                    if (ownsSlot && acquireSucceeded) {
-                        // The acquire succeeded and only its image index was rejected (#6771): the
-                        // acquired image's semaphore is signaled, so consume the orphaned signal
-                        // before the slot retires it. The lock is held so the pool cannot retire
-                        // this semaphore underneath the drain submission. The generation takes the
-                        // out-of-date verdict below.
-                        drainUnconsumedAcquire(acquireSemaphore);
+                if (ownsSlot) {
+                    this.presentAcquireOwnerImage[slot] = -1L;
+                    // A failed acquire may leave its semaphore signaled (the spec allows it), and an
+                    // acquire that succeeded with a rejected image index (#6771) has signaled it:
+                    // the slot would hand that pending signal to a later acquire, so replace the
+                    // semaphore, the owned pool's replaceAcquireSemaphore discipline. The old
+                    // semaphore stays retired until the device is idle, where destroying a signaled
+                    // semaphore with no waiter is safe; replacing never touches the submit queue
+                    // from this present worker, whose job is still counted in flight. A timeout or
+                    // not-ready result never signaled it, so keeping the slot's semaphore avoids
+                    // replacing one on every speculative frame.
+                    if (attemptResult != VK_TIMEOUT && attemptResult != VK_NOT_READY) {
+                        replacePresentAcquireSemaphore(slot);
                     }
-                } finally {
-                    if (ownsSlot) {
-                        this.presentAcquireOwnerImage[slot] = -1L;
-                        // A failed acquire may leave its semaphore signaled (the spec allows it), and
-                        // the slot would hand that pending signal to a later acquire: replace the
-                        // semaphore, the owned pool's replaceAcquireSemaphore discipline. A timeout
-                        // or not-ready result never signaled it, so keeping the slot's semaphore
-                        // avoids replacing one on every speculative frame.
-                        if (attemptResult != VK_TIMEOUT && attemptResult != VK_NOT_READY) {
-                            replacePresentAcquireSemaphore(slot);
-                        }
-                    }
-                    // The fatal verdicts are kept for the caller (DP-16), and an acquire that
-                    // succeeded with an out-of-range index is an out-of-date generation (#6771).
-                    int verdict = facet$preAcquireVerdict(attemptResult);
-                    if (facet$isFatalBorrowVerdict(verdict)) {
-                        this.pendingBorrowAcquireVerdict = verdict;
-                    }
+                }
+                // The fatal verdicts are kept for the caller (DP-16), and an acquire that succeeded
+                // with an out-of-range index is an out-of-date generation (#6771).
+                int verdict = facet$preAcquireVerdict(attemptResult);
+                if (facet$isFatalBorrowVerdict(verdict)) {
+                    this.pendingBorrowAcquireVerdict = verdict;
                 }
             }
             return false;
@@ -1131,11 +1139,17 @@ public final class GllessFrameTarget implements FrameImageTarget {
         synchronized (this.presentAcquireLock) {
             if (this.deleted || !borrowed.isValid()) {
                 engine.abandon(borrowed);
-                if (!this.deleted) {
-                    drainUnconsumedAcquire(acquireSemaphore);
-                }
-                if (slot < this.presentAcquireOwnerImage.length
-                        && this.presentAcquireOwnerImage[slot] == Long.MAX_VALUE) {
+                boolean ownsSlot = slot >= 0 && slot < this.presentAcquireOwnerImage.length
+                        && slot < this.presentAcquireSemaphores.length
+                        && this.presentAcquireSemaphores[slot] == acquireSemaphore
+                        && this.presentAcquireOwnerImage[slot] == Long.MAX_VALUE;
+                if (ownsSlot) {
+                    if (!this.deleted) {
+                        // The acquire signaled its semaphore but the handle is unusable: replace
+                        // the slot's semaphore rather than consuming the signal on this worker's
+                        // own thread.
+                        replacePresentAcquireSemaphore(slot);
+                    }
                     this.presentAcquireOwnerImage[slot] = -1L;
                 }
                 return false;
