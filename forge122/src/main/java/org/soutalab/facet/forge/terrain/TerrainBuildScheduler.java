@@ -4,7 +4,10 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -37,6 +40,7 @@ import java.util.function.Supplier;
 public final class TerrainBuildScheduler implements AutoCloseable {
     private final ExecutorService meshPool;
     private final ExecutorService ioPool;
+    private final AtomicBoolean closed = new AtomicBoolean();
     private final ThreadLocal<SectionMesher> meshers = ThreadLocal.withInitial(SectionMesher::new);
     private final java.util.concurrent.ConcurrentLinkedQueue<MeshBuffers> bufferPool =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
@@ -54,7 +58,7 @@ public final class TerrainBuildScheduler implements AutoCloseable {
      * the future completes, so the drain can take the build's staged form. The
      * hook must never throw; a build it declines simply travels unstaged.
      */
-    private volatile java.util.function.Consumer<MeshBuffers> buildStager;
+    private volatile Consumer<MeshBuffers> buildStager;
     private final ThreadLocal<byte[][]> lightRuleScratch = ThreadLocal.withInitial(() ->
             new byte[][]{new byte[WorldSectionSnapshot.VOLUME], new byte[WorldSectionSnapshot.VOLUME]});
     private final int meshThreads;
@@ -178,8 +182,26 @@ public final class TerrainBuildScheduler implements AutoCloseable {
     public CompletableFuture<MeshBuffers> build(WorldSectionSnapshot snapshot, BlockFaceData data,
                                                 MesherOptions options, Runnable preMesh,
                                                 Runnable releaseResources) {
+        return build(snapshot, data, options, preMesh, releaseResources, null);
+    }
+
+    /**
+     * Per-build staging form: {@code issueStager}, when non-null, is captured at
+     * issue time and runs on the mesh worker instead of the scheduler-wide default.
+     * The driver uses this to bind each build to the backend generation it was
+     * issued against, so a build that outlives a world/backend switch never stages
+     * into a newer backend's pool.
+     */
+    public CompletableFuture<MeshBuffers> build(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                                MesherOptions options, Runnable preMesh,
+                                                Runnable releaseResources,
+                                                Consumer<MeshBuffers> issueStager) {
+        if (closed.get()) {
+            throw new IllegalStateException("TerrainBuildScheduler is closed");
+        }
         CompletableFuture<MeshBuffers> future = new CompletableFuture<>();
         final long enqueuedNanos = System.nanoTime();
+        final Consumer<MeshBuffers> stager = issueStager != null ? issueStager : buildStager;
         try {
             meshPool.execute(() -> {
                 try {
@@ -210,7 +232,6 @@ public final class TerrainBuildScheduler implements AutoCloseable {
                         meshers.get().mesh(snapshot, data, options, out);
                         out.prepareFaceBuckets();
                         out.prepareTranslucentMeta();
-                        java.util.function.Consumer<MeshBuffers> stager = buildStager;
                         if (stager != null) {
                             stager.accept(out);
                         }
@@ -309,10 +330,12 @@ public final class TerrainBuildScheduler implements AutoCloseable {
     }
 
     /**
-     * Installs the post-mesh staging hook (final-form Step 5); see the field doc.
-     * Set once by the driver before builds start flowing.
+     * Installs the optional scheduler-wide post-mesh staging hook (final-form Step 5);
+     * it is captured at build issue time. A per-build hook passed to
+     * {@link #build(WorldSectionSnapshot, BlockFaceData, MesherOptions, Runnable, Runnable, Consumer)}
+     * overrides it.
      */
-    public void setBuildStager(java.util.function.Consumer<MeshBuffers> stager) {
+    public void setBuildStager(Consumer<MeshBuffers> stager) {
         this.buildStager = stager;
     }
 
@@ -329,9 +352,40 @@ public final class TerrainBuildScheduler implements AutoCloseable {
         return meshPool;
     }
 
+    /** Whether close has stopped accepting new builds and I/O tasks. */
+    public boolean isClosed() {
+        return closed.get();
+    }
+
+    /**
+     * Stops accepting new work and waits for every already-submitted mesh and I/O
+     * task to finish before returning. On an interrupt the waiting caller asks the
+     * pools to interrupt their workers and keeps waiting until the pools terminate,
+     * so no old worker can still be using the scheduler or a captured staging
+     * context after close returns.
+     */
     @Override
     public void close() {
+        closed.set(true);
         meshPool.shutdown();
         ioPool.shutdown();
+        boolean interrupted = false;
+        while (!meshPool.isTerminated() || !ioPool.isTerminated()) {
+            try {
+                if (!meshPool.isTerminated()) {
+                    meshPool.awaitTermination(100L, TimeUnit.MILLISECONDS);
+                }
+                if (!ioPool.isTerminated()) {
+                    ioPool.awaitTermination(100L, TimeUnit.MILLISECONDS);
+                }
+            } catch (InterruptedException e) {
+                interrupted = true;
+                meshPool.shutdownNow();
+                ioPool.shutdownNow();
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 }

@@ -18,7 +18,9 @@ import org.soutalab.facet.vulkan.VulkanContext;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -42,6 +44,15 @@ public final class TerrainRenderWorker implements AutoCloseable {
 
     private static final int QUEUE_CAPACITY = 16; // power of two
     private static final int QUEUE_MASK = QUEUE_CAPACITY - 1;
+    /** How long a close waits for the recording thread before poisoning it. */
+    public static final long DEFAULT_CLOSE_TIMEOUT_MILLIS = 2000L;
+
+    /** Thrown by {@link #close()} when a blocked recording could not be drained in time. */
+    public static final class CloseTimeoutException extends IllegalStateException {
+        CloseTimeoutException(String message) {
+            super(message);
+        }
+    }
 
     /** Recording backend executed exclusively on the worker thread. */
     public interface RecorderBackend extends AutoCloseable {
@@ -90,11 +101,17 @@ public final class TerrainRenderWorker implements AutoCloseable {
         }
 
         void complete(Completion completion) {
-            result.set(completion);
-            Thread t = waiter.getAndSet(null);
-            if (t != null) {
-                LockSupport.unpark(t);
+            if (result.compareAndSet(null, completion)) {
+                Thread t = waiter.getAndSet(null);
+                if (t != null) {
+                    LockSupport.unpark(t);
+                }
             }
+        }
+
+        void fail(Throwable error) {
+            complete(new Completion(packet.frameId, packet.frameSlot, 0L, 0,
+                    0L, System.nanoTime(), error));
         }
 
         /** Awaits completion with spin-then-park to minimize wakeup latency on the frame path. */
@@ -133,6 +150,10 @@ public final class TerrainRenderWorker implements AutoCloseable {
     private final AtomicLong producerSeq = new AtomicLong(0L);
     private final AtomicLong consumerSeq = new AtomicLong(0L);
     private final AtomicBoolean running = new AtomicBoolean(true);
+    private final AtomicInteger activeSubmits = new AtomicInteger();
+    private final AtomicBoolean poisoned = new AtomicBoolean();
+    private final AtomicReference<Ticket> inFlight = new AtomicReference<>();
+    private volatile Throwable poisonCause;
     private final Thread workerThread;
 
     public TerrainRenderWorker(RecorderBackend backend, String threadName) {
@@ -147,52 +168,88 @@ public final class TerrainRenderWorker implements AutoCloseable {
      * worker thread wakes and records asynchronously.
      */
     public Ticket submit(TerrainWorkerPacket packet) {
-        if (!running.get()) {
-            throw new IllegalStateException("TerrainRenderWorker is closed");
-        }
-        Ticket ticket = new Ticket(packet);
-        long prod = producerSeq.get();
-        while (prod - consumerSeq.get() >= QUEUE_CAPACITY) {
-            Thread.onSpinWait();
-            if (!running.get()) {
-                throw new IllegalStateException("TerrainRenderWorker closed while enqueuing");
+        activeSubmits.incrementAndGet();
+        try {
+            if (!running.get() || poisoned.get()) {
+                throw new IllegalStateException("TerrainRenderWorker is closed");
             }
+            Ticket ticket = new Ticket(packet);
+            long prod = producerSeq.get();
+            while (prod - consumerSeq.get() >= QUEUE_CAPACITY) {
+                Thread.onSpinWait();
+                if (!running.get() || poisoned.get()) {
+                    throw new IllegalStateException("TerrainRenderWorker closed while enqueuing");
+                }
+            }
+            int idx = (int) (prod & QUEUE_MASK);
+            ring.set(idx, ticket);
+            producerSeq.lazySet(prod + 1L);
+            LockSupport.unpark(workerThread);
+            if (poisoned.get()) {
+                ticket.fail(poisonCause);
+                throw new IllegalStateException("TerrainRenderWorker poisoned while enqueuing");
+            }
+            return ticket;
+        } finally {
+            activeSubmits.decrementAndGet();
         }
-        int idx = (int) (prod & QUEUE_MASK);
-        ring.set(idx, ticket);
-        producerSeq.lazySet(prod + 1L);
-        LockSupport.unpark(workerThread);
-        return ticket;
+    }
+
+    /** Whether close has stopped accepting submissions. */
+    public boolean isClosing() {
+        return !running.get();
+    }
+
+    /** Whether a close timed out and marked pending work failed. */
+    public boolean isPoisoned() {
+        return poisoned.get();
     }
 
     private void workerLoop() {
         try {
-            while (running.get() || consumerSeq.get() < producerSeq.get()) {
+            while (true) {
+                if (poisoned.get()) {
+                    break;
+                }
                 long cons = consumerSeq.get();
-                if (cons >= producerSeq.get()) {
-                    LockSupport.parkNanos(250_000L);
+                long prod = producerSeq.get();
+                if (cons < prod) {
+                    int idx = (int) (cons & QUEUE_MASK);
+                    Ticket ticket = ring.get(idx);
+                    if (ticket == null) {
+                        Thread.onSpinWait();
+                        continue;
+                    }
+                    inFlight.set(ticket);
+                    ring.getAndSet(idx, null);
+                    consumerSeq.lazySet(cons + 1L);
+                    if (poisoned.get()) {
+                        ticket.fail(poisonCause);
+                        inFlight.compareAndSet(ticket, null);
+                        break;
+                    }
+                    TerrainWorkerPacket pkt = ticket.packet();
+                    long startNanos = System.nanoTime();
+                    long cbHandle = 0L;
+                    Throwable err = null;
+                    try {
+                        cbHandle = backend.recordSecondary(pkt);
+                    } catch (Throwable t) {
+                        err = t;
+                    }
+                    long endNanos = System.nanoTime();
+                    ticket.complete(new Completion(
+                            pkt.frameId, pkt.frameSlot, cbHandle, pkt.commandCount,
+                            startNanos, endNanos, err));
+                    inFlight.compareAndSet(ticket, null);
                     continue;
                 }
-                int idx = (int) (cons & QUEUE_MASK);
-                Ticket ticket = ring.getAndSet(idx, null);
-                if (ticket == null) {
-                    Thread.onSpinWait();
-                    continue;
+                if (!running.get()
+                        && activeSubmits.get() == 0
+                        && consumerSeq.get() >= producerSeq.get()) {
+                    break;
                 }
-                consumerSeq.lazySet(cons + 1L);
-                TerrainWorkerPacket pkt = ticket.packet();
-                long startNanos = System.nanoTime();
-                long cbHandle = 0L;
-                Throwable err = null;
-                try {
-                    cbHandle = backend.recordSecondary(pkt);
-                } catch (Throwable t) {
-                    err = t;
-                }
-                long endNanos = System.nanoTime();
-                ticket.complete(new Completion(
-                        pkt.frameId, pkt.frameSlot, cbHandle, pkt.commandCount,
-                        startNanos, endNanos, err));
+                LockSupport.parkNanos(250_000L);
             }
         } finally {
             try {
@@ -203,14 +260,71 @@ public final class TerrainRenderWorker implements AutoCloseable {
         }
     }
 
+    /**
+     * Stops accepting work and waits for every accepted ticket to be recorded and for the
+     * worker thread to exit. A worker blocked inside {@link RecorderBackend#recordSecondary}
+     * is bounded by {@value #DEFAULT_CLOSE_TIMEOUT_MILLIS} ms; on timeout the worker is
+     * poisoned, pending tickets fail, and {@link CloseTimeoutException} tells the caller
+     * not to destroy resources the live recording may still name.
+     */
     @Override
     public void close() {
-        if (running.compareAndSet(true, false)) {
-            LockSupport.unpark(workerThread);
+        if (!close(DEFAULT_CLOSE_TIMEOUT_MILLIS)) {
+            throw new CloseTimeoutException(
+                    "TerrainRenderWorker did not drain within " + DEFAULT_CLOSE_TIMEOUT_MILLIS
+                            + " ms; worker poisoned and resources must be left intact");
+        }
+    }
+
+    /**
+     * Bounded close. {@return true when the worker thread terminated after draining all
+     * accepted tickets; false when the timeout fired and the worker was poisoned}
+     */
+    public boolean close(long timeoutMillis) {
+        if (timeoutMillis < 0L) {
+            throw new IllegalArgumentException("timeoutMillis must be non-negative: " + timeoutMillis);
+        }
+        running.set(false);
+        LockSupport.unpark(workerThread);
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+        boolean interrupted = false;
+        while (workerThread.isAlive()) {
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0L) {
+                break;
+            }
             try {
-                workerThread.join(2000L);
+                workerThread.join(Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                interrupted = true;
+                workerThread.interrupt();
+            }
+        }
+        boolean drained = !workerThread.isAlive();
+        if (!drained) {
+            poison(new CloseTimeoutException(
+                    "TerrainRenderWorker recording did not finish within " + timeoutMillis
+                            + " ms (thread=" + workerThread.getName() + ")"));
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return drained;
+    }
+
+    private void poison(Throwable cause) {
+        poisonCause = cause;
+        if (!poisoned.compareAndSet(false, true)) {
+            return;
+        }
+        Ticket active = inFlight.get();
+        if (active != null) {
+            active.fail(cause);
+        }
+        for (int i = 0; i < QUEUE_CAPACITY; i++) {
+            Ticket pending = ring.getAndSet(i, null);
+            if (pending != null) {
+                pending.fail(cause);
             }
         }
     }

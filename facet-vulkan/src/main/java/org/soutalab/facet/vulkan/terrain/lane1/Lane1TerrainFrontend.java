@@ -1422,7 +1422,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * a refusal recorded no copy that reads it.
      */
     public boolean uploadSectionStaged(int x, int y, int z, StagedSectionUpload staged, long timeline) {
-        if (stagingPool == null) {
+        if (stagingPool == null || stagingPool.isClosed()
+                || staged.chunk().pool() != stagingPool) {
             staged.discard();
             return false;
         }
@@ -7061,6 +7062,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     /** Destroys every Vulkan object this frontend owns. The device must be idle. */
     public synchronized void delete() {
+        // The worker records secondary command buffers naming this frontend's
+        // pipelines, layouts, descriptor sets and vertex/index buffers. It must be
+        // drained before any of those device children are destroyed. A poisoned
+        // close throws out of the backend's settled teardown, which records the
+        // early stop and leaves the live resources for process exit (the same
+        // disposition as a stalled GPU) instead of destroying handles under a
+        // still-running recording; terrainWorker stays set so a retry can drain it.
+        if (terrainWorker != null) {
+            terrainWorker.close();
+            terrainWorker = null;
+        }
         if (hiZReductionTiming != null) {
             hiZReductionTiming.delete();
         }
@@ -7225,10 +7237,6 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         for (VulkanHostBuffer sorted : sortedIndexBuffers) {
             if (sorted != null) sorted.delete();
-        }
-        if (terrainWorker != null) {
-            terrainWorker.close();
-            terrainWorker = null;
         }
         axisIndices.delete();
         generalIndices.delete();

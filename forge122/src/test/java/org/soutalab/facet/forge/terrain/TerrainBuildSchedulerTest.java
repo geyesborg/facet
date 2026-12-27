@@ -2,6 +2,8 @@ package org.soutalab.facet.forge.terrain;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -228,6 +230,75 @@ class TerrainBuildSchedulerTest {
         }
         assertFalse(java.util.Objects.equals(expected.axisLayerList(0), noRule.axisLayerList(0)),
                 "the fixture must be rule-sensitive: no rule, different light on the +X face");
+    }
+
+    @Test
+    void closeWaitsForRunningBuildAndDrainsQueuedBuild() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        TerrainBuildScheduler scheduler = new TerrainBuildScheduler(1);
+        Thread closer = new Thread(() -> {
+            try {
+                scheduler.close();
+            } finally {
+                closed.countDown();
+            }
+        }, "Test-Scheduler-Closer");
+        try {
+            CompletableFuture<MeshBuffers> running = scheduler.build(
+                    stoneSnapshot(), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                    () -> {
+                        entered.countDown();
+                        try {
+                            release.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    },
+                    null);
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "the build reached the blocked worker");
+            CompletableFuture<MeshBuffers> queued = scheduler.build(
+                    stoneSnapshot(), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF);
+            closer.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!scheduler.isClosed() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertTrue(scheduler.isClosed(), "close stopped accepting builds");
+            assertFalse(closed.await(200, TimeUnit.MILLISECONDS),
+                    "close must not return while the running build is active");
+            assertFalse(running.isDone(), "the running build is still blocked");
+            assertThrows(IllegalStateException.class,
+                    () -> scheduler.build(stoneSnapshot(), new SectionMesherTest.Stub(),
+                            MesherOptions.PACK_OFF),
+                    "a closed scheduler refuses new builds");
+
+            release.countDown();
+            assertTrue(closed.await(30, TimeUnit.SECONDS),
+                    "close returns only after running and queued builds drain");
+            closer.join(30_000L);
+            assertTrue(running.isDone(), "running build completed before close returned");
+            assertTrue(queued.isDone(), "queued build drained before close returned");
+            MeshBuffers firstOut = running.get(1, TimeUnit.SECONDS);
+            MeshBuffers secondOut = queued.get(1, TimeUnit.SECONDS);
+            assertEquals(6, firstOut.axisTotal());
+            assertEquals(6, secondOut.axisTotal());
+            scheduler.releaseBuffers(firstOut);
+            scheduler.releaseBuffers(secondOut);
+        } finally {
+            release.countDown();
+            closer.join(30_000L);
+            scheduler.close();
+        }
+    }
+
+    private static WorldSectionSnapshot stoneSnapshot() {
+        WorldSectionSnapshot snap = new WorldSectionSnapshot();
+        snap.fill(0, 0, 0);
+        java.util.Arrays.fill(snap.skyLight(), (byte) 15);
+        snap.states()[WorldSectionSnapshot.index(8, 8, 8)] = 1;
+        return snap;
     }
 
     /**
