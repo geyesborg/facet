@@ -105,19 +105,24 @@ public class ComputeDirectiveParser {
 	 */
 	private static List<String> flattenConstructor(String value, String outerName,
 												  Map<String, Integer> nestedSizes) {
-		return flattenConstructor(value, outerName, nestedSizes, 0);
+		return flattenConstructor(value, 0, value.length(), outerName, nestedSizes, 0);
 	}
 
-	private static List<String> flattenConstructor(String value, String outerName,
+	private static List<String> flattenConstructor(String value, int from, int to,
+												  String outerName,
 												  Map<String, Integer> nestedSizes, int depth) {
-		if (depth > 4 || !value.startsWith(outerName)) {
+		if (depth > 4 || !value.regionMatches(from, outerName, 0, outerName.length())) {
 			return null;
 		}
-		// Trim bounds in place and cut the argument list once: cutting
-		// after the name, trimming that copy and stripping the parens
-		// copied the same text three times per constructor level.
-		int start = outerName.length();
-		int end = value.length();
+		// Read every bound in the original value: the argument list was
+		// cut out once, split into a substring per argument, and each
+		// argument trim-copied again before a nested constructor
+		// repeated the same three copies a level down. Parts are
+		// located by their bounds here and a scalar is cut out once,
+		// when it is kept; the split, trim, padding and nested-count
+		// rulings are unchanged.
+		int start = from + outerName.length();
+		int end = to;
 		while (start < end && isAsciiWhitespace(value.charAt(start))) {
 			start++;
 		}
@@ -128,56 +133,125 @@ public class ComputeDirectiveParser {
 				|| value.charAt(end - 1) != ')') {
 			return null;
 		}
-		String args = value.substring(start + 1, end - 1);
 
-		List<String> components = new ArrayList<>();
-		for (String argument : splitTopLevel(args)) {
-			String trimmed = trimAscii(argument);
-			if (trimmed.isEmpty()) {
-				// Empty argument, including a trailing comma: refuse
-				// whole instead of aliasing the genuine dispatch.
-				return null;
-			}
-			String nestedName = null;
-			for (String candidate : nestedSizes.keySet()) {
-				if (trimmed.startsWith(candidate)) {
-					nestedName = candidate;
-					break;
-				}
-			}
-			if (nestedName == null) {
-				if (trimmed.indexOf('(') >= 0 || trimmed.indexOf(')') >= 0
-						|| isPadded(trimmed)) {
+		List<String> components = new ArrayList<>(3);
+		int argsEnd = end - 1;
+		int partStart = start + 1;
+		// Flat argument lists (no nested parenthesis) split by comma
+		// jumps; a list carrying parentheses takes the depth scan
+		// below, which keeps the unbalanced-parenthesis rulings
+		// (a stray ')' drives the depth negative and its commas do
+		// not split) exactly as the copied split ruled them.
+		int firstOpen = value.indexOf('(', partStart);
+		int firstClose = value.indexOf(')', partStart);
+		if ((firstOpen < 0 || firstOpen >= argsEnd)
+				&& (firstClose < 0 || firstClose >= argsEnd)) {
+			while (true) {
+				int comma = value.indexOf(',', partStart);
+				int partEnd = comma < 0 || comma >= argsEnd ? argsEnd : comma;
+				if (!addPart(value, partStart, partEnd, nestedSizes, depth,
+						components)) {
 					return null;
 				}
-				components.add(trimmed);
-				continue;
-			}
-			List<String> nested = flattenConstructor(trimmed, nestedName, nestedSizes, depth + 1);
-			if (nested == null) {
-				return null;
-			}
-			if (nested.size() != 1 && nested.size() != nestedSizes.get(nestedName)) {
-				// A nested constructor must flatten to its own
-				// component count (or a splat): ivec2(8, 4, 2) and
-				// ivec3(8, 4) are not constructors GLSL accepts, but
-				// their flattened counts landed on the outer total,
-				// so ivec3(ivec2(8, 4, 2)) and ivec3(ivec3(8, 4), 2)
-				// were stored as a genuine dispatch. Refuse whole,
-				// like the other malformed composed forms.
-				return null;
-			}
-			if (nested.size() == 1) {
-				// Nested splat: ivec2(8) repeats in every component.
-				String only = nested.get(0);
-				for (int i = 0; i < nestedSizes.get(nestedName); i++) {
-					components.add(only);
+				if (partEnd >= argsEnd) {
+					break;
 				}
-			} else {
-				components.addAll(nested);
+				partStart = partEnd + 1;
 			}
+			return components;
+		}
+		int parenDepth = 0;
+		for (int i = start + 1; i <= argsEnd; i++) {
+			if (i < argsEnd) {
+				char c = value.charAt(i);
+				if (c == '(') {
+					parenDepth++;
+					continue;
+				}
+				if (c == ')') {
+					parenDepth--;
+					continue;
+				}
+				if (c != ',' || parenDepth != 0) {
+					continue;
+				}
+			}
+			if (!addPart(value, partStart, i, nestedSizes, depth, components)) {
+				return null;
+			}
+			partStart = i + 1;
 		}
 		return components;
+	}
+
+	/**
+	 * One top-level argument, {@code value[partStart, partEnd)},
+	 * trimmed by bounds and appended flattened to {@code components}:
+	 * false refuses the whole constructor. An empty argument,
+	 * including a trailing comma, refuses instead of aliasing the
+	 * genuine dispatch.
+	 */
+	private static boolean addPart(String value, int partStart, int partEnd,
+								  Map<String, Integer> nestedSizes, int depth,
+								  List<String> components) {
+		int trimmedStart = partStart;
+		int trimmedEnd = partEnd;
+		while (trimmedStart < trimmedEnd
+				&& isAsciiWhitespace(value.charAt(trimmedStart))) {
+			trimmedStart++;
+		}
+		while (trimmedEnd > trimmedStart
+				&& isAsciiWhitespace(value.charAt(trimmedEnd - 1))) {
+			trimmedEnd--;
+		}
+		if (trimmedStart >= trimmedEnd) {
+			return false;
+		}
+		String nestedName = null;
+		for (String candidate : nestedSizes.keySet()) {
+			if (trimmedEnd - trimmedStart >= candidate.length()
+					&& value.regionMatches(trimmedStart, candidate, 0,
+							candidate.length())) {
+				nestedName = candidate;
+				break;
+			}
+		}
+		if (nestedName == null) {
+			int open = value.indexOf('(', trimmedStart);
+			int close = value.indexOf(')', trimmedStart);
+			if ((open >= 0 && open < trimmedEnd)
+					|| (close >= 0 && close < trimmedEnd)
+					|| isPadded(value, trimmedStart, trimmedEnd)) {
+				return false;
+			}
+			components.add(value.substring(trimmedStart, trimmedEnd));
+			return true;
+		}
+		List<String> nested = flattenConstructor(value, trimmedStart,
+				trimmedEnd, nestedName, nestedSizes, depth + 1);
+		if (nested == null) {
+			return false;
+		}
+		if (nested.size() != 1 && nested.size() != nestedSizes.get(nestedName)) {
+			// A nested constructor must flatten to its own component
+			// count (or a splat): ivec2(8, 4, 2) and ivec3(8, 4) are
+			// not constructors GLSL accepts, but their flattened
+			// counts landed on the outer total, so
+			// ivec3(ivec2(8, 4, 2)) and ivec3(ivec3(8, 4), 2) were
+			// stored as a genuine dispatch. Refuse whole, like the
+			// other malformed composed forms.
+			return false;
+		}
+		if (nested.size() == 1) {
+			// Nested splat: ivec2(8) repeats in every component.
+			String only = nested.get(0);
+			for (int k = 0; k < nestedSizes.get(nestedName); k++) {
+				components.add(only);
+			}
+		} else {
+			components.addAll(nested);
+		}
+		return true;
 	}
 
 	// GLSL whitespace is ASCII. String.trim also strips the
@@ -190,43 +264,11 @@ public class ComputeDirectiveParser {
 				|| c == '\u000b' || c == '\f';
 	}
 
-	private static String trimAscii(String text) {
-		int start = 0;
-		int end = text.length();
-		while (start < end && isAsciiWhitespace(text.charAt(start))) {
-			start++;
-		}
-		while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
-			end--;
-		}
-		return text.substring(start, end);
-	}
-
 	/** Still edged by a control or Unicode space after the ASCII trim. */
-	private static boolean isPadded(String text) {
-		char first = text.charAt(0);
-		char last = text.charAt(text.length() - 1);
+	private static boolean isPadded(String text, int start, int end) {
+		char first = text.charAt(start);
+		char last = text.charAt(end - 1);
 		return first <= ' ' || last <= ' '
 				|| Character.isWhitespace(first) || Character.isWhitespace(last);
-	}
-
-	/** Split on commas that are not inside nested parentheses. */
-	private static List<String> splitTopLevel(String args) {
-		List<String> parts = new ArrayList<>();
-		int depth = 0;
-		int start = 0;
-		for (int i = 0; i < args.length(); i++) {
-			char c = args.charAt(i);
-			if (c == '(') {
-				depth++;
-			} else if (c == ')') {
-				depth--;
-			} else if (c == ',' && depth == 0) {
-				parts.add(args.substring(start, i));
-				start = i + 1;
-			}
-		}
-		parts.add(args.substring(start));
-		return parts;
 	}
 }
