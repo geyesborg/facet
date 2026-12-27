@@ -52,6 +52,26 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
     private double[] translucentDistanceScratch = new double[64];
     private int lastEmittedDrawCount;
 
+    // Per-view cull cache for the frozen snapshot (#6620): a slot's frustum (and
+    // shadow sweep) decision depends only on the frozen view/table and the
+    // snapshot's gate/culling, never on the terrain layer being emitted. The
+    // byte masks are indexed by slot (0 unknown, 1 hidden, 2 visible); they are
+    // invalidated on rebind and cleared lazily for the next snapshot, so the
+    // repeated kind and prepass passes only filter/emit from the cached decision.
+    private byte[] mainVisibility = new byte[0];
+    private byte[] shadowVisibility = new byte[0];
+    private PackTerrainSnapshot.ViewSnapshot mainVisibilityView;
+    private TerrainSectionStore.SlotTableSnapshot mainVisibilityTable;
+    private PackTerrainSnapshot.ViewSnapshot shadowVisibilityView;
+    private PackTerrainSnapshot.ViewSnapshot shadowVisibilityMain;
+    private TerrainSectionStore.SlotTableSnapshot shadowVisibilityTable;
+    private PackTerrainSnapshot.ViewSnapshot shadowSweepShadow;
+    private PackTerrainSnapshot.ViewSnapshot shadowSweepMain;
+    private boolean shadowSweepValid;
+    private int mainCullEvaluations;
+    private int shadowCullEvaluations;
+    private int shadowSweepComputations;
+
     public SnapshotPackTerrainDriver(PackTerrainSnapshot snapshot, TerrainDrawStage.DrawSink drawSink) {
         this(snapshot, drawSink, null);
     }
@@ -75,11 +95,40 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
      * deliberately kept: {@code recordTerrainDrawsInScope} rewrites every
      * packed entry it reads before reading it, and the shadow sweep table is
      * fully rewritten by {@code TerrainCullStage.shadowPlaneSweep} on each
-     * use, so no state from the previous snapshot can leak into the next.
+     * use, so no state from the previous snapshot can leak into the next. The
+     * per-view cull masks are invalidated here and cleared on first use for the
+     * new snapshot, so no visibility decision leaks across frames either.
      */
     public void rebind(PackTerrainSnapshot nextSnapshot) {
         this.snapshot = Objects.requireNonNull(nextSnapshot, "snapshot");
         this.lastEmittedDrawCount = 0;
+        invalidateCullCache();
+    }
+
+    private void invalidateCullCache() {
+        mainVisibilityView = null;
+        mainVisibilityTable = null;
+        shadowVisibilityView = null;
+        shadowVisibilityMain = null;
+        shadowVisibilityTable = null;
+        shadowSweepShadow = null;
+        shadowSweepMain = null;
+        shadowSweepValid = false;
+        mainCullEvaluations = 0;
+        shadowCullEvaluations = 0;
+        shadowSweepComputations = 0;
+    }
+
+    int mainCullEvaluations() {
+        return mainCullEvaluations;
+    }
+
+    int shadowCullEvaluations() {
+        return shadowCullEvaluations;
+    }
+
+    int shadowSweepComputations() {
+        return shadowSweepComputations;
     }
 
     public PackTerrainSnapshot snapshot() {
@@ -161,9 +210,7 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
             if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(main != null ? main.pose() : shadow.pose(), desc, gate)) {
                 continue;
             }
-            if (TerrainCullStage.shadowSectionVisible(
-                    culling, shadow.frustum(), shadow.pose(),
-                    mainPlaneSweep, main != null ? main.pose() : null, desc)) {
+            if (shadowSlotVisible(culling, shadow, main, table, mainPlaneSweep, slot, desc)) {
                 return true;
             }
         }
@@ -239,10 +286,8 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
                 continue;
             }
             boolean visible = shadowPass
-                    ? TerrainCullStage.shadowSectionVisible(
-                            culling, view.frustum(), view.pose(),
-                            mainPlaneSweep, main != null ? main.pose() : null, desc)
-                    : TerrainCullStage.sectionVisible(view.frustum(), view.pose(), desc);
+                    ? shadowSlotVisible(culling, view, main, table, mainPlaneSweep, slot, desc)
+                    : mainSlotVisible(view, table, slot, desc);
             if (!visible) {
                 continue;
             }
@@ -357,10 +402,81 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
         return drawCount + 1;
     }
 
+    private byte[] mainVisibilityMask(PackTerrainSnapshot.ViewSnapshot view,
+                                      TerrainSectionStore.SlotTableSnapshot table) {
+        SectionDesc[] descs = table.descs();
+        if (mainVisibilityView != view || mainVisibilityTable != table
+                || mainVisibility.length < descs.length) {
+            if (mainVisibility.length < descs.length) {
+                mainVisibility = new byte[descs.length];
+            } else {
+                Arrays.fill(mainVisibility, 0, descs.length, (byte) 0);
+            }
+            mainVisibilityView = view;
+            mainVisibilityTable = table;
+        }
+        return mainVisibility;
+    }
+
+    private boolean mainSlotVisible(PackTerrainSnapshot.ViewSnapshot view,
+                                    TerrainSectionStore.SlotTableSnapshot table,
+                                    int slot, SectionDesc desc) {
+        byte[] mask = mainVisibilityMask(view, table);
+        byte state = mask[slot];
+        if (state != 0) {
+            return state == 2;
+        }
+        mainCullEvaluations++;
+        boolean visible = TerrainCullStage.sectionVisible(view.frustum(), view.pose(), desc);
+        mask[slot] = visible ? (byte) 2 : (byte) 1;
+        return visible;
+    }
+
+    private byte[] shadowVisibilityMask(PackTerrainSnapshot.ViewSnapshot view,
+                                        PackTerrainSnapshot.ViewSnapshot main,
+                                        TerrainSectionStore.SlotTableSnapshot table) {
+        SectionDesc[] descs = table.descs();
+        if (shadowVisibilityView != view || shadowVisibilityMain != main
+                || shadowVisibilityTable != table
+                || shadowVisibility.length < descs.length) {
+            if (shadowVisibility.length < descs.length) {
+                shadowVisibility = new byte[descs.length];
+            } else {
+                Arrays.fill(shadowVisibility, 0, descs.length, (byte) 0);
+            }
+            shadowVisibilityView = view;
+            shadowVisibilityMain = main;
+            shadowVisibilityTable = table;
+        }
+        return shadowVisibility;
+    }
+
+    private boolean shadowSlotVisible(ShadowCulling culling,
+                                      PackTerrainSnapshot.ViewSnapshot shadow,
+                                      PackTerrainSnapshot.ViewSnapshot main,
+                                      TerrainSectionStore.SlotTableSnapshot table,
+                                      double[] mainPlaneSweep,
+                                      int slot, SectionDesc desc) {
+        byte[] mask = shadowVisibilityMask(shadow, main, table);
+        byte state = mask[slot];
+        if (state != 0) {
+            return state == 2;
+        }
+        shadowCullEvaluations++;
+        boolean visible = TerrainCullStage.shadowSectionVisible(
+                culling, shadow.frustum(), shadow.pose(), mainPlaneSweep,
+                main != null ? main.pose() : null, desc);
+        mask[slot] = visible ? (byte) 2 : (byte) 1;
+        return visible;
+    }
+
     private double[] computeShadowPlaneSweep(PackTerrainSnapshot.ViewSnapshot shadow,
                                              PackTerrainSnapshot.ViewSnapshot main) {
         if (main == null || main.frustum() == null) {
             return null;
+        }
+        if (shadowSweepValid && shadowSweepShadow == shadow && shadowSweepMain == main) {
+            return shadowPlaneSweepScratch;
         }
         CameraPose pose = shadow.pose();
         double yaw = Math.toRadians(pose.yawDegrees());
@@ -369,8 +485,13 @@ public final class SnapshotPackTerrainDriver implements PackTerrainDriver {
         double dirX = -Math.sin(yaw) * cosPitch;
         double dirY = -Math.sin(pitch);
         double dirZ = Math.cos(yaw) * cosPitch;
-        return TerrainCullStage.shadowPlaneSweep(
+        double[] sweep = TerrainCullStage.shadowPlaneSweep(
                 main.frustum(), dirX, dirY, dirZ, shadow.shadowDistance(), shadowPlaneSweepScratch);
+        shadowSweepShadow = shadow;
+        shadowSweepMain = main;
+        shadowSweepValid = true;
+        shadowSweepComputations++;
+        return sweep;
     }
 
     private static int layerOf(TerrainPassKind kind) {
