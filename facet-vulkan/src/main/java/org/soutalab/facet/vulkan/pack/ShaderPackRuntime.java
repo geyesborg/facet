@@ -1003,6 +1003,26 @@ public final class ShaderPackRuntime {
             }
             return false;
         }
+        try {
+            configureExecutorForFrame();
+        } catch (Throwable e) {
+            boolean firstFailure = machine.frameFailed(frameId);
+            if (firstFailure) {
+                ShaderLogger.LOGGER.warn("Shader pack '{}' frame failed (activation failures={})",
+                        activePackName, machine.cumulativeFailures(), e);
+            } else {
+                ShaderLogger.LOGGER.warn("Shader pack '{}' frame failed (activation failures={}): {}",
+                        activePackName, machine.cumulativeFailures(), e.toString());
+            }
+            retireExecutor();
+            if (sink != null) {
+                sink.endPackRecording();
+            }
+            if (session != null && sink != null) {
+                sink.settleCapture(frameId, false);
+            }
+            return false;
+        }
         // Advance evaluation of shadow reuse for THIS frame, before the packet is frozen:
         // the prediction must describe the frame being submitted, not the next one.
         // beginPackRecording already ended any open main rendering pass, so prePackCmd is
@@ -1014,6 +1034,9 @@ public final class ShaderPackRuntime {
             if (sink != null) {
                 sink.endPackRecording();
             }
+            // The synchronous fallback below runs configureExecutorForFrame() itself:
+            // return this frame's attempt charge so the frame is counted exactly once.
+            frameAttempts--;
             return null;
         }
         ShaderFrameState frozenState = frozenFrameState(frameSlot);
@@ -1126,20 +1149,32 @@ public final class ShaderPackRuntime {
         }
     }
 
+    /**
+     * Shared per-frame executor setup for both recording routes (synchronous
+     * {@link #recordFrame} and Stage 1 {@link #tryPipelinedFinish}): charges the
+     * activation's frame attempt and fault injection first (the synchronous order),
+     * then installs the active pack identity and the Lane 4 pack driver before
+     * shadow-reuse prediction or worker hand-off. Must run once per attempted frame.
+     */
+    void configureExecutorForFrame() {
+        frameAttempts++;
+        if (faultInjectAt > 0 && frameAttempts == faultInjectAt) {
+            throw new IllegalStateException(
+                    "injected pack frame fault (facet.vulkan.packFaultInject=" + faultInjectAt + ")");
+        }
+        executor.notePackIdentity(activePackName);
+        org.soutalab.facet.vulkan.FacetBackend activeBackend =
+                org.soutalab.facet.vulkan.FacetBackends.current();
+        executor.setLodDriver(activeBackend == null ? null : activeBackend.facet$lane4PackDriver());
+    }
+
     private boolean recordFrame(VulkanContext context, VkCommandBuffer cmd, FrameContext ctx,
                                 PackFrameEnvironment env,
                                 Function<VulkanContext, PackTerrainDriver> terrainDriverFactory,
                                 long seatFrameId, int seatFrameSlot) {
         try {
             ensureExecutor(context, terrainDriverFactory);
-            frameAttempts++;
-            if (faultInjectAt > 0 && frameAttempts == faultInjectAt) {
-                throw new IllegalStateException(
-                        "injected pack frame fault (facet.vulkan.packFaultInject=" + faultInjectAt + ")");
-            }
-            executor.notePackIdentity(activePackName);
-            org.soutalab.facet.vulkan.FacetBackend activeBackend = org.soutalab.facet.vulkan.FacetBackends.current();
-            executor.setLodDriver(activeBackend == null ? null : activeBackend.facet$lane4PackDriver());
+            configureExecutorForFrame();
             executor.setActiveFrameSink(seatState.seatSink);
             boolean recorded = executor.executeFrame(cmd, ctx, env, seatFrameId, seatFrameSlot);
             executor.reportTimings(ctx.frameId());
