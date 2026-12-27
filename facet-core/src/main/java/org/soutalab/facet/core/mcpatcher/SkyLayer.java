@@ -35,22 +35,17 @@ public final class SkyLayer {
     public static final float DEFAULT_TRANSITION_SECONDS = 1.0f;
     public static final int MAX_LIST_ENTRIES = 256;
 
-    // The five split sites below (numeric blend pair, token lists, axis
-    // triple at limit 0; both hh:mm[:ss] time spellings keeping trailing
-    // empties) split on two constant texts. Inline String.split
-    // recompiled that pattern for every value in every layer on pack
-    // load; compile each once and share it. Package-private so the
-    // contract test can pin the helpers, matching the earlier
-    // split-pattern seats.
+    // The three whitespace split sites below (numeric blend pair, token
+    // lists, axis triple at limit 0) split on one constant text. Inline
+    // String.split recompiled that pattern for every value in every
+    // layer on pack load; compile it once and share it. Package-private
+    // so the contract test can pin the helper, matching the earlier
+    // split-pattern seats. The hh:mm[:ss] time spellings scan their
+    // colon bounds in place instead (parseG5TimeTicks below).
     static final Pattern WHITESPACE_SPLIT_PATTERN = Pattern.compile("\\s+");
-    static final Pattern COLON_SPLIT_PATTERN = Pattern.compile(":");
 
     static String[] splitWhitespace(String value) {
         return WHITESPACE_SPLIT_PATTERN.split(value);
-    }
-
-    static String[] splitColonKeepTrailing(String value) {
-        return COLON_SPLIT_PATTERN.split(value, -1);
     }
 
     /**
@@ -811,18 +806,31 @@ public final class SkyLayer {
      * @return ticks in {@code [0, 23999]}, or {@code -1} if invalid.
      */
     public static int parseG5TimeTicks(String raw) {
-        if (raw == null || isAsciiBlank(raw)) {
+        if (raw == null) {
             return -1;
         }
-        // Limit -1 keeps the trailing empty field: without it "12:30:"
-        // splits to the genuine hh:mm time, even though neighbouring
-        // malformed forms ("12:", "12::30") are invalid.
-        String[] parts = splitColonKeepTrailing(asciiTrim(raw));
-        if (parts.length != 2) {
+        // Scan the colon bounds in place instead of trim-copying the
+        // value, running the colon regex split into an array of field
+        // substrings, then trim-copying each field again, for every
+        // fade time in every sky layer on pack load; the fields are
+        // only parsed, never kept. Exactly one colon inside the
+        // ASCII-trimmed bounds is the old split's two-field ruling, so
+        // the trailing-colon form "12:30:" stays invalid like its
+        // neighbours "12:" and "12::30".
+        int start = 0;
+        int end = raw.length();
+        while (start < end && isAsciiWhitespace(raw.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(raw.charAt(end - 1))) {
+            end--;
+        }
+        int colon = indexOfColon(raw, start, end);
+        if (colon < 0 || indexOfColon(raw, colon + 1, end) >= 0) {
             return -1;
         }
-        int hh = parseTimeField(parts[0]);
-        int mm = parseTimeField(parts[1]);
+        int hh = parseTimeField(raw, start, colon);
+        int mm = parseTimeField(raw, colon + 1, end);
         if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
             return -1;
         }
@@ -839,19 +847,32 @@ public final class SkyLayer {
      * @return seconds in {@code [0, 86399]}, or {@code -1} if invalid.
      */
     public static int parseMcpatcherTimeSeconds(String raw) {
-        if (raw == null || isAsciiBlank(raw)) {
+        if (raw == null) {
             return -1;
         }
-        // Limit -1 keeps the trailing empty field: without it "12:30:" and
-        // "12:30:45:" split to genuine times, even though neighbouring
-        // malformed forms ("12:", "12::30", "12:30:45:00") are invalid.
-        String[] parts = splitColonKeepTrailing(asciiTrim(raw));
-        if (parts.length < 2 || parts.length > 3) {
+        // Colon bounds in place, as in parseG5TimeTicks: one or two
+        // colons inside the ASCII-trimmed bounds is the old split's
+        // two-or-three-field ruling, so "12:30:" and "12:30:45:" stay
+        // invalid like "12:", "12::30" and "12:30:45:00".
+        int start = 0;
+        int end = raw.length();
+        while (start < end && isAsciiWhitespace(raw.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(raw.charAt(end - 1))) {
+            end--;
+        }
+        int colon = indexOfColon(raw, start, end);
+        if (colon < 0) {
             return -1;
         }
-        int hh = parseTimeField(parts[0]);
-        int mm = parseTimeField(parts[1]);
-        int ss = parts.length == 3 ? parseTimeField(parts[2]) : 0;
+        int secondColon = indexOfColon(raw, colon + 1, end);
+        if (secondColon >= 0 && indexOfColon(raw, secondColon + 1, end) >= 0) {
+            return -1;
+        }
+        int hh = parseTimeField(raw, start, colon);
+        int mm = parseTimeField(raw, colon + 1, secondColon >= 0 ? secondColon : end);
+        int ss = secondColon >= 0 ? parseTimeField(raw, secondColon + 1, end) : 0;
         if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) {
             return -1;
         }
@@ -868,16 +889,38 @@ public final class SkyLayer {
      *
      * @return the field value, or {@code -1} if not plain digits.
      */
-    private static int parseTimeField(String raw) {
-        String t = asciiTrim(raw);
-        if (!isPlainDigits(t)) {
+    private static int indexOfColon(String raw, int from, int end) {
+        int colon = raw.indexOf(':', from);
+        return colon < end ? colon : -1;
+    }
+
+    private static int parseTimeField(String raw, int from, int to) {
+        int start = from;
+        int end = to;
+        while (start < end && isAsciiWhitespace(raw.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(raw.charAt(end - 1))) {
+            end--;
+        }
+        if (start == end) {
             return -1;
         }
-        try {
-            return Integer.parseInt(t);
-        } catch (NumberFormatException e) {
-            return -1;
+        int value = 0;
+        for (int i = start; i < end; i++) {
+            char c = raw.charAt(i);
+            if (c < '0' || c > '9') {
+                return -1;
+            }
+            int digit = c - '0';
+            // The old Integer.parseInt overflow ruling: a digit run
+            // past Integer.MAX_VALUE is invalid, not wrapped.
+            if (value > (Integer.MAX_VALUE - digit) / 10) {
+                return -1;
+            }
+            value = value * 10 + digit;
         }
+        return value;
     }
 
     // Plain-digit guards in this class run for every time field, range end and
