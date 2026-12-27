@@ -69,22 +69,24 @@ class RetiredDescriptorSetsDrainScratchContractTest {
                 "retirement order within the pool, exact bucket size");
         assertArrayEquals(new long[] {7L, 9L}, narrow.get(300L));
 
-        // The scratch is the same storage across drains (grown once by the
-        // wide drain, which was the larger), and the returned map and
-        // buckets are fresh: mutating one drain's bucket touches no other.
+        // The scratch is the same storage across drains (the pool-order,
+        // count and fill arrays are sized by distinct pools, so the wide
+        // drain fits the starting capacity; the per-entry index array is
+        // the one sized by the drain), and the returned map and buckets
+        // are fresh: mutating one drain's bucket touches no other.
         assertSame(poolOrder, fieldOf(retired, "poolOrderScratch"),
                 "pool-order scratch is reused, not allocated per drain");
-        assertNotSame(counts, fieldOf(retired, "countsScratch"),
-                "count scratch grew for the wide drain");
-        Object grownCounts = fieldOf(retired, "countsScratch");
-        Object grownFilled = fieldOf(retired, "filledScratch");
-        assertNotSame(filled, grownFilled, "fill scratch grew with the count scratch");
+        assertSame(counts, fieldOf(retired, "countsScratch"),
+                "count scratch is reused across drains");
+        assertSame(filled, fieldOf(retired, "filledScratch"),
+                "fill scratch is reused across drains");
+        Object entryPool = fieldOf(retired, "entryPoolScratch");
         narrow.get(200L)[0] = -1L;
         assertArrayEquals(new long[] {1100L}, wide.get(100L),
                 "an earlier drain's buckets are independent of later drains");
 
-        // Third drain: one pool, more sets than the scratch capacity the
-        // wide drain set, so it grows again - answers stay exact.
+        // Third drain: one pool, more sets than the per-entry scratch
+        // capacity the wide drain set, so it grows - answers stay exact.
         for (long set = 1L; set <= 20L; set++) {
             retired.add(400L, set);
         }
@@ -94,8 +96,8 @@ class RetiredDescriptorSetsDrainScratchContractTest {
             expected[i] = i + 1L;
         }
         assertArrayEquals(expected, grown.get(400L));
-        assertNotSame(grownCounts, fieldOf(retired, "countsScratch"),
-                "count scratch grows past the earlier capacity");
+        assertNotSame(entryPool, fieldOf(retired, "entryPoolScratch"),
+                "per-entry scratch grows past the earlier capacity");
         assertSame(poolOrder, fieldOf(retired, "poolOrderScratch"));
 
         // Empty and post-clear drains hand nothing off.
