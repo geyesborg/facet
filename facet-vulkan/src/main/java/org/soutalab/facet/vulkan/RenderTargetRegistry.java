@@ -56,6 +56,13 @@ public final class RenderTargetRegistry {
         return identity >>> 32 == 1L << 9 ? (int) identity : 0;
     }
 
+    /** Largest GL name the pair identity's 20-bit fields hold without truncation. */
+    private static final int MAX_PAIR_NAME = 0xFFFFF;
+
+    private static boolean pairNameFits(int name) {
+        return name >= 0 && name <= MAX_PAIR_NAME;
+    }
+
     /**
      * Canonical identity for a raw GL framebuffer that attaches both a colour texture and a depth texture
      * (such as Iris/Demonica G-buffer and shadow FBOs). Multiple GL FBOs attaching the same {@code (colorTexture,
@@ -65,12 +72,28 @@ public final class RenderTargetRegistry {
      * with G-buffer passes.
      */
     public static long rawColorDepthIdentity(int colorTexture, int depthTexture) {
-        return (1L << 42) | (((long) (colorTexture & 0xFFFFF)) << 20) | (depthTexture & 0xFFFFFL);
+        // The pair fields are 20 bits each, unlike the framebuffer and
+        // colour-texture identities above, which keep all 32 name bits.
+        // Masking here silently aliased distinct pairs: colour 1 and
+        // colour 1 + 2^20 (or any negative name) produced one identity,
+        // so two different (colour, depth) attachments would share a
+        // chain pair and draw into each other's image. Refuse a name
+        // the fields cannot hold; rawTargetIdentity falls back to the
+        // per-framebuffer identity for such a pair instead.
+        if (!pairNameFits(colorTexture) || !pairNameFits(depthTexture)) {
+            throw new IllegalArgumentException(
+                    "raw colour/depth pair identity needs names in [0, " + MAX_PAIR_NAME
+                            + "], got colour " + colorTexture + " depth " + depthTexture);
+        }
+        return (1L << 42) | (((long) colorTexture) << 20) | depthTexture;
     }
 
     /** {@return whether {@code identity} was synthesized by {@link #rawColorDepthIdentity(int, int)}}. */
     public static boolean isRawColorDepthIdentity(long identity) {
-        return (identity & (1L << 42)) != 0L;
+        // The exact tag, not just bit 42: a sign-extended identity hash
+        // (negative) also has bit 42 set, and the framebuffer/texture
+        // tags are 1 and 2 in the same field, so only 4 is this space.
+        return (identity >>> 40) == 0b100L;
     }
 
     /** {@return the identity a raw framebuffer's draws go to}: its colour texture's, else its own. */
@@ -95,8 +118,17 @@ public final class RenderTargetRegistry {
         if (framebuffer == 0) {
             return 0L;
         }
-        if (colorTexture != 0 && depthTexture != 0) {
+        if (colorTexture != 0 && depthTexture != 0
+                && pairNameFits(colorTexture) && pairNameFits(depthTexture)) {
             return rawColorDepthIdentity(colorTexture, depthTexture);
+        }
+        if (colorTexture != 0 && depthTexture != 0) {
+            // A name past the pair fields cannot take the canonical
+            // identity without aliasing another pair (see
+            // rawColorDepthIdentity). Key by the framebuffer instead:
+            // FBOs sharing this pair no longer unify, but no two
+            // distinct attachments ever share one identity.
+            return rawFramebufferIdentity(framebuffer);
         }
         if (colorTexture != 0) {
             return rawColorTextureIdentity(colorTexture);
