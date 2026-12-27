@@ -113,11 +113,22 @@ public class ComputeDirectiveParser {
 		if (depth > 4 || !value.startsWith(outerName)) {
 			return null;
 		}
-		String args = trimAscii(value.substring(outerName.length()));
-		if (!args.startsWith("(") || !args.endsWith(")")) {
+		// Trim bounds in place and cut the argument list once: cutting
+		// after the name, trimming that copy and stripping the parens
+		// copied the same text three times per constructor level.
+		int start = outerName.length();
+		int end = value.length();
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+		if (end - start < 2 || value.charAt(start) != '('
+				|| value.charAt(end - 1) != ')') {
 			return null;
 		}
-		args = args.substring(1, args.length() - 1);
+		String args = value.substring(start + 1, end - 1);
 
 		List<String> components = new ArrayList<>();
 		for (String argument : splitTopLevel(args)) {
