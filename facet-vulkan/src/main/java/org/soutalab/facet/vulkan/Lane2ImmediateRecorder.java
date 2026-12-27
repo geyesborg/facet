@@ -9970,6 +9970,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         int colorFormat = main.colorAttachments().getFirst().format();
         int depthFormat = main.depthAttachment().format();
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteRedirectedDraw();
         if (!org.soutalab.facet.vulkan.hud.HudCacheRuntime.acquireBackFacePass(
                 main.width(), main.height(), colorFormat, depthFormat, this.hudBackFacePass)) {
             return null;
@@ -10789,6 +10790,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.currentGroupCallerKey =
                 org.soutalab.facet.vulkan.hud.HudCacheRuntime.currentCallerKey(
                         FramePassTimings.guiSectionActive(), this.currentGroupElement);
+    }
+
+    /**
+     * Tells the HUD cache that a group for the main target was queued while its redirect is on, so a cycle that
+     * draws nothing can be told apart from one whose draws were lost.
+     */
+    private void facet$noteHudRedirectedDraw(long target) {
+        if (this.hudCacheRedirectActive && (target == 0L || target == this.gameFramebufferIdentity
+                || target == this.targetRegistry.mainIdentity())) {
+            org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteRedirectedDraw();
+        }
     }
 
     void facet$noteHudCacheGroup() {
@@ -21160,6 +21172,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     void facet$queueImmediateGroup(ImmediateGroup group) {
         facet$attachDeferredMainPreClear(group);
+        facet$noteHudRedirectedDraw(group.target);
         this.immediateGroups.add(group);
         this.groupQueueMutation++;
         facet$offerToAsyncStream(group);
@@ -22735,6 +22748,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$reportHudGroup(projection);
             facet$noteHudP0Group();
             facet$noteHudCacheGroup();
+            facet$noteHudRedirectedDraw(this.currentGroupTarget);
             ImmediateGroup group = ImmediateGroup.obtain(this.currentImmediateMesh, projection, modelView,
                     this.currentGroupFormatId, this.currentGroupTexture,
                     this.currentGroupStateKey, this.currentGroupState, this.currentGroupTarget);

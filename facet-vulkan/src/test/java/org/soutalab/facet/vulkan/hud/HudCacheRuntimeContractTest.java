@@ -894,7 +894,7 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
-    void failedOrEmptyRedirectKeepsTheLastCompleteHudUntilRetry() {
+    void failedCaptureKeepsTheLastCompleteHudUntilRetry() {
         HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), allocatedFakeTarget(854, 480));
         HudCacheRuntime.registerCompositeSeat(new RecordingCompositeSeat());
         HudCacheRuntime.configure(true, 20);
@@ -908,6 +908,7 @@ class HudCacheRuntimeContractTest {
         for (boolean partial : new boolean[]{false, true}) {
             assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
             HudCacheRuntime.setRedirectToBackFace(true);
+            HudCacheRuntime.noteRedirectedDraw();
             if (partial) {
                 assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
                 assertFalse(HudCacheRuntime.acquireBackFacePass(854, 480, 99, 130, pass));
@@ -922,6 +923,61 @@ class HudCacheRuntimeContractTest {
         assertTrue(pass.needsClear);
         HudCacheRuntime.onFrameEnd(4_000L);
         assertNotEquals(front, HudCacheRuntime.snapshot().frontFace());
+    }
+
+    @Test
+    void emptyHudReplacesTheLastHudInsteadOfKeepingItOnScreen() {
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), allocatedFakeTarget(854, 480));
+        RecordingCompositeSeat seat = new RecordingCompositeSeat();
+        HudCacheRuntime.registerCompositeSeat(seat);
+        HudCacheRuntime.configure(true, 20);
+        var pass = new HudCacheRuntime.BackFacePass();
+
+        // F3 is open: its text is captured and composited.
+        captureHud(pass, true);
+        assertEquals(1, seat.compositedFaces.size());
+
+        // F3 closes and nothing else is captured (creative mode with an animated hotbar item).
+        HudCacheRuntime.requestRefresh();
+        captureHud(pass, false);
+        assertEquals(1, seat.compositedFaces.size(), "the old HUD must not be composited again");
+        assertTrue(HudCacheRuntime.presentable());
+        assertNull(HudCacheRuntime.onFrameHead(854, 480, 4), "an empty HUD is complete and needs no retry");
+        assertTrue(HudCacheRuntime.canSkipCachedElements());
+        HudCacheRuntime.onFrameEnd(4_000L);
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(1, seat.compositedFaces.size());
+
+        // Something is drawn again: the face is cleared first, then composited.
+        HudCacheRuntime.requestRefresh();
+        captureHud(pass, true);
+        assertTrue(pass.needsClear);
+        assertEquals(2, seat.compositedFaces.size());
+    }
+
+    @Test
+    void drawOutsideTheRedirectDoesNotMakeAnEmptyHudAFailedCapture() {
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), allocatedFakeTarget(854, 480));
+        HudCacheRuntime.registerCompositeSeat(new RecordingCompositeSeat());
+        HudCacheRuntime.configure(true, 20);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.setRedirectToBackFace(true);
+        HudCacheRuntime.setRedirectToBackFace(false);
+        HudCacheRuntime.noteRedirectedDraw();
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertEquals(1L, HudCacheRuntime.snapshot().cyclesCompleted());
+        assertEquals(0L, HudCacheRuntime.snapshot().cyclesAbandoned());
+    }
+
+    private static void captureHud(HudCacheRuntime.BackFacePass pass, boolean draws) {
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.setRedirectToBackFace(true);
+        if (draws) {
+            HudCacheRuntime.noteRedirectedDraw();
+            assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        }
+        HudCacheRuntime.onFrameEnd(4_000L);
+        HudCacheRuntime.compositeFrontIfReady();
     }
 
     @Test
