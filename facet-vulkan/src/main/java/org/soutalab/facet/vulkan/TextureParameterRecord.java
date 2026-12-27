@@ -41,6 +41,13 @@ public final class TextureParameterRecord {
     private static final int GL_TEXTURE_LOD_BIAS = 0x8501;
     private static final int GL_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FE;
 
+    /**
+     * Guards every map below. The client thread records while the full-frame render worker looks samplers up, and
+     * an open-addressed map read during an insert or a rehash answers a value nobody recorded, or throws. A leaf
+     * lock: nothing is called out to while it is held.
+     */
+    private final Object lock = new Object();
+
     /** {@return whether {@code pname} is one of the float-valued texture parameters} */
     public static boolean isFloatPname(int pname) {
         return pname == GL_TEXTURE_MIN_LOD || pname == GL_TEXTURE_MAX_LOD
@@ -55,8 +62,12 @@ public final class TextureParameterRecord {
      * lookup - four to six boxed map lookups per draw - because BH-23 requires a parameter changed after the first
      * draw to be seen. A version bumped here, read there, keeps that requirement (a change still re-confirms) while a
      * texture whose parameters nobody touched costs one array read.
+     * <p>
+     * That read stays outside {@link #lock}. The bump and the value it announces share one hold of the lock, and the
+     * values are read under it, so a reader that sees the new version finds the new value. One that still sees the
+     * old version re-confirms on a later lookup. Volatile because growing replaces the array.
      */
-    private int[] texParamVersions = new int[1024];
+    private volatile int[] texParamVersions = new int[1024];
     /**
      * Names at or above this bound keep their version in the sparse seat below instead of
      * sizing the array to the name: the name a guest passes is not validated against
@@ -73,6 +84,7 @@ public final class TextureParameterRecord {
      * {@return whether recording this name would need a new sparse version seat past the
      * bound} - the setters count such a call as overflow and record nothing, so the sparse
      * seat cannot grow without limit across forget/record cycles of distinct large names.
+     * Call with {@link #lock} held.
      */
     private boolean sparseVersionSeatRefused(int textureName) {
         return textureName >= VERSION_ARRAY_LIMIT
@@ -80,7 +92,10 @@ public final class TextureParameterRecord {
                 && this.sparseTexParamVersions.size() >= TEX_PARAM_RECORD_LIMIT;
     }
 
-    /** Bumps the recorded-parameter version of this texture name, growing the table as names appear. */
+    /**
+     * Bumps the recorded-parameter version of this texture name, growing the table as names appear.
+     * Call with {@link #lock} held.
+     */
     private void facet$bumpTextureParameterVersion(int textureName) {
         if (textureName <= 0) {
             return;
@@ -89,12 +104,13 @@ public final class TextureParameterRecord {
             this.sparseTexParamVersions.addTo(textureName, 1);
             return;
         }
-        if (textureName >= this.texParamVersions.length) {
-            int grown = Math.min(VERSION_ARRAY_LIMIT,
-                    Math.max(textureName + 1, this.texParamVersions.length * 2));
-            this.texParamVersions = java.util.Arrays.copyOf(this.texParamVersions, grown);
+        int[] versions = this.texParamVersions;
+        if (textureName >= versions.length) {
+            int grown = Math.min(VERSION_ARRAY_LIMIT, Math.max(textureName + 1, versions.length * 2));
+            versions = java.util.Arrays.copyOf(versions, grown);
+            this.texParamVersions = versions;
         }
-        this.texParamVersions[textureName]++;
+        versions[textureName]++;
     }
 
     /** {@return how many times this texture's recorded parameters changed}, 0 when the game never set one. */
@@ -103,12 +119,12 @@ public final class TextureParameterRecord {
             return 0;
         }
         if (textureName >= VERSION_ARRAY_LIMIT) {
-            return this.sparseTexParamVersions.get(textureName);
+            synchronized (this.lock) {
+                return this.sparseTexParamVersions.get(textureName);
+            }
         }
-        if (textureName >= this.texParamVersions.length) {
-            return 0;
-        }
-        return this.texParamVersions[textureName];
+        int[] versions = this.texParamVersions;
+        return textureName < versions.length ? versions[textureName] : 0;
     }
 
     /**
@@ -224,19 +240,21 @@ public final class TextureParameterRecord {
             return;
         }
         long key = texParamKey(textureName, pname);
-        if ((!this.texParams.containsKey(key)
-                && this.texParams.size() >= TEX_PARAM_RECORD_LIMIT)
-                || (isFloatPname(pname) && !this.texParamsFloat.containsKey(key)
-                && this.texParamsFloat.size() >= TEX_PARAM_RECORD_LIMIT)
-                || sparseVersionSeatRefused(textureName)) {
-            this.texParamOverflow.incrementAndGet();
-            return;
+        synchronized (this.lock) {
+            if ((!this.texParams.containsKey(key)
+                    && this.texParams.size() >= TEX_PARAM_RECORD_LIMIT)
+                    || (isFloatPname(pname) && !this.texParamsFloat.containsKey(key)
+                    && this.texParamsFloat.size() >= TEX_PARAM_RECORD_LIMIT)
+                    || sparseVersionSeatRefused(textureName)) {
+                this.texParamOverflow.incrementAndGet();
+                return;
+            }
+            this.texParams.put(key, value);
+            if (isFloatPname(pname)) {
+                this.texParamsFloat.put(key, value);
+            }
+            facet$bumpTextureParameterVersion((int) (key >>> 32));
         }
-        this.texParams.put(key, value);
-        if (isFloatPname(pname)) {
-            this.texParamsFloat.put(key, value);
-        }
-        facet$bumpTextureParameterVersion((int) (key >>> 32));
         int calls = this.texParamCalls.incrementAndGet();
         if (org.soutalab.facet.vulkan.VulkanDiagnostics.withinLimit(TEX_PARAM_SHAPES.size(), 24)) {
             String shape = textureName + "/" + pname + "=" + value;
@@ -261,14 +279,16 @@ public final class TextureParameterRecord {
             this.texParamUnbound.incrementAndGet();
             return;
         }
-        if ((!this.borderColors.containsKey(textureName)
-                && this.borderColors.size() >= TEX_PARAM_RECORD_LIMIT)
-                || sparseVersionSeatRefused(textureName)) {
-            this.texParamOverflow.incrementAndGet();
-            return;
+        synchronized (this.lock) {
+            if ((!this.borderColors.containsKey(textureName)
+                    && this.borderColors.size() >= TEX_PARAM_RECORD_LIMIT)
+                    || sparseVersionSeatRefused(textureName)) {
+                this.texParamOverflow.incrementAndGet();
+                return;
+            }
+            this.borderColors.put(textureName, new float[] {red, green, blue, alpha});
+            facet$bumpTextureParameterVersion(textureName);
         }
-        this.borderColors.put(textureName, new float[] {red, green, blue, alpha});
-        facet$bumpTextureParameterVersion(textureName);
         this.texParamCalls.incrementAndGet();
     }
 
@@ -279,7 +299,13 @@ public final class TextureParameterRecord {
      * instead of the transparent black it always bordered with.
      */
     public boolean borderColor(int textureName, float[] out) {
-        float[] recorded = textureName > 0 ? this.borderColors.get(textureName) : null;
+        float[] recorded = null;
+        if (textureName > 0) {
+            // The array is filled before it is filed and never written again, so only the lookup needs the lock.
+            synchronized (this.lock) {
+                recorded = this.borderColors.get(textureName);
+            }
+        }
         for (int i = 0; i < 4; i++) {
             out[i] = recorded != null ? recorded[i] : 0.0f;
         }
@@ -301,17 +327,19 @@ public final class TextureParameterRecord {
             return;
         }
         long key = texParamKey(textureName, pname);
-        if ((!this.texParamsFloat.containsKey(key)
-                && this.texParamsFloat.size() >= TEX_PARAM_RECORD_LIMIT)
-                || (!this.texParams.containsKey(key)
-                && this.texParams.size() >= TEX_PARAM_RECORD_LIMIT)
-                || sparseVersionSeatRefused(textureName)) {
-            this.texParamOverflow.incrementAndGet();
-            return;
+        synchronized (this.lock) {
+            if ((!this.texParamsFloat.containsKey(key)
+                    && this.texParamsFloat.size() >= TEX_PARAM_RECORD_LIMIT)
+                    || (!this.texParams.containsKey(key)
+                    && this.texParams.size() >= TEX_PARAM_RECORD_LIMIT)
+                    || sparseVersionSeatRefused(textureName)) {
+                this.texParamOverflow.incrementAndGet();
+                return;
+            }
+            this.texParamsFloat.put(key, value);
+            this.texParams.put(key, Math.round(value));
+            facet$bumpTextureParameterVersion(textureName);
         }
-        this.texParamsFloat.put(key, value);
-        this.texParams.put(key, Math.round(value));
-        facet$bumpTextureParameterVersion(textureName);
         int calls = this.texParamCalls.incrementAndGet();
         if (org.soutalab.facet.vulkan.VulkanDiagnostics.withinLimit(TEX_PARAM_SHAPES.size(), 24)) {
             String shape = textureName + "/" + pname + "=" + value;
@@ -350,9 +378,11 @@ public final class TextureParameterRecord {
             // One probe on any non-zero answer (NaN included): the map's default return is
             // 0.0f, so only a 0.0f answer needs containsKey to tell a stored 0.0f/-0.0f
             // from absent, where containsKey + get probed twice on every hit.
-            float recorded = this.texParamsFloat.get(key);
-            if (recorded != 0.0f || this.texParamsFloat.containsKey(key)) {
-                return recorded;
+            synchronized (this.lock) {
+                float recorded = this.texParamsFloat.get(key);
+                if (recorded != 0.0f || this.texParamsFloat.containsKey(key)) {
+                    return recorded;
+                }
             }
         }
         return fallback;
@@ -390,9 +420,11 @@ public final class TextureParameterRecord {
             // One probe on any answer but -1: the map's default return is -1, so only a
             // -1 answer needs containsKey to tell a stored -1 from absent (which answers
             // GL's default), where containsKey + get probed twice on every hit.
-            int recorded = this.texParams.get(key);
-            if (recorded != -1 || this.texParams.containsKey(key)) {
-                return recorded;
+            synchronized (this.lock) {
+                int recorded = this.texParams.get(key);
+                if (recorded != -1 || this.texParams.containsKey(key)) {
+                    return recorded;
+                }
             }
         }
         return defaultValue(pname);
@@ -409,12 +441,19 @@ public final class TextureParameterRecord {
             return -1;
         }
         // One probe: the map's default return is -1, this method's absent answer.
-        return this.texParams.get(texParamKey(textureName, pname));
+        synchronized (this.lock) {
+            return this.texParams.get(texParamKey(textureName, pname));
+        }
     }
 
     /** {@return whether the game set this pname on this texture} - false for the GL defaults. */
     public boolean isRecorded(int textureName, int pname) {
-        return textureName > 0 && this.texParams.containsKey(texParamKey(textureName, pname));
+        if (textureName <= 0) {
+            return false;
+        }
+        synchronized (this.lock) {
+            return this.texParams.containsKey(texParamKey(textureName, pname));
+        }
     }
 
     /**
@@ -432,29 +471,31 @@ public final class TextureParameterRecord {
      * new ones.
      */
     public void forget(int name) {
-        if (name > 0 && name < this.texParamVersions.length) {
-            this.texParamVersions[name]++;
-        } else if (name >= VERSION_ARRAY_LIMIT
-                && this.sparseTexParamVersions.containsKey(name)) {
-            this.sparseTexParamVersions.addTo(name, 1);
-        }
-        this.borderColors.remove(name);
-        long keySpace = ((long) name) << 32;
-        if (!this.texParams.isEmpty()) {
-            it.unimi.dsi.fastutil.longs.LongIterator keys = this.texParams.keySet().iterator();
-            while (keys.hasNext()) {
-                long key = keys.nextLong();
-                if ((key & 0xFFFFFFFF00000000L) == keySpace) {
-                    keys.remove();
+        synchronized (this.lock) {
+            if (name > 0 && name < this.texParamVersions.length) {
+                this.texParamVersions[name]++;
+            } else if (name >= VERSION_ARRAY_LIMIT
+                    && this.sparseTexParamVersions.containsKey(name)) {
+                this.sparseTexParamVersions.addTo(name, 1);
+            }
+            this.borderColors.remove(name);
+            long keySpace = ((long) name) << 32;
+            if (!this.texParams.isEmpty()) {
+                it.unimi.dsi.fastutil.longs.LongIterator keys = this.texParams.keySet().iterator();
+                while (keys.hasNext()) {
+                    long key = keys.nextLong();
+                    if ((key & 0xFFFFFFFF00000000L) == keySpace) {
+                        keys.remove();
+                    }
                 }
             }
-        }
-        if (!this.texParamsFloat.isEmpty()) {
-            it.unimi.dsi.fastutil.longs.LongIterator keys = this.texParamsFloat.keySet().iterator();
-            while (keys.hasNext()) {
-                long key = keys.nextLong();
-                if ((key & 0xFFFFFFFF00000000L) == keySpace) {
-                    keys.remove();
+            if (!this.texParamsFloat.isEmpty()) {
+                it.unimi.dsi.fastutil.longs.LongIterator keys = this.texParamsFloat.keySet().iterator();
+                while (keys.hasNext()) {
+                    long key = keys.nextLong();
+                    if ((key & 0xFFFFFFFF00000000L) == keySpace) {
+                        keys.remove();
+                    }
                 }
             }
         }
@@ -462,30 +503,32 @@ public final class TextureParameterRecord {
 
     /** The named texture parameters, bounded: the record census and the query answers. */
     public String summary() {
-        int repeat = 0;
-        int clamp = 0;
-        it.unimi.dsi.fastutil.ints.IntOpenHashSet textures = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
-        it.unimi.dsi.fastutil.longs.LongIterator keys = this.texParams.keySet().iterator();
-        while (keys.hasNext()) {
-            long key = keys.nextLong();
-            textures.add((int) (key >>> 32));
-            int pname = (int) (key & 0xFFFFFFFFL);
-            if (pname != GL_TEXTURE_WRAP_S && pname != GL_TEXTURE_WRAP_T) {
-                continue;
+        synchronized (this.lock) {
+            int repeat = 0;
+            int clamp = 0;
+            it.unimi.dsi.fastutil.ints.IntOpenHashSet textures = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
+            it.unimi.dsi.fastutil.longs.LongIterator keys = this.texParams.keySet().iterator();
+            while (keys.hasNext()) {
+                long key = keys.nextLong();
+                textures.add((int) (key >>> 32));
+                int pname = (int) (key & 0xFFFFFFFFL);
+                if (pname != GL_TEXTURE_WRAP_S && pname != GL_TEXTURE_WRAP_T) {
+                    continue;
+                }
+                int value = this.texParams.get(key);
+                if (value == GL_REPEAT) {
+                    repeat++;
+                } else if (value == GL_CLAMP_TO_EDGE) {
+                    clamp++;
+                }
             }
-            int value = this.texParams.get(key);
-            if (value == GL_REPEAT) {
-                repeat++;
-            } else if (value == GL_CLAMP_TO_EDGE) {
-                clamp++;
-            }
+            return "texture params: recorded=" + this.texParams.size() + " textures=" + textures.size()
+                    + " wrapRepeat=" + repeat + " wrapClamp=" + clamp
+                    + " floatRecorded=" + this.texParamsFloat.size()
+                    + " calls=" + this.texParamCalls.get() + " unbound=" + this.texParamUnbound.get()
+                    + " overflow=" + this.texParamOverflow.get() + " queries=" + this.texParamQueries.get()
+                    + " wrapClampControl=" + false;
         }
-        return "texture params: recorded=" + this.texParams.size() + " textures=" + textures.size()
-                + " wrapRepeat=" + repeat + " wrapClamp=" + clamp
-                + " floatRecorded=" + this.texParamsFloat.size()
-                + " calls=" + this.texParamCalls.get() + " unbound=" + this.texParamUnbound.get()
-                + " overflow=" + this.texParamOverflow.get() + " queries=" + this.texParamQueries.get()
-                + " wrapClampControl=" + false;
     }
 
     /**
