@@ -3818,16 +3818,29 @@ public final class VulkanGlTexture {
         }
         // Pending deferred regions name this image, its extent and its staging slices: they are submitted against
         // it while it still exists, before the destroy below retires it. The same guard in transitionToShaderRead
-        // runs only after the new image has taken this one's place, which is too late for them (L06-02).
-        if (this.deferredCount > 0) submitPatchBatch(); // a deferred animation copy must not land after this write
-        destroyImageResources();
+        // runs only after the new image has taken this one's place, which is too late for them (L06-02). The
+        // await that follows confirms every deferred copy or transition that still names the old image before
+        // destroyImageResources retires its image/view and releases its slab range; the replacement's transition
+        // is recorded only afterwards, inside createImageResources, so the old token is never overwritten before
+        // it is awaited.
+        facet$retireOldImageForRecreate(this.deferredCount, this.patchBatch != null,
+                this::submitPatchBatch, this::awaitOutstandingUpload, this::destroyImageResources);
         createImageResources(newWidth, newHeight);
-        // The new image is in VK_IMAGE_LAYOUT_UNDEFINED for every level, and the next write may be a patch, which only
-        // transitions level 0. Levels 1..N then stay UNDEFINED while the descriptor that samples the view expects
-        // SHADER_READ_ONLY_OPTIMAL, which is the validation error the world-switch scene produced (ten of them, one per
-        // level, "current layout is VK_IMAGE_LAYOUT_UNDEFINED"). Moving every level here - contents are undefined, only
-        // the layout changes - is what the create path already does for level 0.
-        transitionToShaderRead();
+    }
+
+    /**
+     * The old-image retirement order of a recreation, in the one shape that keeps a deferred copy or transition
+     * from naming a retired image, view or slab range: submit the open patch batch, await the texture's deferred
+     * uploads, and then destroy the old image resources (which releases their slab range). Extracted as a static
+     * sequence so its order and condition are executable without a device; the caller is render-thread only.
+     */
+    static void facet$retireOldImageForRecreate(int deferredCount, boolean openBatch, Runnable submitBatch,
+            Runnable awaitUploads, Runnable destroyImage) {
+        if (deferredCount > 0 || openBatch) {
+            submitBatch.run();
+        }
+        awaitUploads.run();
+        destroyImage.run();
     }
 
     /**
