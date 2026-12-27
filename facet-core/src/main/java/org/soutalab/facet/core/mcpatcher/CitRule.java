@@ -5,7 +5,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * One parsed CIT rule ({@code mcpatcher/cit/**.properties}).
@@ -297,17 +296,57 @@ public record CitRule(
                 && (s.charAt(start) <= ' ' || s.charAt(end - 1) <= ' ');
     }
 
-    // Package-private so the contract test can pin the shared pattern.
-    // Both token-list sites split on this one constant text; compiling
-    // it once here replaces the per-call Pattern.compile that
-    // String.split("\\s+") ran for every items=/damage=/stackSize=
-    // list on every CIT rule parse. Pattern is immutable and the
-    // compile input never changes, so the split cannot drift.
-    static final Pattern WHITESPACE_SPLIT_PATTERN = Pattern.compile("\\s+");
-
+    // Package-private so the contract test can pin the split rulings.
+    // Both token-list sites split on ASCII whitespace runs; the
+    // compiled pattern's split still ran a Matcher and its segment
+    // list for every items=/damage=/stackSize= list on every CIT
+    // rule parse. Scan the runs in place instead, in two passes
+    // (count, then fill an exact array), with the pattern split's
+    // limit-0 rulings kept: a leading run yields a leading empty
+    // token, trailing empty tokens are dropped, empty text yields
+    // one empty token, and all-whitespace text yields none.
+    // Callers ASCII-trim and blank-check first, so neither edge
+    // reaches a rule.
     /** Whitespace-split an already ASCII-trimmed token list. */
     static List<String> splitWhitespace(String asciiTrimmed) {
-        return List.of(WHITESPACE_SPLIT_PATTERN.split(asciiTrimmed));
+        int length = asciiTrimmed.length();
+        int runs = 0;
+        boolean anyToken = false;
+        for (int i = 0; i < length; i++) {
+            if (isAsciiWhitespace(asciiTrimmed.charAt(i))) {
+                if (i == 0 || !isAsciiWhitespace(asciiTrimmed.charAt(i - 1))) {
+                    runs++;
+                }
+            } else {
+                anyToken = true;
+            }
+        }
+        if (length == 0) {
+            return List.of("");
+        }
+        if (!anyToken) {
+            return List.of();
+        }
+        boolean endsWithRun = isAsciiWhitespace(asciiTrimmed.charAt(length - 1));
+        String[] tokens = new String[1 + runs - (endsWithRun ? 1 : 0)];
+        int token = 0;
+        int start = 0;
+        int i = 0;
+        while (i < length) {
+            if (isAsciiWhitespace(asciiTrimmed.charAt(i))) {
+                tokens[token++] = asciiTrimmed.substring(start, i);
+                while (i < length && isAsciiWhitespace(asciiTrimmed.charAt(i))) {
+                    i++;
+                }
+                start = i;
+            } else {
+                i++;
+            }
+        }
+        if (start < length) {
+            tokens[token] = asciiTrimmed.substring(start, length);
+        }
+        return List.of(tokens);
     }
 
     private static List<String> tokens(McPatcherProperties props, String key) {

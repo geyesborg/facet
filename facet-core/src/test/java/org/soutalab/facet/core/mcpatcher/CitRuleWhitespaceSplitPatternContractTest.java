@@ -5,26 +5,21 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
  * {@code CitRule}'s two token-list sites ({@code tokens} for
  * {@code items=}/{@code enchantmentIDs=} and {@code listTokens} for
- * {@code damage=}/{@code stackSize=}) split on the one constant text
- * {@code \s+}, but each call went through {@code String.split}, which
- * recompiles that pattern every time a CIT rule is parsed. Both sites
- * now share one {@code static final Pattern} through
- * {@code splitWhitespace}; the split rulings are unchanged, including
- * the ASCII-only {@code \s} set (a non-breaking or em space stays
- * inside a token) and the limit-0 trailing-empty drop.
+ * {@code damage=}/{@code stackSize=}) split on ASCII whitespace runs,
+ * but each call still ran the compiled pattern's split - a Matcher
+ * and its segment list - every time a CIT rule is parsed. Both sites
+ * now share {@code splitWhitespace}, which scans the runs in place
+ * in two passes (count, then fill an exact array); the split rulings
+ * are unchanged, including the ASCII-only whitespace set (a
+ * non-breaking or em space stays inside a token) and the limit-0
+ * trailing-empty drop. Empty text yields one empty token and
+ * all-whitespace text yields none, as the pattern split ruled.
  */
 class CitRuleWhitespaceSplitPatternContractTest {
-
-    @Test
-    void sharedPatternIsTheConstantWhitespaceText() {
-        assertEquals("\\s+", CitRule.WHITESPACE_SPLIT_PATTERN.pattern());
-        assertSame(CitRule.WHITESPACE_SPLIT_PATTERN, CitRule.WHITESPACE_SPLIT_PATTERN);
-    }
 
     @Test
     void splitWhitespaceRulingsUnchanged() {
@@ -39,6 +34,7 @@ class CitRuleWhitespaceSplitPatternContractTest {
         // ASCII-trim first, so neither reaches a rule.
         assertEquals(List.of("", "a", "b"), CitRule.splitWhitespace(" a b "));
         assertEquals(List.of(""), CitRule.splitWhitespace(""));
+        assertEquals(List.of(), CitRule.splitWhitespace(" \t\n"));
         // \s is ASCII-only here: NBSP and em space do not separate.
         assertEquals(List.of("a\u00A0b"), CitRule.splitWhitespace("a\u00A0b"));
         assertEquals(List.of("a\u2003b"), CitRule.splitWhitespace("a\u2003b"));
