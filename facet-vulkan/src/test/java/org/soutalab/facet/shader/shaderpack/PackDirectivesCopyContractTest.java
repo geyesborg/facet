@@ -67,6 +67,7 @@ class PackDirectivesCopyContractTest {
         assertTrue(copy.isOldHandLight());
         assertTrue(copy.shouldUseFrustumCulling());
         assertTrue(copy.shouldUseOcclusionCulling());
+        assertFalse(copy.shouldSkipAllRendering());
     }
 
     @Test
@@ -86,6 +87,7 @@ class PackDirectivesCopyContractTest {
                 fallbackTex = 7
                 rain.depth = true
                 prepareBeforeShadow = true
+                skipAllRendering = true
                 """);
         accept(source, """
                 const int noiseTextureResolution = 512;
@@ -114,6 +116,7 @@ class PackDirectivesCopyContractTest {
         assertEquals(7, copy.getFallbackTex());
         assertTrue(copy.rainDepth());
         assertTrue(copy.isPrepareBeforeShadow());
+        assertTrue(copy.shouldSkipAllRendering());
         assertEquals(512, copy.getNoiseTextureResolution());
         assertEquals(30.0f, copy.getSunPathRotation(), 0.0f);
         assertEquals(0.5f, copy.getAmbientOcclusionLevel(), 0.0f);
