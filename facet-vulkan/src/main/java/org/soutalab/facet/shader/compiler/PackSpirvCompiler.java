@@ -617,7 +617,7 @@ public interface PackSpirvCompiler {
             return 0;
         }
         String token = declarator.sizeToken();
-        if (token.chars().allMatch(Character::isDigit)) {
+        if (allDigits(token)) {
             return Integer.valueOf(token);
         }
         return sizeDefines == null ? null : sizeDefines.get(token);
@@ -626,7 +626,30 @@ public interface PackSpirvCompiler {
     /** Whether a declarator's array size is a name the size defines must resolve. */
     private static boolean hasSymbolicSize(Declarator declarator) {
         String token = declarator.sizeToken();
-        return token != null && !token.chars().allMatch(Character::isDigit);
+        return token != null && !allDigits(token);
+    }
+
+    // Every sized declarator judged its size token through a
+    // chars().allMatch(Character::isDigit) stream pipeline twice on
+    // pack compile (hasSymbolicSize, then resolveArrayLength). This
+    // in-place scan judges the same UTF-16 code units with the same
+    // Character.isDigit ruling - a Unicode digit still counts, a
+    // superscript still does not, and the empty token still reads as
+    // all-digits - without building a stream per judgement. ASCII
+    // digits, the spelling packs actually use, skip the
+    // Character.isDigit call.
+    // Package-private for the contract test.
+    static boolean allDigits(String token) {
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c >= '0' && c <= '9') {
+                continue;
+            }
+            if (!Character.isDigit(c)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
