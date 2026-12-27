@@ -185,6 +185,7 @@ public final class CemProgram {
         }
         int colon = -1;
         boolean slash = false;
+        boolean backslash = false;
         for (int i = start; i < end; i++) {
             char c = raw.charAt(i);
             if (c == '.' && i + 1 < end && raw.charAt(i + 1) == '.') {
@@ -192,8 +193,11 @@ public final class CemProgram {
             }
             if (c == ':' && colon < 0) {
                 colon = i;
-            } else if (c == '/' || c == '\\') {
+            } else if (c == '/') {
                 slash = true;
+            } else if (c == '\\') {
+                slash = true;
+                backslash = true;
             }
         }
         StringBuilder resolved = new StringBuilder(end - start + 40);
@@ -201,25 +205,25 @@ public final class CemProgram {
         if (end - start >= 2 && raw.charAt(start) == '.' && isSlash(raw.charAt(start + 1))) {
             resolved.append("assets/minecraft/optifine/cem/");
             tail = start + 2;
-            appendMapped(resolved, raw, tail, end);
+            appendMapped(resolved, raw, tail, end, backslash);
         } else if (end - start >= 2 && raw.charAt(start) == '~' && isSlash(raw.charAt(start + 1))) {
             resolved.append("assets/minecraft/optifine/");
             tail = start + 2;
-            appendMapped(resolved, raw, tail, end);
+            appendMapped(resolved, raw, tail, end, backslash);
         } else if (colon > start) {
             resolved.append("assets/");
-            appendMapped(resolved, raw, start, colon);
+            appendMapped(resolved, raw, start, colon, backslash);
             resolved.append('/');
             tail = colon + 1;
-            appendMapped(resolved, raw, tail, end);
+            appendMapped(resolved, raw, tail, end, backslash);
         } else if (!slash) {
             resolved.append("assets/minecraft/optifine/cem/");
             tail = start;
-            appendMapped(resolved, raw, tail, end);
+            appendMapped(resolved, raw, tail, end, backslash);
         } else {
             resolved.append("assets/minecraft/");
             tail = isSlash(raw.charAt(start)) ? start + 1 : start;
-            appendMapped(resolved, raw, tail, end);
+            appendMapped(resolved, raw, tail, end, backslash);
         }
         // The resolved path ends with the mapped tail (every prefix
         // above ends in '/'), so the suffix test reads the tail. The
@@ -258,8 +262,19 @@ public final class CemProgram {
         return c == '/' || c == '\\';
     }
 
-    /** Appends {@code raw[from, to)} with backslashes read as slashes. */
-    private static void appendMapped(StringBuilder out, String raw, int from, int to) {
+    /**
+     * Appends {@code raw[from, to)} with backslashes read as slashes.
+     * The common path has no backslash at all (the scan above already
+     * knows), so it bulk-appends the range instead of feeding the
+     * builder char by char; the mapping loop only runs when a
+     * backslash actually occurs.
+     */
+    private static void appendMapped(StringBuilder out, String raw, int from, int to,
+            boolean backslash) {
+        if (!backslash) {
+            out.append(raw, from, to);
+            return;
+        }
         for (int i = from; i < to; i++) {
             char c = raw.charAt(i);
             out.append(c == '\\' ? '/' : c);
