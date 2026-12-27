@@ -79,6 +79,10 @@ final class GLSMComparisonFuncContractTest {
     @Test
     void undefinedDepthAlphaStencilEnumsRecordInvalidEnumInBothCacheModes() {
         boolean bypass = GLStateManager.BYPASS_CACHE;
+        // Force the cache on for the setup calls: if another test in this
+        // JVM left BYPASS_CACHE set, the setup would not populate the cache
+        // the query assertions below read. Restored in finally.
+        GLStateManager.BYPASS_CACHE = false;
         try {
             GLSMDepthStencilAlpha.glDepthFunc(GL11.GL_EQUAL);
             GLSMDepthStencilAlpha.glAlphaFunc(GL11.GL_GREATER, 0.25f);
