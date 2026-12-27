@@ -93,25 +93,36 @@ public final class CaptureGate {
     static boolean detectFromMaps(List<String> mapLines) {
         for (int i = 0; i < mapLines.size(); i++) {
             final String line = mapLines.get(i);
-            // Scan in place instead of lower-casing every maps line
-            // (thousands of them at startup) to look for four ASCII
-            // library names. An ASCII case-insensitive hit is a hit
-            // the old lower-cased contains would also find, since
-            // toLowerCase folds those same ASCII letters. A line
-            // with no ASCII hit but a non-ASCII character keeps the
-            // old path, so any Unicode fold into a library name
-            // still resolves exactly as before.
-            boolean nonAscii = false;
+            // Long maps lines keep the intrinsic fold: a scalar
+            // case-insensitive scan loses badly to toLowerCase plus
+            // the vectorised contains on a full path line. Short
+            // lines are matched in place first: the exact library
+            // names are searched with the same intrinsic contains,
+            // and only a line carrying an upper-case or non-ASCII
+            // character (which could fold into a library name, the
+            // Kelvin sign included) pays for the folded copy. A
+            // short all-lower-case line therefore resolves with no
+            // copy at all, and every line rules exactly as the old
+            // lower-cased contains did.
+            if (line.length() >= 64) {
+                final String folded = line.toLowerCase(Locale.ROOT);
+                for (String lib : CAPTURE_LIBS) {
+                    if (folded.contains(lib)) return true;
+                }
+                continue;
+            }
+            for (String lib : CAPTURE_LIBS) {
+                if (line.contains(lib)) return true;
+            }
+            boolean fold = false;
             for (int j = 0; j < line.length(); j++) {
-                if (line.charAt(j) > 0x7f) {
-                    nonAscii = true;
+                char c = line.charAt(j);
+                if ((c >= 'A' && c <= 'Z') || c > 0x7f) {
+                    fold = true;
                     break;
                 }
             }
-            for (String lib : CAPTURE_LIBS) {
-                if (containsAsciiIgnoreCase(line, lib)) return true;
-            }
-            if (nonAscii) {
+            if (fold) {
                 final String folded = line.toLowerCase(Locale.ROOT);
                 for (String lib : CAPTURE_LIBS) {
                     if (folded.contains(lib)) return true;
@@ -121,22 +132,4 @@ public final class CaptureGate {
         return false;
     }
 
-    private static boolean containsAsciiIgnoreCase(String line, String lib) {
-        final int last = line.length() - lib.length();
-        for (int start = 0; start <= last; start++) {
-            boolean match = true;
-            for (int j = 0; j < lib.length(); j++) {
-                char c = line.charAt(start + j);
-                if (c >= 'A' && c <= 'Z') {
-                    c = (char) (c + ('a' - 'A'));
-                }
-                if (c != lib.charAt(j)) {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) return true;
-        }
-        return false;
-    }
 }
