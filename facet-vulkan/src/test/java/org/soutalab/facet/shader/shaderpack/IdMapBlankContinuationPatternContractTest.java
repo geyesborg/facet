@@ -17,15 +17,18 @@ import org.soutalab.facet.shader.shaderpack.include.IncludeGraph;
 import org.soutalab.facet.shader.shaderpack.option.ShaderPackOptions;
 
 /**
- * Perf seat 163 (under #1822): {@code IdMap.loadProperties} recompiled its
- * two constant blank-continuation patterns on every properties load
- * (block/item/entity per pack load) through inline {@code replaceAll}
- * calls. They are now shared {@code static final} patterns compiled from
- * exactly the same text, applied by {@code collapseBlankContinuations}.
- * Every case pins the exact old rulings: a blank run reaching the next
- * {@code key=} line ends the continuation there, a blank run reaching
- * branch text collapses to one space so the branch stays in the value,
- * and a continuation with no blank run (or a CRLF one) is untouched.
+ * Perf seat 415 (under #1822): {@code IdMap.collapseBlankContinuations}
+ * still ran both blank-continuation patterns' {@code replaceAll} over the
+ * whole properties text on every load that had a blank continuation
+ * (block/item/entity per pack load): a Matcher and the regex engine per
+ * pass, even though the compiles were already hoisted and the absent
+ * case already scanned in place. Both passes are now scanned in place in
+ * the same order (before-key first, then the rest) and both pattern
+ * fields are removed. Every case pins the exact old rulings: a blank run
+ * reaching the next {@code key=} line ends the continuation there, a
+ * blank run reaching branch text collapses to one space so the branch
+ * stays in the value, and a continuation with no blank run (or a CRLF
+ * one) is untouched.
  */
 class IdMapBlankContinuationPatternContractTest {
 
@@ -65,6 +68,31 @@ class IdMapBlankContinuationPatternContractTest {
         String once = IdMap.collapseBlankContinuations("a = x \\\n\nbranch\n");
         assertEquals(once, IdMap.collapseBlankContinuations("a = x \\\n\nbranch\n"),
                 "repeats on the shared patterns answer identically");
+    }
+
+    @Test
+    void scanKeepsTheOldPatternRulings() {
+        assertEquals(" key = v\n",
+                IdMap.collapseBlankContinuations("\\\n\\\n\nkey = v\n"),
+                "a blank continuation formed by the first pass still collapses in the second");
+        assertEquals("a = x  \u00A0\nb = y\n",
+                IdMap.collapseBlankContinuations("a = x \\\n\n\u00A0\nb = y\n"),
+                "a non-breaking space line is branch text, not a blank line");
+        assertEquals("a = x    ",
+                IdMap.collapseBlankContinuations("a = x \\\n\n  "),
+                "trailing spaces with no line feed are not part of the blank run");
+        assertEquals("a = x \nkey\r= v\n",
+                IdMap.collapseBlankContinuations("a = x \\\n\nkey\r= v\n"),
+                "whitespace between key and equals still ends the continuation");
+        assertEquals("a = x  k\u00E9y = v\n",
+                IdMap.collapseBlankContinuations("a = x \\\n\nk\u00E9y = v\n"),
+                "a non-ASCII letter is not a key character, so it stays branch text");
+        assertEquals("a = x \nkey = v\n",
+                IdMap.collapseBlankContinuations("a = x \\\n\u000B\n\f\nkey = v\n"),
+                "vertical-tab and form-feed lines still count as blank");
+        assertEquals("a = x \\\nkey = v\n",
+                IdMap.collapseBlankContinuations("a = x \\\\\n\nkey = v\n"),
+                "only the second of two backslashes starts the continuation");
     }
 
     @Test
