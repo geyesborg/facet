@@ -194,7 +194,7 @@ class LoadingFramePresenterPostAcquireFailureTest {
                 "every poisoned retirement - including the terminal fallback - marks the swapchain stale");
         assertTrue(failure > bound,
                 "the terminal branch still records the worker failure at the bound");
-        int requestStart = surface.indexOf("private void requestBackgroundRetirement(");
+        int requestStart = surface.indexOf("private boolean requestBackgroundRetirement(");
         int requestEnd = surface.indexOf("\n    /**", requestStart);
         assertTrue(requestStart > retire && requestEnd > requestStart,
                 "the client-thread retirement helper is present");
@@ -227,6 +227,61 @@ class LoadingFramePresenterPostAcquireFailureTest {
                 failureBranch);
         assertTrue(refuse > failureBranch,
                 "a terminal failure refuses the worker through the path that consumes the stale verdict");
+    }
+
+    @Test
+    void unconfirmedStopRetainsTheRecordedSwapchainForALateStaleVerdict() throws IOException {
+        String surface = surfaceSource();
+        int stop = surface.indexOf("void stopBackground() {");
+        int stopEnd = surface.indexOf("\n    private void refuseBackground(", stop);
+        assertTrue(stop >= 0 && stopEnd > stop, "stopBackground is present");
+        String stopBody = surface.substring(stop, stopEnd);
+        int workerStopped = stopBody.indexOf("boolean workerStopped = this.backgroundContext.stopPresentIdleTask();");
+        int retired = stopBody.indexOf("boolean retired = requestBackgroundRetirement(null);", workerStopped);
+        int clear = stopBody.indexOf("this.backgroundSwapchain = null;", retired);
+        int unconfirmed = stopBody.indexOf("this.backgroundStopUnconfirmed = true;", clear);
+        int refuse = stopBody.indexOf("refuseBackground(\"the present worker did not stop\");", unconfirmed);
+        assertTrue(workerStopped >= 0 && retired > workerStopped && clear > retired
+                        && unconfirmed > clear && refuse > unconfirmed,
+                "an unconfirmed stop retains the recorded swapchain instead of dropping it before the late verdict");
+        assertTrue(stopBody.substring(retired, unconfirmed).contains("if (workerStopped || retired) {"),
+                "the wrapper is dropped only when the worker stopped or its retirement was requested");
+        int unconfirmedBranch = stopBody.indexOf("if (this.backgroundStopUnconfirmed) {", refuse);
+        int lateRequest = stopBody.indexOf("if (requestBackgroundRetirement(null)) {", unconfirmedBranch);
+        int lateClear = stopBody.indexOf("this.backgroundSwapchain = null;", lateRequest);
+        int lateReturn = stopBody.indexOf("return;", lateClear);
+        assertTrue(unconfirmedBranch > refuse && lateRequest > unconfirmedBranch
+                        && lateClear > lateRequest && lateReturn > lateClear,
+                "a late stale verdict consumes the retained wrapper before the later stop drops it");
+        int refuseStart = surface.indexOf("private void refuseBackground(String reason) {");
+        int refuseEnd = surface.indexOf("\n    /**", refuseStart);
+        assertTrue(refuseStart >= 0 && refuseEnd > refuseStart, "refuseBackground is present");
+        assertTrue(surface.substring(refuseStart, refuseEnd).contains("stopBackground();"),
+                "refuseBackground re-enters stopBackground through the unconfirmed branch that keeps the wrapper");
+        int requestStart = surface.indexOf("private boolean requestBackgroundRetirement(");
+        int requestEnd = surface.indexOf("\n    /**", requestStart);
+        String request = surface.substring(requestStart, requestEnd);
+        assertTrue(request.contains("this.backgroundSwapchain.noteLoadingRebuildNeeded();"),
+                "the retained wrapper is asked to rebuild when the late stale verdict arrives");
+        assertTrue(request.contains("this.backgroundStale = false;"),
+                "consuming the late verdict clears it once");
+    }
+
+    @Test
+    void confirmedStopStillDropsTheRecordedSwapchain() throws IOException {
+        String surface = surfaceSource();
+        int stop = surface.indexOf("void stopBackground() {");
+        int stopEnd = surface.indexOf("\n    private void refuseBackground(", stop);
+        String stopBody = surface.substring(stop, stopEnd);
+        int waitIdle = stopBody.indexOf("queueAccess().waitIdle(");
+        int delete = stopBody.indexOf("presenter.delete();");
+        int unconfirmedBranch = stopBody.indexOf("if (this.backgroundStopUnconfirmed) {");
+        int bottomRequest = stopBody.lastIndexOf("requestBackgroundRetirement(null)");
+        int bottomClear = stopBody.lastIndexOf("this.backgroundSwapchain = null;");
+        assertTrue(waitIdle >= 0 && delete > waitIdle, "the presenter is deleted only after the queue is idle");
+        assertTrue(unconfirmedBranch > delete && bottomRequest > unconfirmedBranch
+                        && bottomClear > bottomRequest,
+                "a confirmed stop consumes any stale verdict and drops the recorded swapchain");
     }
 
     @Test
