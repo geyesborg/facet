@@ -75,6 +75,19 @@ public final class PackMatrixMath {
         float o8 = c8 * invDet;
         float o9 = c9 * invDet;
         float o10 = c10 * invDet;
+        float o12 = -(o0 * m12 + o4 * m13 + o8 * m14);
+        float o13 = -(o1 * m12 + o5 * m13 + o9 * m14);
+        float o14 = -(o2 * m12 + o6 * m13 + o10 * m14);
+        // The determinant check above never sees the translation column, so a
+        // NaN/Infinity translation (or an inverse translation that overflows)
+        // would otherwise return true with non-finite values in out.
+        if (!Float.isFinite(o0) || !Float.isFinite(o1) || !Float.isFinite(o2)
+                || !Float.isFinite(o4) || !Float.isFinite(o5) || !Float.isFinite(o6)
+                || !Float.isFinite(o8) || !Float.isFinite(o9) || !Float.isFinite(o10)
+                || !Float.isFinite(o12) || !Float.isFinite(o13) || !Float.isFinite(o14)) {
+            identity(out);
+            return false;
+        }
 
         out[0] = o0;
         out[1] = o1;
@@ -88,9 +101,9 @@ public final class PackMatrixMath {
         out[9] = o9;
         out[10] = o10;
         out[11] = 0.0f;
-        out[12] = -(o0 * m12 + o4 * m13 + o8 * m14);
-        out[13] = -(o1 * m12 + o5 * m13 + o9 * m14);
-        out[14] = -(o2 * m12 + o6 * m13 + o10 * m14);
+        out[12] = o12;
+        out[13] = o13;
+        out[14] = o14;
         out[15] = 1.0f;
         return true;
     }
@@ -148,6 +161,12 @@ public final class PackMatrixMath {
         if (!Float.isFinite(det) || !Float.isFinite(invDet)) {
             identity(out);
             return false;
+        }
+        for (int i = 0; i < 16; i++) {
+            if (!Float.isFinite(inv[i] * invDet)) {
+                identity(out);
+                return false;
+            }
         }
         for (int i = 0; i < 16; i++) {
             out[i] = inv[i] * invDet;
