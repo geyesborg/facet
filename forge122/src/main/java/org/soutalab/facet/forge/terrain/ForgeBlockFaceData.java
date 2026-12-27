@@ -1003,6 +1003,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         tables.allocate();
         tables.statesList = states;
         tables.ctmGeneralRules = CtmAtlas.rulesRequiringGeneral(sprites);
+        tables.ctmGeneralPairRules = CtmAtlas.pairRulesRequiringGeneral(sprites);
         tables.stateIds = denseStateIds(states);
         // The per-state dynamic flag (R-184): one reflection probe per block, shared by
         // its states - the scanner's cell loop reads only this flat array.
@@ -1933,7 +1934,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 boolean bakedLit = anyBakedLight(quads);
                 if (!bakedLit && (looks != null || ((variants == 1 || variantClass != FaceVariants.NONE)
                         && faceRoutesToAxisInGrid(quads, dir, sprites)
-                        && !ctmNeedsGeneral(t, block, quads.get(0), dir)))) {
+                        && !ctmNeedsGeneral(t, state, block, quads.get(0), dir)))) {
                     BakedQuad quad = quads.get(0);
                     dedup.firstOccurrence(quad);
                     TextureAtlasSprite sprite = quad.getSprite();
@@ -1944,8 +1945,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     t.faceVariantClass[id * 6 + dir] = (byte) variantClass;
                     t.faceLooks[id * 6 + dir] = looks == ONE_LOOK ? null : looks;
                 } else if (!bakedLit && faceRoutesToAxisWithOverlayInGrid(quads, dir, sprites)
-                        && !ctmNeedsGeneral(t, block, quads.get(0), dir)
-                        && !ctmNeedsGeneral(t, block, quads.get(1), dir)
+                        && !ctmNeedsGeneral(t, state, block, quads.get(0), dir)
+                        && !ctmNeedsGeneral(t, state, block, quads.get(1), dir)
                         && allVariantsMatchAxisOverlay(t, sprites, model, state, block, dir, variants, quads)) {
                     BakedQuad base = quads.get(0);
                     BakedQuad ov = quads.get(1);
@@ -1971,6 +1972,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     // escapes by the same door (BH14-1, see faceRoutesToAxisInGrid).
                     t.faceGeneral[id * 6 + dir] = true;
                     generalDirs |= 1 << dir;
+                    // The general emitter resolves this state's joined pair through the face's
+                    // original sprite (populateStateRow binds statePairs from these tables).
+                    if (!quads.isEmpty()) {
+                        TextureAtlasSprite sprite = quads.get(0).getSprite();
+                        t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
+                        t.faceCell[id * 6 + dir] = sprites.cellFor(sprite);
+                    }
                     for (BakedQuad quad : quads) {
                         if (dedup.firstOccurrence(quad)
                                 && appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
@@ -2228,7 +2236,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     || bakedAlphaByte(b) != baseAlpha || bakedAlphaByte(o) != ovAlpha
                     || !b.shouldApplyDiffuseLighting() || !o.shouldApplyDiffuseLighting()
                     || !hasCanonicalFullSpriteUv(b, dir) || !hasCanonicalFullSpriteUv(o, dir)
-                    || ctmNeedsGeneral(t, block, b, dir) || ctmNeedsGeneral(t, block, o, dir)) {
+                    || ctmNeedsGeneral(t, state, block, b, dir)
+                    || ctmNeedsGeneral(t, state, block, o, dir)) {
                 return false;
             }
         }
@@ -2311,8 +2320,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return picks;
     }
 
-    private static boolean ctmNeedsGeneral(Tables t, Block block, BakedQuad quad, int dir) {
-        return !t.ctmGeneralRules.isEmpty() && CtmAtlas.requiresGeneral(t.ctmGeneralRules,
+    private static boolean ctmNeedsGeneral(Tables t, IBlockState state, Block block,
+                                           BakedQuad quad, int dir) {
+        if (t.ctmGeneralRules.isEmpty() && t.ctmGeneralPairRules.isEmpty()) {
+            return false;
+        }
+        return CtmAtlas.requiresGeneralForState(t.ctmGeneralRules, t.ctmGeneralPairRules, state,
                 String.valueOf(block.getRegistryName()), quad.getSprite().getIconName(), dir);
     }
 
@@ -2333,7 +2346,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             BakedQuad quad = quads.get(0);
             int orientation = fullSpriteOrientation(quad, dir);
             if (orientation < 0 || !sprites.fitsAxisCell(quad.getSprite())
-                    || ctmNeedsGeneral(t, state.getBlock(), quad, dir)) {
+                    || ctmNeedsGeneral(t, state, state.getBlock(), quad, dir)) {
                 return null;
             }
             if (first == null) {
@@ -4283,6 +4296,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int size;
         List<IBlockState> statesList;
         List<org.soutalab.facet.core.mcpatcher.ScannedCtmRule> ctmGeneralRules = List.of();
+        Map<String, org.soutalab.facet.core.mcpatcher.ScannedCtmRule> ctmGeneralPairRules = Map.of();
         Reference2IntOpenHashMap<IBlockState> stateIds;
         boolean[] resolvesActual;
         boolean[] air;

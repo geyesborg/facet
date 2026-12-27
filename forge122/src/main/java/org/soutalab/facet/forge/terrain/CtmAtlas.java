@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import javax.imageio.ImageIO;
 
 import com.google.gson.JsonArray;
@@ -2681,45 +2682,104 @@ public final class CtmAtlas {
     }
 
     static List<ScannedCtmRule> rulesRequiringGeneral(AtlasSpriteIndex sprites) {
+        return rulesRequiringGeneral(sprites, () -> Minecraft.getMinecraft().getTextureMapBlocks());
+    }
+
+    static List<ScannedCtmRule> rulesRequiringGeneral(AtlasSpriteIndex sprites, Supplier<TextureMap> atlasSource) {
         if (stitchedRules.isEmpty() && modRules.isEmpty()) {
             return List.of();
         }
-        TextureMap atlas = Minecraft.getMinecraft().getTextureMapBlocks();
+        TextureMap atlas = atlasSource.get();
         var general = new ArrayList<ScannedCtmRule>();
         collectRulesRequiringGeneral(general, stitchedRules, atlas, sprites);
         collectRulesRequiringGeneral(general, modRules.values(), atlas, sprites);
         return List.copyOf(general);
     }
 
+    /**
+     * The joined {@code ctm_overrides} pair rules whose composed tile needs the general path, by
+     * {@code base|sheet}. A pair applies only to the states bound to it ({@link #statePairs}), so
+     * it stays out of the global {@link #rulesRequiringGeneral} list.
+     */
+    static Map<String, ScannedCtmRule> pairRulesRequiringGeneral(AtlasSpriteIndex sprites) {
+        return pairRulesRequiringGeneral(sprites, () -> Minecraft.getMinecraft().getTextureMapBlocks());
+    }
+
+    static Map<String, ScannedCtmRule> pairRulesRequiringGeneral(AtlasSpriteIndex sprites,
+                                                                 Supplier<TextureMap> atlasSource) {
+        if (modPairRules.isEmpty()) {
+            return Map.of();
+        }
+        TextureMap atlas = atlasSource.get();
+        var general = new HashMap<String, ScannedCtmRule>();
+        for (var entry : modPairRules.entrySet()) {
+            if (ruleRequiresGeneral(entry.getValue(), atlas, sprites)) {
+                general.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return general.isEmpty() ? Map.of() : Map.copyOf(general);
+    }
+
     private static void collectRulesRequiringGeneral(List<ScannedCtmRule> general,
                                                      Collection<ScannedCtmRule> rules,
                                                      TextureMap atlas, AtlasSpriteIndex sprites) {
         for (var rule : rules) {
-            if (rule.rule().method().isOverlayVariant()) {
-                continue;
-            }
-            for (var tile : rule.tiles()) {
-                if (tile.kind() != TileRef.Kind.SPRITE) {
-                    continue;
-                }
-                TextureAtlasSprite sprite = atlas.getAtlasSprite(spriteName(location(tile.path())));
-                if (sprite != atlas.getMissingSprite()
-                        && (!fitsAxis(sprite) || sprites.cellOutOfGrid(sprite))) {
-                    general.add(rule);
-                    break;
-                }
+            if (ruleRequiresGeneral(rule, atlas, sprites)) {
+                general.add(rule);
             }
         }
     }
 
-    static boolean requiresGeneral(List<ScannedCtmRule> rules, String block, String sprite, int dir) {
-        for (var rule : rules) {
-            if ((rule.matchesTile(sprite) || rule.matchesBlock(block))
-                    && CtmResolver.faceMatches(rule.rule(), TerrainCtm.faceName(dir))) {
+    private static boolean ruleRequiresGeneral(ScannedCtmRule rule, TextureMap atlas,
+                                               AtlasSpriteIndex sprites) {
+        if (rule.rule().method().isOverlayVariant()) {
+            return false;
+        }
+        for (var tile : rule.tiles()) {
+            if (tile.kind() != TileRef.Kind.SPRITE) {
+                continue;
+            }
+            TextureAtlasSprite sprite = atlas.getAtlasSprite(spriteName(location(tile.path())));
+            if (sprite != atlas.getMissingSprite()
+                    && (!fitsAxis(sprite) || sprites.cellOutOfGrid(sprite))) {
                 return true;
             }
         }
         return false;
+    }
+
+    static boolean requiresGeneral(List<ScannedCtmRule> rules, String block, String sprite, int dir) {
+        for (var rule : rules) {
+            if (matchesGeneralFace(rule, block, sprite, dir)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a face needs the general path: a global rule matches it, or the state's bound joined
+     * pair for {@code sprite} has a general pair rule that matches. Pair overrides are state-scoped,
+     * so an unbound state or another pair sharing the base sprite stays on the axis path.
+     */
+    static boolean requiresGeneralForState(List<ScannedCtmRule> rules,
+                                           Map<String, ScannedCtmRule> pairRules,
+                                           IBlockState state, String block, String sprite, int dir) {
+        if (requiresGeneral(rules, block, sprite, dir)) {
+            return true;
+        }
+        if (pairRules.isEmpty()) {
+            return false;
+        }
+        Map<String, String> pairs = statePairs(state);
+        String pair = pairs == null ? null : pairs.get(sprite);
+        ScannedCtmRule rule = pair == null ? null : pairRules.get(pair);
+        return rule != null && matchesGeneralFace(rule, block, sprite, dir);
+    }
+
+    private static boolean matchesGeneralFace(ScannedCtmRule rule, String block, String sprite, int dir) {
+        return (rule.matchesTile(sprite) || rule.matchesBlock(block))
+                && CtmResolver.faceMatches(rule.rule(), TerrainCtm.faceName(dir));
     }
 
     static TerrainCtm bind(AtlasSpriteIndex sprites, ForgeBlockFaceData data) {
