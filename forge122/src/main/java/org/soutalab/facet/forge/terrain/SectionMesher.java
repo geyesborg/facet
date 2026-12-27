@@ -122,6 +122,13 @@ public final class SectionMesher {
     private final float[] eldritchVerts = new float[9 * 3];
     private final float[] eldritchUvs = new float[9 * 2];
     private final int[] eldritchUvPacked = new int[4];
+    /**
+     * Fixed subdivision topology, shared by every face the instance emits: the four
+     * corner edges seeded with edge midpoints, and the four sub-quads over the nine
+     * vertices. Read-only, so a face run never leaves stale rows behind.
+     */
+    private final int[][] eldritchEdges = {{0, 1}, {1, 2}, {2, 3}, {3, 0}};
+    private final int[][] eldritchSubQuads = {{0, 4, 8, 7}, {4, 1, 5, 8}, {8, 5, 2, 6}, {7, 8, 6, 3}};
 
     private final boolean[] hasLayerFull = new boolean[TerrainLayer.COUNT];
     private boolean hasLeaves;
@@ -2026,10 +2033,9 @@ public final class SectionMesher {
             eldritchUvs[4] = 1.0f; eldritchUvs[5] = 1.0f;
             eldritchUvs[6] = 1.0f; eldritchUvs[7] = 0.0f;
             // Edge midpoints (vertices 4..7) interpolate position and UV alike.
-            int[][] edges = {{0, 1}, {1, 2}, {2, 3}, {3, 0}};
             for (int m = 0; m < 4; m++) {
-                int a = edges[m][0];
-                int b = edges[m][1];
+                int a = eldritchEdges[m][0];
+                int b = eldritchEdges[m][1];
                 int v = 4 + m;
                 for (int axis = 0; axis < 3; axis++) {
                     eldritchVerts[v * 3 + axis] =
@@ -2114,7 +2120,6 @@ public final class SectionMesher {
                                      boolean fullbright) {
         // Sub-quad corner sets over the 9 subdivision vertices (corners 0..3,
         // edge midpoints 4..7, centre 8), in the base quad's winding.
-        int[][] subQuads = {{0, 4, 8, 7}, {4, 1, 5, 8}, {8, 5, 2, 6}, {7, 8, 6, 3}};
         float midU = 0.0f;
         float midV = 0.0f;
         if (out.midEnabled()) {
@@ -2124,7 +2129,7 @@ public final class SectionMesher {
             midV = spriteRect[1] + spriteRect[3] * 0.5f;
         }
         int fullbrightField = FULLBRIGHT_CORNER_FIELD | (FULLBRIGHT_CORNER_FIELD << 16);
-        for (int[] sub : subQuads) {
+        for (int[] sub : eldritchSubQuads) {
             for (int c = 0; c < 4; c++) {
                 int v = sub[c];
                 generalPositions[c * 3] = eldritchVerts[v * 3];

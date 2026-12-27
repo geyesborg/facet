@@ -618,6 +618,27 @@ class SectionMesherTest {
         assertEquals(faces * 4, out.generalTotal());
     }
 
+    @Test
+    void eldritchSubdivisionScratchIsReusedAcrossMeshes() {
+        Stub stub = eldritchStub();
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 5, 5, 5, ELD);
+        set(snap, 6, 5, 5, ELD);
+        SectionMesher reusable = new SectionMesher();
+        MeshBuffers first = new MeshBuffers();
+        reusable.mesh(snap, stub, MesherOptions.PACK_OFF, first);
+        MeshBuffers second = new MeshBuffers();
+        reusable.mesh(snap, stub, MesherOptions.PACK_OFF, second);
+        MeshBuffers fresh = mesh(snap, stub, MesherOptions.PACK_OFF);
+        int solid = TerrainLayer.SOLID.ordinal();
+        assertEquals(40, first.generalCount(solid));
+        assertEquals(first.generalCount(solid), second.generalCount(solid));
+        for (int q = 0; q < fresh.generalCount(solid); q++) {
+            assertEquals(fresh.generalQuad(solid, q), first.generalQuad(solid, q));
+            assertEquals(fresh.generalQuad(solid, q), second.generalQuad(solid, q));
+        }
+    }
+
     /** A pillar texture over {@code sprite}: cap tile 400, sheet quarters 401-404. */
     private static TerrainCtm pillarCtm(int sprite) {
         var tiles = new java.util.HashMap<TileRef, TerrainCtm.Tile>();
@@ -2267,5 +2288,45 @@ class SectionMesherTest {
                 "emitGeneralCell copies into the reusable original-UV scratch field");
         assertTrue(source.contains("private final int[] generalOriginalUv = new int[4];"),
                 "the scratch field lives on the mesher instance");
+    }
+
+    /**
+     * Structural pin: the eldritch subdivision topology is instance scratch,
+     * not per-face {@code int[][]} initializers allocated in the emission
+     * loops. Geometry parity is covered by the eldritch subdivision tests
+     * above; this pins the shape that keeps the subdivided face path
+     * allocation-free once the mesher is warm.
+     */
+    @Test
+    void eldritchSubdivisionReusesItsTopologyScratch() throws java.io.IOException {
+        String relative =
+                "forge122/src/main/java/org/soutalab/facet/forge/terrain/SectionMesher.java";
+        java.nio.file.Path direct = java.nio.file.Paths.get(relative);
+        java.nio.file.Path path = java.nio.file.Files.exists(direct)
+                ? direct : java.nio.file.Paths.get("..").resolve(relative);
+        String source = java.nio.file.Files.readString(path);
+        int facesStart = source.indexOf("private void emitEldritchFaces(");
+        int quadSetStart = source.indexOf("private void emitEldritchQuadSet(", facesStart);
+        int quadSetEnd = source.indexOf("private static void writeUnitFace(", quadSetStart);
+        assertTrue(facesStart >= 0 && quadSetStart > facesStart && quadSetEnd > quadSetStart,
+                "the eldritch emission methods are located");
+        String faces = source.substring(facesStart, quadSetStart);
+        String quadSet = source.substring(quadSetStart, quadSetEnd);
+        assertFalse(faces.contains("int[][] edges = {"),
+                "the edge pair table is not allocated per face");
+        assertFalse(faces.contains("new int["),
+                "emitEldritchFaces allocates no per-face int array");
+        assertTrue(faces.contains("eldritchEdges"),
+                "emitEldritchFaces reads the reusable edge scratch field");
+        assertFalse(quadSet.contains("int[][] subQuads = {"),
+                "the sub-quad corner table is not allocated per face");
+        assertFalse(quadSet.contains("new int["),
+                "emitEldritchQuadSet allocates no per-face int array");
+        assertTrue(quadSet.contains("eldritchSubQuads"),
+                "emitEldritchQuadSet reads the reusable sub-quad scratch field");
+        assertTrue(source.contains("private final int[][] eldritchEdges ="),
+                "the edge scratch lives on the mesher instance");
+        assertTrue(source.contains("private final int[][] eldritchSubQuads ="),
+                "the sub-quad scratch lives on the mesher instance");
     }
 }
