@@ -8657,8 +8657,22 @@ public final class PackFrameExecutor implements AutoCloseable {
             vkDestroyQueryPool(context.device(), pipelineStatsPool, null);
             pipelineStatsPool = 0L;
         }
-        descriptors.close();
-        pipelines.close();
+        // Pipelines/creation pool close before the descriptor manager: a prewarm
+        // compile that outlived the bounded wait may still be inside the driver
+        // with a descriptor pipeline layout, so defer that teardown until the
+        // factory's active creations drain rather than destroying the layout
+        // underneath the worker.
+        boolean descriptorsSafeToClose = pipelines.closeAndReportDrained();
+        if (descriptorsSafeToClose) {
+            context.facet$runWhileDeviceLive(descriptors::close);
+        } else {
+            // Deferred until the prewarm compile drains, then run under the context's
+            // device-use guard: context teardown may destroy the device first, in which
+            // case the context's descriptor pools and layouts die with it and this close
+            // must be skipped rather than run against a dead device.
+            pipelines.whenCreationsDrained(() ->
+                    context.facet$runWhileDeviceLive(descriptors::close));
+        }
         mainDepthSeed.close();
         bilateralUpsampler.close();
         centerDepthSampler.close();

@@ -197,7 +197,37 @@ public final class VulkanContext {
      * for the native path and tied the GL-less path to Linux fd semantics it never uses.
      */
     private boolean interopPath;
-    private VkDevice device;
+    private volatile VkDevice device;
+    /**
+     * Serialises deferred device-bound destruction (pack pipeline/module handles,
+     * the executor's deferred descriptor teardown) and in-flight device-use leases
+     * (pack pipeline/module creation) with the final vkDestroyDevice: deferred work
+     * runs under this lock only while the device is live, leases are counted under
+     * it without holding it across native calls, and {@link #delete()} closes new
+     * leases, waits for the active count to drain, drains deferred work, then marks
+     * teardown started and destroys the device under the same lock. Without it a
+     * worker inside vkCreateGraphicsPipelines/vkCreateShaderModule, or waking from
+     * one after the bounded close wait, could call the driver against a dying or
+     * destroyed device.
+     */
+    private final Object deviceTeardownLock = new Object();
+    /** Set under {@link #deviceTeardownLock} once final device destruction has begun. */
+    private boolean deviceTeardownStarted;
+    /**
+     * Set under {@link #deviceTeardownLock} when teardown starts: new device-use
+     * leases are refused from then on while already-acquired leases are allowed to
+     * finish before the device is destroyed.
+     */
+    private boolean deviceUseClosed;
+    /** In-flight {@link #facet$acquireDeviceUse()} leases, drained before vkDestroyDevice. */
+    private int activeDeviceUsers;
+    /**
+     * Deferred-teardown owners (pack pipeline factories) whose pending destruction
+     * {@link #delete()} drains before the final vkDestroyDevice, while the device is
+     * still alive. Entries leave the list as soon as their owner has nothing deferred.
+     */
+    private final java.util.concurrent.CopyOnWriteArrayList<Runnable> deviceTeardownDrains =
+            new java.util.concurrent.CopyOnWriteArrayList<Runnable>();
     /**
      * The one shared quad index buffer every immediate quad draw addresses (Stage 5 slice S5-0).
      * Created once at the end of {@link #initialize}, before the first frame whose batches can
@@ -5577,6 +5607,172 @@ public final class VulkanContext {
     }
 
     /**
+     * Registers a deferred-teardown owner that {@link #delete()} asks to drain before the final
+     * device destruction. A factory whose prewarm compile is still active when close times out
+     * registers here so its retired handles and the executor's descriptor layouts are released
+     * (or the attempt skipped) while the device is still alive.
+     */
+    public void facet$registerDeviceTeardownDrain(Runnable drain) {
+        if (drain == null) {
+            throw new IllegalArgumentException("drain must not be null");
+        }
+        deviceTeardownDrains.addIfAbsent(drain);
+    }
+
+    /** Removes a drain registered with {@link #facet$registerDeviceTeardownDrain(Runnable)}. */
+    public void facet$unregisterDeviceTeardownDrain(Runnable drain) {
+        if (drain != null) {
+            deviceTeardownDrains.remove(drain);
+        }
+    }
+
+    /**
+     * Acquires a device-use lease for work that will call the native device (pack
+     * pipeline/module creation). The lease keeps {@link #facet$destroyDevice} and
+     * {@link #delete()} from destroying the device or its child objects until the
+     * matching {@link #facet$releaseDeviceUse()} runs; the lock is held only to
+     * count the lease, never across the native call, so a slow driver call delays
+     * teardown without blocking other users.
+     * <p>
+     * {@return true when the lease was acquired, false when device teardown has
+     * started or the device is already lost or gone} - a false answer means the
+     * caller must not touch the device.
+     */
+    public boolean facet$acquireDeviceUse() {
+        synchronized (deviceTeardownLock) {
+            if (deviceUseClosed || deviceTeardownStarted || deviceLost || this.device == null) {
+                return false;
+            }
+            activeDeviceUsers++;
+            return true;
+        }
+    }
+
+    /** Releases a lease acquired with {@link #facet$acquireDeviceUse()}. */
+    public void facet$releaseDeviceUse() {
+        synchronized (deviceTeardownLock) {
+            if (activeDeviceUsers <= 0) {
+                throw new IllegalStateException("device-use lease released without a matching acquire");
+            }
+            activeDeviceUsers--;
+            if (activeDeviceUsers == 0) {
+                deviceTeardownLock.notifyAll();
+            }
+        }
+    }
+
+    /**
+     * Refuses new device-use leases and waits until every active lease has been
+     * released. The wait is deliberately unbounded: a pack prewarm worker may still
+     * be inside vkCreateGraphicsPipelines/vkCreateShaderModule with a captured
+     * VkDevice, pipeline layout and pipeline-cache handle, and destroying those while
+     * it is active is undefined behaviour. A driver call that never returns therefore
+     * holds teardown here, but cannot deadlock with the worker: releasing the lease
+     * needs only this lock, which {@link Object#wait()} releases.
+     *
+     * {@return true when the waiting thread was interrupted (the flag is not yet
+     * restored; the caller restores it)}
+     */
+    private boolean awaitDeviceUsesDrained() {
+        boolean interrupted = false;
+        synchronized (deviceTeardownLock) {
+            deviceUseClosed = true;
+            while (activeDeviceUsers > 0) {
+                try {
+                    deviceTeardownLock.wait();
+                } catch (InterruptedException ignored) {
+                    interrupted = true;
+                }
+            }
+        }
+        return interrupted;
+    }
+
+    /**
+     * Runs {@code action} only while the logical device is live, under the lock
+     * {@link #delete()} and {@link #facet$destroyDevice(java.util.function.Consumer)} hold
+     * across the final vkDestroyDevice. New device-use leases
+     * ({@link #facet$acquireDeviceUse()}) are closed first and active ones are waited out, so
+     * deferred destruction either completes before the device is destroyed or is skipped once
+     * teardown has started; it can never run against a dying or destroyed device.
+     * <p>
+     * {@return true when the action ran, false when the device was already gone}
+     */
+    public boolean facet$runWhileDeviceLive(java.util.function.Consumer<VkDevice> action) {
+        if (action == null) {
+            throw new NullPointerException("action");
+        }
+        synchronized (deviceTeardownLock) {
+            if (deviceTeardownStarted || deviceLost || this.device == null) {
+                return false;
+            }
+            action.accept(this.device);
+            return true;
+        }
+    }
+
+    /** {@link #facet$runWhileDeviceLive(java.util.function.Consumer)} for actions that read {@link #device()}. */
+    public boolean facet$runWhileDeviceLive(Runnable action) {
+        if (action == null) {
+            throw new NullPointerException("action");
+        }
+        return facet$runWhileDeviceLive(ignored -> action.run());
+    }
+
+    /**
+     * Refuses new device uses, waits for every in-flight device-use lease to finish,
+     * drains registered deferred-teardown owners, then destroys the logical device through
+     * {@code nativeDestroyer} while holding the device-use guard, and clears the device
+     * reference. {@link #delete()} passes the native vkDestroyDevice; public so device-free
+     * tests can drive the same ordering with a recording destroyer.
+     * <p>
+     * The wait for active device uses is deliberate and unbounded: a pack prewarm call may
+     * still be inside the driver with a captured VkDevice, pipeline layout and pipeline-cache
+     * handle, and none of them can legally be destroyed while that call is active. A driver
+     * call that never returns holds teardown here (matching the driver's blocking behaviour);
+     * it cannot deadlock with the worker, because the worker never waits for device teardown.
+     * The worker releasing the last lease drains retired handles and deferred descriptor
+     * teardown before releasing it, so those run while the device is still live. An interrupt
+     * during the wait is remembered and restored after teardown rather than abandoning the
+     * destruction midway.
+     * <p>
+     * {@return true when a device was destroyed, false when there was none left}
+     */
+    public boolean facet$destroyDevice(java.util.function.Consumer<VkDevice> nativeDestroyer) {
+        if (nativeDestroyer == null) {
+            throw new NullPointerException("nativeDestroyer");
+        }
+        boolean interrupted = false;
+        try {
+            interrupted = awaitDeviceUsesDrained();
+            for (Runnable drain : deviceTeardownDrains) {
+                try {
+                    drain.run();
+                } catch (RuntimeException | Error failure) {
+                    System.err.println("[Facet] deferred device teardown drain failed: " + failure);
+                }
+            }
+            synchronized (deviceTeardownLock) {
+                deviceTeardownStarted = true;
+                VkDevice live = this.device;
+                if (live == null) {
+                    return false;
+                }
+                try {
+                    nativeDestroyer.accept(live);
+                } finally {
+                    this.device = null;
+                }
+                return true;
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
      * Destroys the command pool, the staging buffer, the device and the instance. Safe to call more than once, and
      * safe to call on a context whose creation failed halfway through.
      * <p>
@@ -5606,11 +5802,19 @@ public final class VulkanContext {
             }
             return;
         }
+        // A pack prewarm compile that outlived PackPipelineFactory.close's bounded wait
+        // still holds the device and the pipeline cache when delete starts; wait for
+        // every device-use lease before the first device-child destruction (the pipeline
+        // cache below), not just before the final vkDestroyDevice.
+        boolean interrupted = awaitDeviceUsesDrained();
         // The prewarm's background compiler stops before anything on the device is waited on or
         // destroyed (fixed teardown order): a compile in flight creates pipelines, and creating
         // against a device whose render passes are being destroyed is the race this ordering
         // exists to exclude.
         closePipelinePrewarm();
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
         if (this.device != null) {
             final long deviceHandle = this.device.address();
             System.out.println("[Facet] FACET_WAIT_CENSUS bootstrapQueueWaits=" + bootstrapQueueWaits
@@ -5855,8 +6059,9 @@ public final class VulkanContext {
                 this.frameTimeline.delete();
                 this.frameTimeline = null;
             }
-            vkDestroyDevice(this.device, null);
-            this.device = null;
+            facet$destroyDevice(ignored -> {
+                vkDestroyDevice(this.device, null);
+            });
         }
         this.queue = null;
         this.physicalDevice = null;
