@@ -47,6 +47,7 @@ final class RawMatrixModeMirrorGuardContractTest {
         int savedMirrorMode = mirror.matrixMode();
         int savedGlsmMode = GLStateManager.ctx().matrixMode.getMode();
         boolean savedBypass = GLStateManager.BYPASS_CACHE;
+        GLStateManager.setDrawableGLHolder(Thread.currentThread());
         try {
             GLStateManager.BYPASS_CACHE = false;
             call(stub, "glMatrixMode", GL_PROJECTION);
@@ -65,18 +66,19 @@ final class RawMatrixModeMirrorGuardContractTest {
             assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
             assertEquals(GL_TEXTURE, mirror.matrixMode(),
                     "a defined matrix mode still reaches the Lane 2 mirror");
-            call(stub, "glMatrixMode", GL_MODELVIEW);
-            assertEquals(GL_MODELVIEW, mirror.matrixMode());
             call(stub, "glMatrixMode", GL_COLOR);
             assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
                     "GL_COLOR stays a defined matrix mode");
             assertEquals(GL_MODELVIEW, mirror.matrixMode(),
                     "GL_COLOR keeps the mirror's existing MODELVIEW fallback");
+            call(stub, "glMatrixMode", GL_MODELVIEW);
+            assertEquals(GL_MODELVIEW, mirror.matrixMode());
         } finally {
             installed.set(null, previousInstalled);
-            GLStateManager.BYPASS_CACHE = savedBypass;
+            GLStateManager.BYPASS_CACHE = false;
             GLSMMatrices.glMatrixMode(savedGlsmMode);
             mirror.setMatrixMode(savedMirrorMode);
+            GLStateManager.BYPASS_CACHE = savedBypass;
             DirectGlExecutor.EXECUTOR.getError();
         }
     }

@@ -2801,6 +2801,13 @@ public final class FacetGllessHint {
     private static int hintMatrixDumps;
 
     public static void glMatrixMode(int mode) {
+        if (!org.soutalab.facet.glcompat.GLSMMatrices.validMatrixMode(mode)) {
+            // An undefined mode is GL_INVALID_ENUM and must not move the raw
+            // backend or the mirror: route it through the GLSM owner, which
+            // records the refusal/display-list convention and keeps state.
+            org.soutalab.facet.glcompat.GLSMMatrices.glMatrixMode(mode);
+            return;
+        }
         lastMatrixMode = mode;
         var backend = rawMatrix(MATRIX_MODE);
         if (backend != null) backend.matrixMode(mode);
