@@ -49,6 +49,7 @@ public class PackDirectives {
 	private boolean beaconBeamDepth;
 	private boolean separateAo;
 	private boolean voxelizeLightBlocks;
+	private boolean skipAllRendering;
 	private boolean separateEntityDraws;
 	private boolean frustumCulling;
 	private boolean occlusionCulling;
@@ -120,6 +121,7 @@ public class PackDirectives {
 		beaconBeamDepth = properties.getBeaconBeamDepth().orElse(false);
 		separateAo = properties.getSeparateAo().orElse(false);
 		voxelizeLightBlocks = properties.getVoxelizeLightBlocks().orElse(false);
+		skipAllRendering = properties.getSkipAllRendering().orElse(false);
 		separateEntityDraws = properties.getSeparateEntityDraws().orElse(false);
 		frustumCulling = properties.getFrustumCulling().orElse(true);
 		occlusionCulling = properties.getOcclusionCulling().orElse(true);
@@ -169,6 +171,7 @@ public class PackDirectives {
 		beaconBeamDepth = directives.beaconBeamDepth;
 		separateAo = directives.separateAo;
 		voxelizeLightBlocks = directives.voxelizeLightBlocks;
+		skipAllRendering = directives.skipAllRendering;
 		separateEntityDraws = directives.separateEntityDraws;
 		frustumCulling = directives.frustumCulling;
 		occlusionCulling = directives.occlusionCulling;
@@ -260,6 +263,10 @@ public class PackDirectives {
 
 	public boolean shouldVoxelizeLightBlocks() {
 		return voxelizeLightBlocks;
+	}
+
+	public boolean shouldSkipAllRendering() {
+		return skipAllRendering;
 	}
 
 	public boolean shouldUseSeparateEntityDraws() {
