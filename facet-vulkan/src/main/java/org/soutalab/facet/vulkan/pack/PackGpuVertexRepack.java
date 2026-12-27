@@ -33,6 +33,9 @@ import org.soutalab.facet.vulkan.VulkanContext;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2ObjectMap;
+import it.unimi.dsi.fastutil.objects.Object2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -205,6 +208,27 @@ final class PackGpuVertexRepack implements AutoCloseable {
             this.spanAddress = spanAddress;
         }
 
+        /**
+         * Drops borrowed capture references on a frame-local key shell before the
+         * shell is reused; the key must never have been inserted into a retained map.
+         */
+        void clearBorrowed() {
+            fastHash = 0;
+            byteLength = 0;
+            formatId = 0;
+            drawMode = 0;
+            entityId = 0;
+            blockEntityId = 0;
+            attrHash = 0;
+            attributes = null;
+            constColor = null;
+            constTex = null;
+            constLightmap = null;
+            bytes = null;
+            spanAddress = 0L;
+            owned = false;
+        }
+
         /** A fresh span-backed key for the pending table (the miss form of {@link #setSpan}). */
         static DedupKey spanKey(int fastHash, int byteLength, int formatId, int drawMode,
                                 int entityId, int blockEntityId, int attrHash,
@@ -333,28 +357,65 @@ final class PackGpuVertexRepack implements AutoCloseable {
             if (owned) {
                 return this;
             }
-            // A span-backed key materializes its bytes here, at the retention
-            // boundary: the capture ring is reset by the next frame and may
-            // realloc, so no retained key may keep pointing into it. This is
-            // the one place a ring-backed key's bytes return to the heap.
-            byte[] ownedBytes;
-            if (this.bytes != null) {
-                ownedBytes = this.bytes.clone();
+            DedupKey copy = new DedupKey();
+            copy.copyRetainedFrom(this);
+            return copy;
+        }
+
+        /**
+         * Refills this owned key shell with a deep copy of {@code source}. The
+         * caller must guarantee no live reference to this shell survives (a
+         * recycled, never-exposed retained key): any owned arrays are reused
+         * when their lengths fit, otherwise fresh copies are made. Retained
+         * bytes never alias the frame buffers.
+         */
+        void copyRetainedFrom(DedupKey source) {
+            this.fastHash = source.fastHash;
+            this.byteLength = source.byteLength;
+            this.formatId = source.formatId;
+            this.drawMode = source.drawMode;
+            this.entityId = source.entityId;
+            this.blockEntityId = source.blockEntityId;
+            this.attrHash = source.attrHash;
+            this.attributes = List.copyOf(source.attributes);
+            this.constColor = copyFloats(source.constColor, this.constColor);
+            this.constTex = copyFloats(source.constTex, this.constTex);
+            this.constLightmap = copyFloats(source.constLightmap, this.constLightmap);
+            byte[] target = this.bytes;
+            if (source.bytes != null) {
+                if (target != null && target.length == source.bytes.length) {
+                    System.arraycopy(source.bytes, 0, target, 0, source.bytes.length);
+                } else {
+                    target = source.bytes.clone();
+                }
             } else {
-                ownedBytes = new byte[this.byteLength];
-                if (this.byteLength > 0 && this.spanAddress != 0L) {
-                    org.lwjgl.system.MemoryUtil
-                            .memByteBuffer(this.spanAddress, this.byteLength)
-                            .get(ownedBytes);
+                if (target == null || target.length != source.byteLength) {
+                    target = new byte[source.byteLength];
+                }
+                if (source.byteLength > 0) {
+                    if (source.spanAddress != 0L) {
+                        org.lwjgl.system.MemoryUtil
+                                .memByteBuffer(source.spanAddress, source.byteLength)
+                                .get(target);
+                    } else {
+                        Arrays.fill(target, (byte) 0);
+                    }
                 }
             }
-            return new DedupKey(fastHash, byteLength, formatId, drawMode, entityId,
-                    blockEntityId, attrHash,
-                    List.copyOf(attributes),
-                    constColor != null ? constColor.clone() : null,
-                    constTex != null ? constTex.clone() : null,
-                    constLightmap != null ? constLightmap.clone() : null,
-                    ownedBytes, true);
+            this.bytes = target;
+            this.spanAddress = 0L;
+            this.owned = true;
+        }
+
+        private static float[] copyFloats(float[] source, float[] reuse) {
+            if (source == null) {
+                return null;
+            }
+            if (reuse != null && reuse.length == source.length) {
+                System.arraycopy(source, 0, reuse, 0, source.length);
+                return reuse;
+            }
+            return source.clone();
         }
     }
 
@@ -374,10 +435,51 @@ final class PackGpuVertexRepack implements AutoCloseable {
      * can never alias stale geometry.
      */
     static final class CrossFrameCache {
-        record RetainedEntry(DedupKey ownedKey, PreparedDraw draw) {
+        /**
+         * A retained key/draw pair. Entries move between the ping-pong tables
+         * without allocation; {@code exposed} pins entries that escaped through
+         * {@link #lookupEntry} so their keys are never mutated, while
+         * {@code claimed} marks entries the current generation carries over.
+         */
+        static final class RetainedEntry {
+            private DedupKey ownedKey;
+            private PreparedDraw draw;
+            private boolean exposed;
+            private boolean claimed;
+            private RetainedEntry nextRecyclable;
+
+            RetainedEntry(DedupKey ownedKey, PreparedDraw draw) {
+                this.ownedKey = ownedKey;
+                this.draw = draw;
+            }
+
+            DedupKey ownedKey() { return ownedKey; }
+            PreparedDraw draw() { return draw; }
         }
 
-        private Map<DedupKey, RetainedEntry> retained = Map.of();
+        /**
+         * Open-addressed retained table whose capacity survives {@link #clear()}.
+         * Do not remove entries individually: fastutil halves the table from
+         * {@code removeEntry} once the size drops below a quarter of maxFill.
+         */
+        static final class RetainedMap extends Object2ObjectOpenHashMap<DedupKey, RetainedEntry> {
+            RetainedMap() {
+                super(64);
+            }
+
+            int tableCapacity() {
+                // fastutil's n is the open-addressed table length and survives
+                // clear(). Do not read the inherited generic K[] key field: javac
+                // inserts a checkcast to DedupKey[] for its specialized type, but
+                // the backing array is Object[].
+                return n;
+            }
+        }
+
+        private RetainedMap retained = new RetainedMap();
+        private RetainedMap staging = new RetainedMap();
+        private final List<DedupKey> missKeys = new ArrayList<>();
+        private final List<PreparedDraw> missDraws = new ArrayList<>();
         private long retainedBuffer;
         private long retainedHighWater;
         private long retentionClones;
@@ -393,15 +495,23 @@ final class PackGpuVertexRepack implements AutoCloseable {
         }
 
         RetainedEntry lookupEntry(DedupKey key, long bufferHandle) {
+            RetainedEntry entry = find(key, bufferHandle);
+            if (entry != null) {
+                entry.exposed = true;
+            }
+            return entry;
+        }
+
+        PreparedDraw lookup(DedupKey key, long bufferHandle) {
+            RetainedEntry entry = find(key, bufferHandle);
+            return entry != null ? entry.draw : null;
+        }
+
+        private RetainedEntry find(DedupKey key, long bufferHandle) {
             if (bufferHandle != retainedBuffer) {
                 return null;
             }
             return retained.get(key);
-        }
-
-        PreparedDraw lookup(DedupKey key, long bufferHandle) {
-            RetainedEntry entry = lookupEntry(key, bufferHandle);
-            return entry != null ? entry.draw() : null;
         }
 
         /** Replaces the retained generation with this frame's deduplicated spans. */
@@ -425,39 +535,147 @@ final class PackGpuVertexRepack implements AutoCloseable {
                     return;
                 }
             }
-            Map<DedupKey, RetainedEntry> next = new HashMap<>(frameEntries.size() * 2);
-            for (Map.Entry<DedupKey, PreparedDraw> e : frameEntries.entrySet()) {
-                if (e.getValue().buffer() == bufferHandle) {
-                    DedupKey rawKey = e.getKey();
-                    DedupKey ownedKey;
-                    if (rawKey.owned()) {
-                        ownedKey = rawKey;
-                    } else {
-                        RetainedEntry existing = (bufferHandle == retainedBuffer)
-                                ? retained.get(rawKey) : null;
-                        if (existing != null) {
-                            ownedKey = existing.ownedKey();
-                        } else {
-                            ownedKey = rawKey.copyForRetention();
-                            retentionClones++;
-                        }
+
+            boolean sameBuffer = bufferHandle == retainedBuffer;
+            if (sameBuffer && !retained.isEmpty()) {
+                for (Map.Entry<DedupKey, PreparedDraw> e : frameEntries.entrySet()) {
+                    if (e.getValue().buffer() != bufferHandle) {
+                        continue;
                     }
-                    next.put(ownedKey, new RetainedEntry(ownedKey, e.getValue()));
+                    RetainedEntry existing = retained.get(e.getKey());
+                    if (existing != null) {
+                        existing.claimed = true;
+                    }
                 }
             }
-            if (next.isEmpty()) {
+
+            // Collect never-exposed entries the current generation does not claim so
+            // their shells can be refilled. They are not removed here: fastutil's
+            // open map shrinks on removal (rehash down to minN), while clear()
+            // keeps the table length. The old table is cleared once every lookup
+            // against it is done, before any recycled shell's key is mutated.
+            RetainedEntry freeHead = null;
+            if (!retained.isEmpty()) {
+                ObjectIterator<Object2ObjectMap.Entry<DedupKey, RetainedEntry>> it =
+                        retained.object2ObjectEntrySet().fastIterator();
+                while (it.hasNext()) {
+                    RetainedEntry entry = it.next().getValue();
+                    if (!entry.exposed && !entry.claimed) {
+                        entry.nextRecyclable = freeHead;
+                        freeHead = entry;
+                    }
+                }
+            }
+
+            staging.clear();
+            missKeys.clear();
+            missDraws.clear();
+            for (Map.Entry<DedupKey, PreparedDraw> e : frameEntries.entrySet()) {
+                PreparedDraw draw = e.getValue();
+                if (draw.buffer() != bufferHandle) {
+                    continue;
+                }
+                DedupKey rawKey = e.getKey();
+                RetainedEntry existing = sameBuffer ? retained.get(rawKey) : null;
+                if (existing == null) {
+                    // Defer misses until the old table is cleared, so a recycled
+                    // shell key is no longer referenced by the retained table.
+                    missKeys.add(rawKey);
+                    missDraws.add(draw);
+                    continue;
+                }
+                DedupKey resolvedKey = rawKey.owned() ? rawKey : existing.ownedKey;
+                boolean keySame = resolvedKey == existing.ownedKey;
+                RetainedEntry target;
+                if (keySame && existing.draw == draw) {
+                    target = existing;
+                } else if (!existing.exposed && keySame) {
+                    existing.draw = draw;
+                    target = existing;
+                } else if (!existing.exposed) {
+                    existing.ownedKey = resolvedKey;
+                    existing.draw = draw;
+                    target = existing;
+                } else {
+                    target = new RetainedEntry(resolvedKey, draw);
+                }
+                target.ownedKey = resolvedKey;
+                target.draw = draw;
+                target.exposed = existing.exposed || rawKey.owned();
+                target.claimed = false;
+                target.nextRecyclable = null;
+                staging.put(resolvedKey, target);
+            }
+            // Every lookup into the old generation is done; clearing in place keeps
+            // the ping-pong table length so the next generation reuses the capacity.
+            retained.clear();
+            for (int i = 0; i < missKeys.size(); i++) {
+                DedupKey rawKey = missKeys.get(i);
+                PreparedDraw draw = missDraws.get(i);
+                if (rawKey.owned()) {
+                    RetainedEntry target;
+                    if (freeHead != null) {
+                        target = freeHead;
+                        freeHead = target.nextRecyclable;
+                        target.nextRecyclable = null;
+                        target.ownedKey = rawKey;
+                        target.draw = draw;
+                        target.claimed = false;
+                    } else {
+                        target = new RetainedEntry(rawKey, draw);
+                    }
+                    // A caller-supplied owned key may still be referenced outside.
+                    target.exposed = true;
+                    staging.put(rawKey, target);
+                    continue;
+                }
+                DedupKey ownedKey;
+                RetainedEntry target;
+                if (freeHead != null) {
+                    target = freeHead;
+                    freeHead = target.nextRecyclable;
+                    target.nextRecyclable = null;
+                    ownedKey = target.ownedKey;
+                    ownedKey.copyRetainedFrom(rawKey);
+                    target.ownedKey = ownedKey;
+                    target.draw = draw;
+                    target.exposed = false;
+                    target.claimed = false;
+                } else {
+                    ownedKey = rawKey.copyForRetention();
+                    target = new RetainedEntry(ownedKey, draw);
+                    target.exposed = false;
+                }
+                retentionClones++;
+                staging.put(ownedKey, target);
+            }
+            missKeys.clear();
+            missDraws.clear();
+            if (staging.isEmpty()) {
                 invalidate();
                 return;
             }
-            retained = next;
+            RetainedMap previous = retained;
+            retained = staging;
+            staging = previous;
+            staging.clear();
             retainedBuffer = bufferHandle;
             retainedHighWater = endOffset;
         }
 
         void invalidate() {
-            retained = Map.of();
+            retained.clear();
+            staging.clear();
             retainedBuffer = 0L;
             retainedHighWater = 0L;
+        }
+
+        Object retainedMapForTest() {
+            return retained;
+        }
+
+        int retainedTableCapacityForTest() {
+            return retained.tableCapacity();
         }
 
         long retainedHighWater() {
@@ -553,6 +771,8 @@ final class PackGpuVertexRepack implements AutoCloseable {
     }
     private final List<PendingJob> pendingPool = new ArrayList<>(64);
     private final List<PendingDup> pendingDupPool = new ArrayList<>(32);
+    private final List<DedupKey> missKeyPool = new ArrayList<>(64);
+    private int missKeysUsed;
     private final Map<List<PackVertexRepack.Attribute>, Integer> attrHashCache =
             new java.util.IdentityHashMap<>();
     private int pendingCount;
@@ -768,6 +988,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         preparedShadow.clear();
         frameDedup.clear();
         clearPendingScratch();
+        releaseMissKeys();
         sweepRetiredBuffers(retired, frameSerial, framesInFlight,
                 PackGpuVertexRepack::closeRetiredBuffer);
     }
@@ -1036,6 +1257,23 @@ final class PackGpuVertexRepack implements AutoCloseable {
         return pendingDupPool.get(index);
     }
 
+    private DedupKey borrowMissKey() {
+        if (missKeysUsed < missKeyPool.size()) {
+            return missKeyPool.get(missKeysUsed++);
+        }
+        DedupKey key = new DedupKey();
+        missKeyPool.add(key);
+        missKeysUsed++;
+        return key;
+    }
+
+    private void releaseMissKeys() {
+        for (int i = 0; i < missKeysUsed; i++) {
+            missKeyPool.get(i).clearBorrowed();
+        }
+        missKeysUsed = 0;
+    }
+
     private void classifyDraw(long inputId, boolean shadow,
                               Lane2CaptureSession session,
                               List<PackVertexRepack.Attribute> attrs,
@@ -1140,14 +1378,18 @@ final class PackGpuVertexRepack implements AutoCloseable {
         pj.blockEntityId = blockEntityId;
         pj.constants = c;
         pj.attrs = attrs;
-        // Genuine miss: materialize a real key - the probe is reused by the
-        // next draw and must never sit in the pending/dedup tables.
-        pj.key = ringBacked
-                ? DedupKey.spanKey(fastHash, byteLength, formatId,
-                        drawMode, entityId, blockEntityId, attrHash, attrs, cc, ct, cl, spanAddress)
-                : new DedupKey(fastHash, byteLength, formatId,
-                        drawMode, entityId, blockEntityId, attrHash, attrs, cc, ct, cl, bytes);
-        key = pj.key;
+        // Genuine miss: refill a frame-local key shell. The retained map always
+        // owns a deep copy, so the shell is recycled at the next frame start.
+        DedupKey missKey = borrowMissKey();
+        if (ringBacked) {
+            missKey.setSpan(fastHash, byteLength, formatId,
+                    drawMode, entityId, blockEntityId, attrHash, attrs, cc, ct, cl, spanAddress);
+        } else {
+            missKey.set(fastHash, byteLength, formatId,
+                    drawMode, entityId, blockEntityId, attrHash, attrs, cc, ct, cl, bytes);
+        }
+        pj.key = missKey;
+        key = missKey;
         pj.expanded = expanded;
         pj.outStrideBytes = outStrideBytes;
         pj.rawOffset = pendingNeedRaw;
