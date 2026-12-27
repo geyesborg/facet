@@ -8,6 +8,7 @@ import java.nio.IntBuffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 /**
@@ -16,12 +17,18 @@ import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
  * a scalar form and an invalid glColorMaterial pair are all
  * GL_INVALID_ENUM with state and generation unchanged in both cache
  * modes. The GLSM lighting guards returned silently, so glGetError
- * reported GL_NO_ERROR for calls GL errors on. A refusal while merely
- * compiling a display list records nothing and is not replayed.
+ * reported GL_NO_ERROR for calls GL errors on. Display lists follow the
+ * GLSM convention: the command is recorded before validation, a
+ * COMPILE-only refusal errors on replay (not at compile time), and
+ * COMPILE_AND_EXECUTE errors at once and again on replay; getters are
+ * immediate queries and error even during GL_COMPILE. An invalid
+ * GL_LIGHT_MODEL_COLOR_CONTROL value and a buffer short of its pname's
+ * components are refused the same way, with no state/generation movement.
  */
 final class GLSMLightingRefusalErrorContractTest {
 
     private static final int GL_COMPILE = 0x1300;
+    private static final int GL_COMPILE_AND_EXECUTE = 0x1301;
     private static final int BAD = 0x1234;
     // Id no other test in this module compiles, so the shared static cache cannot collide.
     private static final int LIST_ID = 780228;
@@ -133,21 +140,129 @@ final class GLSMLightingRefusalErrorContractTest {
     }
 
     @Test
-    void compileTimeRefusalsRecordNothingAndDoNotReplay() {
+    void compileTimeRefusalsErrorOnReplayNotAtCompileTime() {
         int generation = GLSMLighting.getLightingGeneration();
         DirectGlExecutor.EXECUTOR.getError();
         DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
         GLSMLighting.glMaterialf(GL11.GL_FRONT, BAD, 64.0f);
-        GLSMLighting.glLightf(GL11.GL_LIGHT0 + 8, GL11.GL_SPOT_EXPONENT, 1.0f);
-        GLSMLighting.glColorMaterial(BAD, BAD);
         DisplayListManager.glEndList();
         assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
-                "a refused call dropped at compile time records no error");
+                "a COMPILE-only refusal records no error at compile time");
         DisplayListManager.glCallList(LIST_ID);
+        assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                "replaying the compiled refusal records GL_INVALID_ENUM");
         assertEquals(generation, GLSMLighting.getLightingGeneration(),
-                "compiled refusals must not replay");
+                "the replayed refusal moves no generation");
+
+        DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+        GLSMLighting.glLightf(GL11.GL_LIGHT0 + 8, GL11.GL_SPOT_EXPONENT, 1.0f);
+        GLSMLighting.glColorMaterial(BAD, BAD);
+        GLSMLighting.glLightModeli(GL12.GL_LIGHT_MODEL_COLOR_CONTROL, 12345);
+        DisplayListManager.glEndList();
         assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
-                "replaying a list with no refused calls records no error");
+                "compiled light/color-material/colour-control refusals are silent at compile time");
+        DisplayListManager.glCallList(LIST_ID);
+        assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                "replaying them records GL_INVALID_ENUM");
+        assertEquals(generation, GLSMLighting.getLightingGeneration(),
+                "the replayed refusals move no generation");
+
+        DisplayListManager.glNewList(LIST_ID, GL_COMPILE_AND_EXECUTE);
+        GLSMLighting.glMaterialf(GL11.GL_FRONT, BAD, 64.0f);
+        assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                "COMPILE_AND_EXECUTE records the refusal error at once");
+        DisplayListManager.glEndList();
+        DisplayListManager.glCallList(LIST_ID);
+        assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                "replaying the COMPILE_AND_EXECUTE refusal records its error again");
+        assertEquals(generation, GLSMLighting.getLightingGeneration(),
+                "neither execution nor replay of a refusal moves generation");
+    }
+
+    @Test
+    void getterRefusalsErrorEvenDuringCompile() {
+        DirectGlExecutor.EXECUTOR.getError();
+        FloatBuffer floats = FloatBuffer.wrap(new float[] {7.0f, 7.0f, 7.0f, 7.0f});
+        DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+        GLSMLighting.glGetMaterial(GL11.GL_FRONT_AND_BACK, GL11.GL_AMBIENT, floats);
+        assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                "a refused getter errors at once, even during GL_COMPILE");
+        GLSMLighting.glGetLight(GL11.GL_LIGHT0 + 8, GL11.GL_AMBIENT, floats);
+        assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                "a refused light getter errors at once, even during GL_COMPILE");
+        DisplayListManager.glEndList();
+        for (int i = 0; i < 4; i++) {
+            assertEquals(7.0f, floats.get(i), 1e-6f, "refused getters leave the buffer untouched");
+        }
+    }
+
+    @Test
+    void invalidColorControlValuesRecordInvalidEnumInEverySpelling() {
+        int colorControl = GLStateManager.ctx().lightModel.colorControl;
+        boolean bypassCache = GLStateManager.BYPASS_CACHE;
+        try {
+            for (boolean bypass : new boolean[] {false, true}) {
+                GLStateManager.BYPASS_CACHE = bypass;
+                GLSMLighting.glLightModeli(GL12.GL_LIGHT_MODEL_COLOR_CONTROL, GL12.GL_SINGLE_COLOR);
+                DirectGlExecutor.EXECUTOR.getError();
+                int generation = GLSMLighting.getLightingGeneration();
+
+                GLSMLighting.glLightModeli(GL12.GL_LIGHT_MODEL_COLOR_CONTROL, 12345);
+                assertInvalidEnum("invalid colour control, glLightModeli", bypass);
+                GLSMLighting.glLightModelf(GL12.GL_LIGHT_MODEL_COLOR_CONTROL, Float.NaN);
+                assertInvalidEnum("NaN colour control, glLightModelf", bypass);
+                GLSMLighting.glLightModelf(GL12.GL_LIGHT_MODEL_COLOR_CONTROL, 12345.0f);
+                assertInvalidEnum("invalid colour control, glLightModelf", bypass);
+                GLSMLighting.glLightModel(GL12.GL_LIGHT_MODEL_COLOR_CONTROL,
+                        FloatBuffer.wrap(new float[] {12345.0f}));
+                assertInvalidEnum("invalid colour control, float buffer", bypass);
+                GLSMLighting.glLightModel(GL12.GL_LIGHT_MODEL_COLOR_CONTROL,
+                        IntBuffer.wrap(new int[] {12345}));
+                assertInvalidEnum("invalid colour control, int buffer", bypass);
+
+                assertEquals(GL12.GL_SINGLE_COLOR, GLStateManager.ctx().lightModel.colorControl,
+                        "refused colour control leaves the state standing (BYPASS_CACHE=" + bypass + ")");
+                assertEquals(generation, GLSMLighting.getLightingGeneration(),
+                        "refused colour control moves no generation (BYPASS_CACHE=" + bypass + ")");
+            }
+            // The valid neighbour still lands in every spelling.
+            GLStateManager.BYPASS_CACHE = false;
+            GLSMLighting.glLightModel(GL12.GL_LIGHT_MODEL_COLOR_CONTROL,
+                    FloatBuffer.wrap(new float[] {(float) GL12.GL_SEPARATE_SPECULAR_COLOR}));
+            assertEquals(GL12.GL_SEPARATE_SPECULAR_COLOR, GLStateManager.ctx().lightModel.colorControl,
+                    "valid colour control still lands");
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "valid colour control records no error");
+        } finally {
+            GLStateManager.BYPASS_CACHE = bypassCache;
+            GLSMLighting.glLightModeli(GL12.GL_LIGHT_MODEL_COLOR_CONTROL, colorControl);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
+
+    @Test
+    void shortBuffersRecordInvalidValueAndMoveNothing() {
+        int generation = GLSMLighting.getLightingGeneration();
+        DirectGlExecutor.EXECUTOR.getError();
+        for (int count = 0; count < 4; count++) {
+            GLSMLighting.glMaterial(GL11.GL_FRONT, GL11.GL_AMBIENT, FloatBuffer.allocate(count));
+            assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                    "material colour buffer of " + count + " records GL_INVALID_VALUE");
+            GLSMLighting.glLight(GL11.GL_LIGHT0, GL11.GL_POSITION, IntBuffer.allocate(count));
+            assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                    "light position buffer of " + count + " records GL_INVALID_VALUE");
+            GLSMLighting.glLightModel(GL11.GL_LIGHT_MODEL_AMBIENT, FloatBuffer.allocate(count));
+            assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                    "light-model ambient buffer of " + count + " records GL_INVALID_VALUE");
+        }
+        GLSMLighting.glLight(GL11.GL_LIGHT0, GL11.GL_SPOT_DIRECTION, FloatBuffer.allocate(2));
+        assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                "spot-direction buffer short of 3 records GL_INVALID_VALUE");
+        GLSMLighting.glLightModel(GL12.GL_LIGHT_MODEL_COLOR_CONTROL, FloatBuffer.allocate(0));
+        assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                "empty colour-control buffer records GL_INVALID_VALUE");
+        assertEquals(generation, GLSMLighting.getLightingGeneration(),
+                "short-buffer refusals move no generation");
     }
 
     private static void assertInvalidEnum(String what, boolean bypass) {

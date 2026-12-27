@@ -94,19 +94,39 @@ public final class GLSMLighting {
     }
 
     /**
-     * Records a refused lighting call's GL_INVALID_ENUM before returning,
-     * except while merely compiling a display list: a refused call is
-     * dropped unrecorded there and never executes, so it must not error
-     * at compile time either. The guards sit before display-list
-     * recording, the cache and the executor, so no state or generation
-     * moves in either cache mode and replay cannot install the refused
-     * value. Returning silently made glGetError report GL_NO_ERROR for
-     * calls GL errors on.
+     * Records a refused lighting call's error before returning. Setter
+     * guards sit after display-list recording (the GLSMDepthStencilAlpha /
+     * GLSMRasterizer convention): a COMPILE-only call records the command
+     * and returns before its guard, so it reports no error at compile time
+     * and replay re-enters the guard and records the error there;
+     * COMPILE_AND_EXECUTE records the error at once, and again on replay.
+     * Getters are immediate queries, not display-list commands, so a
+     * refused getter records unconditionally, including during GL_COMPILE.
+     * Either way the guard sits before the cache and the executor, so no
+     * state or generation moves in either cache mode. Returning silently
+     * made glGetError report GL_NO_ERROR for calls GL errors on.
      */
     private static void recordRefusal() {
-        if (DisplayListManager.getRecordMode() != RecordMode.COMPILE) {
-            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
-        }
+        EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+    }
+
+    /** The GL_INVALID_VALUE spelling: a buffer short of the components its pname carries. */
+    private static void recordShortBufferRefusal() {
+        EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+    }
+
+    /** Whether {@code value} names a GL_LIGHT_MODEL_COLOR_CONTROL setting. */
+    public static boolean validColorControl(int value) {
+        return value == GL12.GL_SINGLE_COLOR || value == GL12.GL_SEPARATE_SPECULAR_COLOR;
+    }
+
+    /**
+     * The float spelling: round to nearest, the conversion the state and
+     * the query side use, so NaN (rounds to 0) and huge values land
+     * outside the enum and are refused.
+     */
+    public static boolean validColorControl(float value) {
+        return validColorControl(Math.round(value));
     }
 
     public static void glGetMaterial(int face, int pname, FloatBuffer params) {
@@ -195,19 +215,18 @@ public final class GLSMLighting {
     }
 
     public static void glMaterial(int face, int pname, FloatBuffer params) {
-        // An undefined pname is GL_INVALID_ENUM with state unchanged, the
-        // same answer an invalid face gets: recording it made display-list
-        // replay re-run the dead call, and mod()/generation below moved on
-        // a call that changed nothing.
-        if (!validMaterialFace(face) || materialParamComponents(pname) == 0) {
-            recordRefusal();
-            return;
-        }
+        // Recorded before validation: a COMPILE-only refusal records the
+        // command (only the components present, so a short buffer replays
+        // short) and errors on replay, not at compile time. An undefined
+        // pname or invalid face is then GL_INVALID_ENUM with state
+        // unchanged, and a buffer short of the pname's components is
+        // GL_INVALID_VALUE instead of throwing from the executing read;
+        // mod()/generation below must not move on a call that changed
+        // nothing.
         // Consumers below read params relatively and more than one may run
         // (record + front + back); rewind to the entry position before each
         // so an exact-size native buffer is never read past its end.
         params.mark();
-        ctx().exitCapture.material(face, pname);
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordMaterial(face, pname, params);
@@ -215,6 +234,15 @@ public final class GLSMLighting {
                 return;
             }
         }
+        if (!validMaterialFace(face) || materialParamComponents(pname) == 0) {
+            recordRefusal();
+            return;
+        }
+        if (params.remaining() < materialParamComponents(pname)) {
+            recordShortBufferRefusal();
+            return;
+        }
+        ctx().exitCapture.material(face, pname);
         if (face == GL11.GL_FRONT) {
             mod(ctx().frontMaterial);
             params.reset();
@@ -237,15 +265,12 @@ public final class GLSMLighting {
     }
 
     public static void glMaterial(int face, int pname, IntBuffer params) {
-        if (!validMaterialFace(face) || materialParamComponents(pname) == 0) {
-            recordRefusal();
-            return;
-        }
+        // Recorded before validation, as in the float form; replay enters
+        // that form with the converted floats and refuses there.
         // Consumers below read params relatively and more than one may run
         // (record + front + back); rewind to the entry position before each
         // so an exact-size native buffer is never read past its end.
         params.mark();
-        ctx().exitCapture.material(face, pname);
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             final float[] floatParams = intParamsToFloats(params, pname == GL11.GL_AMBIENT || pname == GL11.GL_DIFFUSE || pname == GL11.GL_SPECULAR
@@ -255,6 +280,15 @@ public final class GLSMLighting {
                 return;
             }
         }
+        if (!validMaterialFace(face) || materialParamComponents(pname) == 0) {
+            recordRefusal();
+            return;
+        }
+        if (params.remaining() < materialParamComponents(pname)) {
+            recordShortBufferRefusal();
+            return;
+        }
+        ctx().exitCapture.material(face, pname);
         if (face == GL11.GL_FRONT) {
             mod(ctx().frontMaterial);
             params.reset();
@@ -279,18 +313,19 @@ public final class GLSMLighting {
     public static void glMaterialf(int face, int pname, float val) {
         rejectExitCapture();
         // It is only valid to call glMaterialf for the GL_SHININESS
-        // parameter; any other pname is GL_INVALID_ENUM, refused before
-        // recording so a display list never replays the dead call.
-        if (!validMaterialFace(face) || pname != GL11.GL_SHININESS) {
-            recordRefusal();
-            return;
-        }
+        // parameter; any other pname (or an invalid face) is
+        // GL_INVALID_ENUM. Recorded before validation, so a COMPILE-only
+        // refusal errors on replay, not at compile time.
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordMaterialf(face, pname, val);
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!validMaterialFace(face) || pname != GL11.GL_SHININESS) {
+            recordRefusal();
+            return;
         }
 
         if (face == GL11.GL_FRONT) {
@@ -308,16 +343,24 @@ public final class GLSMLighting {
 
     public static void glLight(int light, int pname, FloatBuffer params) {
         rejectExitCapture();
-        if (!validLight(light) || lightParamComponents(pname) == 0) {
-            recordRefusal();
-            return;
-        }
+        // Recorded before validation, as in glMaterial: a COMPILE-only
+        // refusal errors on replay; an invalid light or undefined pname is
+        // GL_INVALID_ENUM and a short buffer GL_INVALID_VALUE, with no
+        // state or generation movement.
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordLight(light, pname, params);
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!validLight(light) || lightParamComponents(pname) == 0) {
+            recordRefusal();
+            return;
+        }
+        if (params.remaining() < lightParamComponents(pname)) {
+            recordShortBufferRefusal();
+            return;
         }
         final LightStateStack lightState = ctx().lightDataStates[light - GL11.GL_LIGHT0];
         mod(lightState);
@@ -339,10 +382,8 @@ public final class GLSMLighting {
 
     public static void glLight(int light, int pname, IntBuffer params) {
         rejectExitCapture();
-        if (!validLight(light) || lightParamComponents(pname) == 0) {
-            recordRefusal();
-            return;
-        }
+        // Recorded before validation, as in the float form; replay enters
+        // that form with the converted floats and refuses there.
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             final float[] floatParams = intParamsToFloats(params, pname == GL11.GL_AMBIENT || pname == GL11.GL_DIFFUSE || pname == GL11.GL_SPECULAR);
@@ -350,6 +391,14 @@ public final class GLSMLighting {
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!validLight(light) || lightParamComponents(pname) == 0) {
+            recordRefusal();
+            return;
+        }
+        if (params.remaining() < lightParamComponents(pname)) {
+            recordShortBufferRefusal();
+            return;
         }
         final LightStateStack lightState = ctx().lightDataStates[light - GL11.GL_LIGHT0];
         mod(lightState);
@@ -372,17 +421,19 @@ public final class GLSMLighting {
     public static void glLightf(int light, int pname, float param) {
         rejectExitCapture();
         // The scalar form only carries the 1-component pnames; a vector or
-        // undefined pname is GL_INVALID_ENUM, refused before recording.
-        if (!validLight(light) || lightParamComponents(pname) != 1) {
-            recordRefusal();
-            return;
-        }
+        // undefined pname (or an invalid light) is GL_INVALID_ENUM.
+        // Recorded before validation, so a COMPILE-only refusal errors on
+        // replay, not at compile time.
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordLightf(light, pname, param);
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!validLight(light) || lightParamComponents(pname) != 1) {
+            recordRefusal();
+            return;
         }
         final LightStateStack lightState = ctx().lightDataStates[light - GL11.GL_LIGHT0];
         mod(lightState);
@@ -399,16 +450,17 @@ public final class GLSMLighting {
 
     public static void glLighti(int light, int pname, int param) {
         rejectExitCapture();
-        if (!validLight(light) || lightParamComponents(pname) != 1) {
-            recordRefusal();
-            return;
-        }
+        // Recorded before validation, as in glLightf.
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordLighti(light, pname, param);
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!validLight(light) || lightParamComponents(pname) != 1) {
+            recordRefusal();
+            return;
         }
         final LightStateStack lightState = ctx().lightDataStates[light - GL11.GL_LIGHT0];
         mod(lightState);
@@ -426,16 +478,30 @@ public final class GLSMLighting {
 
     public static void glLightModel(int pname, FloatBuffer params) {
         rejectExitCapture();
-        if (lightModelParamComponents(pname) == 0) {
-            recordRefusal();
-            return;
-        }
+        // Recorded before validation, as in glMaterial. A
+        // GL_LIGHT_MODEL_COLOR_CONTROL value that is neither
+        // GL_SINGLE_COLOR nor GL_SEPARATE_SPECULAR_COLOR (NaN included) is
+        // GL_INVALID_ENUM before mod()/generation can move: the state
+        // setter silently refused it while the generation still bumped.
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordLightModel(pname, params);
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (lightModelParamComponents(pname) == 0) {
+            recordRefusal();
+            return;
+        }
+        if (params.remaining() < lightModelParamComponents(pname)) {
+            recordShortBufferRefusal();
+            return;
+        }
+        if (pname == GL12.GL_LIGHT_MODEL_COLOR_CONTROL
+                && !validColorControl(params.get(params.position()))) {
+            recordRefusal();
+            return;
         }
         mod(ctx().lightModel);
         switch (pname) {
@@ -451,10 +517,8 @@ public final class GLSMLighting {
 
     public static void glLightModel(int pname, IntBuffer params) {
         rejectExitCapture();
-        if (lightModelParamComponents(pname) == 0) {
-            recordRefusal();
-            return;
-        }
+        // Recorded before validation, as in the float form (colour-control
+        // value included); replay enters that form and refuses there.
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             final float[] floatParams = intParamsToFloats(params, pname == GL11.GL_LIGHT_MODEL_AMBIENT);
@@ -462,6 +526,19 @@ public final class GLSMLighting {
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (lightModelParamComponents(pname) == 0) {
+            recordRefusal();
+            return;
+        }
+        if (params.remaining() < lightModelParamComponents(pname)) {
+            recordShortBufferRefusal();
+            return;
+        }
+        if (pname == GL12.GL_LIGHT_MODEL_COLOR_CONTROL
+                && !validColorControl(params.get(params.position()))) {
+            recordRefusal();
+            return;
         }
         mod(ctx().lightModel);
         switch (pname) {
@@ -477,16 +554,20 @@ public final class GLSMLighting {
 
     public static void glLightModelf(int pname, float param) {
         rejectExitCapture();
-        if (lightModelParamComponents(pname) != 1) {
-            recordRefusal();
-            return;
-        }
+        // Recorded before validation; a GL_LIGHT_MODEL_COLOR_CONTROL value
+        // outside the two colour controls (NaN included) is
+        // GL_INVALID_ENUM before state or generation can move.
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordLightModelf(pname, param);
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (lightModelParamComponents(pname) != 1
+                || (pname == GL12.GL_LIGHT_MODEL_COLOR_CONTROL && !validColorControl(param))) {
+            recordRefusal();
+            return;
         }
 
         if (isCachingEnabled()) {
@@ -504,16 +585,19 @@ public final class GLSMLighting {
 
     public static void glLightModeli(int pname, int param) {
         rejectExitCapture();
-        if (lightModelParamComponents(pname) != 1) {
-            recordRefusal();
-            return;
-        }
+        // Recorded before validation, colour-control value included, as in
+        // glLightModelf.
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordLightModeli(pname, param);
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (lightModelParamComponents(pname) != 1
+                || (pname == GL12.GL_LIGHT_MODEL_COLOR_CONTROL && !validColorControl(param))) {
+            recordRefusal();
+            return;
         }
 
         if (isCachingEnabled()) {
@@ -537,14 +621,11 @@ public final class GLSMLighting {
 
     public static void glColorMaterial(int face, int mode) {
         // An invalid face or mode is GL_INVALID_ENUM with state unchanged, the
-        // same answer glMaterial gives for an invalid face. Storing it left
-        // enableColorMaterial tracking nothing (its switches match no case),
-        // and recording it made display-list replay install the bad pair again.
-        if (!validMaterialFace(face) || !validColorMaterialMode(mode)) {
-            recordRefusal();
-            return;
-        }
-        ctx().exitCapture.write(ExitStateCapture.COLOR_MATERIAL_SETTINGS);
+        // same answer glMaterial gives for an invalid face: storing it left
+        // enableColorMaterial tracking nothing (its switches match no case).
+        // Recorded before validation, so a COMPILE-only refusal errors on
+        // replay and replay refuses the bad pair again instead of
+        // installing it.
         final RecordMode recordMode = DisplayListManager.getRecordMode();
         if (recordMode != RecordMode.NONE) {
             DisplayListManager.recordColorMaterial(face, mode);
@@ -552,6 +633,11 @@ public final class GLSMLighting {
                 return;
             }
         }
+        if (!validMaterialFace(face) || !validColorMaterialMode(mode)) {
+            recordRefusal();
+            return;
+        }
+        ctx().exitCapture.write(ExitStateCapture.COLOR_MATERIAL_SETTINGS);
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || ctx().colorMaterialFace.getValue() != face || ctx().colorMaterialParameter.getValue() != mode) {
             if (caching) {
