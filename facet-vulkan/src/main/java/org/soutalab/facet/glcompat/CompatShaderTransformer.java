@@ -1519,17 +1519,60 @@ public class CompatShaderTransformer {
     /** Maps the removed {@code attribute}/{@code varying} qualifiers onto in/out. Only run on AST-serialized output (comment-free). */
     public static String fixupQualifiers(String source, boolean isFragment) {
         // Each pattern requires its literal qualifier name, so its absence
-        // proves that scan cannot match; skip it (and the copy replaceAll
-        // makes) on the common serialized shader that uses neither. When the
-        // literal is present the original pattern still decides, so longer
-        // identifiers containing it stay untouched exactly as before.
-        if (source.contains("attribute")) {
-            source = ATTRIBUTE_PATTERN.matcher(source).replaceAll("in");
+        // proves that scan cannot match; the two literal probes keep the
+        // common serialized shader that uses neither at the same cost as
+        // before. When a literal is present, one in-place pass over the
+        // candidate occurrences replaces both regex replaceAll scans and
+        // the intermediate copy between them: a candidate maps exactly
+        // when its ASCII flanks are not word characters, which is the
+        // patterns' word-boundary ruling, so longer identifiers
+        // containing a qualifier stay untouched. A non-ASCII flank falls
+        // back to the original patterns, whose combining-mark boundary
+        // ruling is not the ASCII one.
+        int nextAttribute = source.indexOf("attribute");
+        int nextVarying = source.indexOf("varying");
+        if (nextAttribute < 0 && nextVarying < 0) {
+            return source;
         }
-        if (source.contains("varying")) {
-            source = VARYING_PATTERN.matcher(source).replaceAll(isFragment ? "in" : "out");
+        StringBuilder out = null;
+        int copied = 0;
+        while (nextAttribute >= 0 || nextVarying >= 0) {
+            boolean attribute = nextVarying < 0
+                    || (nextAttribute >= 0 && nextAttribute < nextVarying);
+            int at = attribute ? nextAttribute : nextVarying;
+            int end = at + (attribute ? 9 : 7);
+            if ((at > 0 && source.charAt(at - 1) > 127)
+                    || (end < source.length() && source.charAt(end) > 127)) {
+                String fixed = ATTRIBUTE_PATTERN.matcher(source).replaceAll("in");
+                return VARYING_PATTERN.matcher(fixed)
+                        .replaceAll(isFragment ? "in" : "out");
+            }
+            boolean standalone = (at == 0 || !isQualifierWordChar(source.charAt(at - 1)))
+                    && (end == source.length()
+                            || !isQualifierWordChar(source.charAt(end)));
+            if (standalone) {
+                if (out == null) {
+                    out = new StringBuilder(source.length());
+                }
+                out.append(source, copied, at)
+                        .append(attribute || isFragment ? "in" : "out");
+                copied = end;
+            }
+            if (attribute) {
+                nextAttribute = source.indexOf("attribute", at + 1);
+            } else {
+                nextVarying = source.indexOf("varying", at + 1);
+            }
         }
-        return source;
+        if (out == null) {
+            return source;
+        }
+        return out.append(source, copied, source.length()).toString();
+    }
+
+    private static boolean isQualifierWordChar(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+                || c >= '0' && c <= '9' || c == '_';
     }
 
     // Patterns for parsing fragment shader in declarations to generate passthrough vertex shaders
