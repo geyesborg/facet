@@ -242,6 +242,7 @@ public class ShaderTransformer {
             throw new RuntimeException("Compute shader version negotiation failed: " + negotiation.error());
         }
         versionInt = negotiation.targetVersion();
+        int restoreVersion = versionInt;
         String profileString = "#version " + versionInt + " core\n";
 
         String input = GlslTransformHelpers.replaceTexture(compute);
@@ -263,7 +264,7 @@ public class ShaderTransformer {
         StringBuilder formattedShaderBuilder = new StringBuilder();
 
         transformer.mutateTree(tree -> {
-            GlslTransformHelpers.restoreReservedWordsInTree(tree);
+            GlslTransformHelpers.restoreReservedWordsInTree(tree, restoreVersion);
             formattedShaderBuilder.append(GlslTransformHelpers.getFormattedShader(tree, finalHeader));
         });
 
@@ -280,6 +281,7 @@ public class ShaderTransformer {
         EnumMap<PatchShaderType, String> result = new EnumMap<>(PatchShaderType.class);
         EnumMap<PatchShaderType, Transformer> types = new EnumMap<>(PatchShaderType.class);
         EnumMap<PatchShaderType, String> prepatched = new EnumMap<>(PatchShaderType.class);
+        EnumMap<PatchShaderType, Integer> versions = new EnumMap<>(PatchShaderType.class);
 
         Stopwatch watch = Stopwatch.createStarted();
 
@@ -320,6 +322,7 @@ public class ShaderTransformer {
             }
 
             String profileString = "#version " + versionInt + " core\n";
+            versions.put(type, versionInt);
 
             input = GlslTransformHelpers.replaceTexture(input);
             input = GlslTransformHelpers.renameReservedWords(input, versionInt);
@@ -359,11 +362,12 @@ public class ShaderTransformer {
 
             boolean isFacetTerrainVertex = patchType == Patch.FACET_TERRAIN && shaderType == PatchShaderType.VERTEX;
             StringBuilder formattedShaderBuilder = new StringBuilder();
+            int restoreVersion = versions.get(shaderType);
 
             if (isFacetTerrainVertex) {
                 String baseHeader = header;
                 transformer.mutateTree(tree -> {
-                    GlslTransformHelpers.restoreReservedWordsInTree(tree);
+                    GlslTransformHelpers.restoreReservedWordsInTree(tree, restoreVersion);
                     String bodyOnly = GlslTransformHelpers.getFormattedShader(tree, "");
                     FacetTerrainFetch.FetchUsage usage = FacetTerrainFetch.detectUsage(
                             bodyOnly, FacetTerrainTransformer.shadowPass(parameters));
@@ -374,7 +378,7 @@ public class ShaderTransformer {
             } else {
                 String finalHeader = header;
                 transformer.mutateTree(tree -> {
-                    GlslTransformHelpers.restoreReservedWordsInTree(tree);
+                    GlslTransformHelpers.restoreReservedWordsInTree(tree, restoreVersion);
                     formattedShaderBuilder.append(GlslTransformHelpers.getFormattedShader(tree, finalHeader));
                 });
             }

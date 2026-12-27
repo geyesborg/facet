@@ -129,6 +129,13 @@ public final class GlslTransformHelpers {
     private static final Set<String> RESERVED_WORDS = Set.of(
             "sample", "subroutine", "common", "partition", "active", "filter", "resource", "patch"
     );
+    // GLSL 4.00 promoted sample, subroutine and patch from identifiers to
+    // keywords; below 400 they are legal names under the emitted #version.
+    // The other five are reserved throughout the transform's emitted range.
+    private static final int RESERVED_KEYWORDS_FROM_400 = 400;
+    private static final Set<String> RESERVED_FROM_400 = Set.of(
+            "sample", "subroutine", "patch"
+    );
 
     private GlslTransformHelpers() {
     }
@@ -240,7 +247,13 @@ public final class GlslTransformHelpers {
         return false;
     }
 
-    public static void restoreReservedWordsInTree(ParseTree node) {
+    /**
+     * Restores renamed reserved words in place so the tree prints the original
+     * identifiers. A word the target version reserves keeps its
+     * {@code facet_resv_} prefix: restoring it would put a keyword where the
+     * emitted #version forbids it.
+     */
+    public static void restoreReservedWordsInTree(ParseTree node, int targetVersion) {
         if (node == null) {
             return;
         }
@@ -249,14 +262,24 @@ public final class GlslTransformHelpers {
             if (token instanceof CommonToken ct) {
                 String text = ct.getText();
                 if (text != null && text.startsWith(RESERVED_PREFIX)) {
-                    ct.setText(text.substring(RESERVED_PREFIX.length()));
+                    String original = text.substring(RESERVED_PREFIX.length());
+                    if (!isReservedWordAtVersion(original, targetVersion)) {
+                        ct.setText(original);
+                    }
                 }
             }
             return;
         }
         for (int i = 0; i < node.getChildCount(); i++) {
-            restoreReservedWordsInTree(node.getChild(i));
+            restoreReservedWordsInTree(node.getChild(i), targetVersion);
         }
+    }
+
+    private static boolean isReservedWordAtVersion(String word, int glslVersion) {
+        if (glslVersion < 130 || !RESERVED_WORDS.contains(word)) {
+            return false;
+        }
+        return glslVersion >= RESERVED_KEYWORDS_FROM_400 || !RESERVED_FROM_400.contains(word);
     }
 
     public static String getFormattedShader(ParseTree tree, String header) {
