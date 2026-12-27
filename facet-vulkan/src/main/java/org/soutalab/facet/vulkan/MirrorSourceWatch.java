@@ -62,64 +62,77 @@ final class MirrorSourceWatch {
 
     /** Parses the property value; {@code null} and empty parse to the empty watch. */
     static MirrorSourceWatch parse(String spec) {
-        if (spec == null || asciiTrim(spec).isEmpty()) {
+        if (spec == null) {
             return EMPTY;
         }
-        java.util.List<Entry> parsed = new java.util.ArrayList<>();
-        for (String part : spec.split(",")) {
-            Entry entry = parseEntry(asciiTrim(part));
+        java.util.List<Entry> parsed = null;
+        int start = 0;
+        while (true) {
+            int comma = spec.indexOf(',', start);
+            int end = comma < 0 ? spec.length() : comma;
+            Entry entry = parseEntry(spec, trimStart(spec, start, end), trimEnd(spec, start, end));
             if (entry != null) {
+                if (parsed == null) {
+                    parsed = new java.util.ArrayList<>();
+                }
                 parsed.add(entry);
             }
+            if (comma < 0) {
+                break;
+            }
+            start = comma + 1;
         }
-        return parsed.isEmpty() ? EMPTY : new MirrorSourceWatch(parsed.toArray(new Entry[0]));
+        return parsed == null ? EMPTY : new MirrorSourceWatch(parsed.toArray(new Entry[0]));
     }
 
-    private static Entry parseEntry(String part) {
-        int colon = part.lastIndexOf(':');
-        if (colon <= 0 || colon == part.length() - 1) {
+    private static Entry parseEntry(String spec, int start, int end) {
+        int colon = spec.lastIndexOf(':', end - 1);
+        if (colon <= start || colon == end - 1) {
             return null;
         }
-        String size = part.substring(0, colon);
-        String source = asciiTrim(part.substring(colon + 1));
-        int cross = size.indexOf('x');
-        if (cross <= 0 || cross == size.length() - 1 || source.isEmpty()) {
+        int sourceStart = trimStart(spec, colon + 1, end);
+        int sourceEnd = trimEnd(spec, colon + 1, end);
+        int cross = spec.indexOf('x', start);
+        if (cross <= start || cross >= colon - 1 || sourceStart == sourceEnd) {
             return null;
         }
-        Integer width = parseSize(size.substring(0, cross));
-        Integer height = parseSize(size.substring(cross + 1));
-        if (width == null || height == null) {
+        int width = parseSize(spec, start, cross);
+        int height = parseSize(spec, cross + 1, colon);
+        if (width <= 0 || height <= 0) {
             return null;
         }
-        return new Entry(width, height, source, part);
+        return new Entry(width, height, spec.substring(sourceStart, sourceEnd),
+                spec.substring(start, end));
     }
 
     /**
-     * One size dimension: plain ASCII digits only, value above zero.
-     * {@code Integer.parseInt} alone also accepts a leading {@code +} and
-     * non-ASCII digits through {@code Character.digit}, so {@code +64x64}
-     * and Arabic-Indic/fullwidth digit sizes aimed the watch as canonical
-     * even though a control-padded size already drops as malformed and
-     * property whitespace is ASCII. Leading zeros and ASCII pads are
-     * unchanged; overflow still drops the entry.
+     * One size dimension: plain ASCII digits only, value above zero, read in
+     * place from its bounds. {@code Integer.parseInt} alone also accepts a
+     * leading {@code +} and non-ASCII digits through {@code Character.digit},
+     * so {@code +64x64} and Arabic-Indic/fullwidth digit sizes aimed the watch
+     * as canonical even though a control-padded size already drops as
+     * malformed and property whitespace is ASCII. Leading zeros and ASCII
+     * pads are unchanged; overflow still drops the entry.
      */
-    private static Integer parseSize(String text) {
-        String t = asciiTrim(text);
-        if (t.isEmpty()) {
-            return null;
+    private static int parseSize(String spec, int from, int to) {
+        int start = trimStart(spec, from, to);
+        int end = trimEnd(spec, from, to);
+        if (start == end) {
+            return -1;
         }
-        for (int i = 0; i < t.length(); i++) {
-            char c = t.charAt(i);
+        int value = 0;
+        for (int i = start; i < end; i++) {
+            char c = spec.charAt(i);
             if (c < '0' || c > '9') {
-                return null;
+                return -1;
             }
+            int digit = c - '0';
+            if (value > (Integer.MAX_VALUE - digit) / 10) {
+                return -1;
+            }
+            value = value * 10 + digit;
         }
-        try {
-            int value = Integer.parseInt(t);
-            return value > 0 ? value : null;
-        } catch (NumberFormatException overflow) {
-            return null;
-        }
+        return value > 0 ? value : -1;
     }
 
     /** {@return the entry this fill matches, or {@code null} when the watch does not aim at it}. */
@@ -141,20 +154,26 @@ final class MirrorSourceWatch {
     }
 
     /**
-     * Trims ASCII whitespace only (space/tab/CR/LF/VT/FF). {@code String.trim} also removes every
-     * control at or below space, so a control-padded entry would aim the watch as canonical even
-     * though property whitespace is ASCII and an em-space pad already drops as malformed.
+     * ASCII-whitespace bounds (space/tab/CR/LF/VT/FF) within {@code [from, to)}.
+     * {@code String.trim} also removes every control at or below space, so a
+     * control-padded entry would aim the watch as canonical even though
+     * property whitespace is ASCII and an em-space pad already drops as
+     * malformed.
      */
-    private static String asciiTrim(String s) {
-        int start = 0;
-        int end = s.length();
-        while (start < end && isAsciiWhitespace(s.charAt(start))) {
+    private static int trimStart(String s, int from, int to) {
+        int start = from;
+        while (start < to && isAsciiWhitespace(s.charAt(start))) {
             start++;
         }
-        while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+        return start;
+    }
+
+    private static int trimEnd(String s, int from, int to) {
+        int end = to;
+        while (end > from && isAsciiWhitespace(s.charAt(end - 1))) {
             end--;
         }
-        return s.substring(start, end);
+        return end;
     }
 
     private static boolean isAsciiWhitespace(char c) {
