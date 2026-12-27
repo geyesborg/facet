@@ -2377,6 +2377,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         // quad's pipeline and mesh are one set: everything the immediate path built against a render pass. They are
         // released by the same call the world-leave path makes, so the two lifetimes cannot drift apart.
         released += this.funnel.facet$releaseImmediatePipelines();
+        // The direct-GL converter sink and its attachment slab die after the settle above and before the
+        // registry/device they reference (#6773): this releases its attachments, sampled images, framebuffers,
+        // held draws/buffers and shader resources, closes the slab, and clears the static converter seats and
+        // funnel fields so no later draw can reach a sink whose device children are gone.
+        this.funnel.facet$teardownDirectGlSink();
         if (this.funnel.textureRegistry != null) {
             this.funnel.textureRegistry.delete();
             this.funnel.textureRegistry = null;

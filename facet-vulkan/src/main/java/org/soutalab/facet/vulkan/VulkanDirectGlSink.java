@@ -96,6 +96,7 @@ import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
 import org.soutalab.facet.vulkan.hal.FrameLinearRing;
 import org.soutalab.facet.vulkan.hal.FrameLinearRingAccess;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.glcompat.backend.DirectGlRefusalCensus;
 import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 
@@ -173,6 +174,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final VkDevice device;
     private final VulkanTextureRegistry textures;
     private final TransientAttachmentSlab attachmentSlab;
+    /** Latches once {@link #close()} completes; left unset on failure so a later close can retry. */
+    private boolean closed;
     /**
      * Opens the frame's recording on demand, installed by the funnel that owns the frame
      * (item 14-kei). A direct-GL draw can arrive while no recording is open - the menu phase
@@ -396,6 +399,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         this.textures = textures;
         this.attachmentSlab = attachmentSlab;
         this.context.setDirectGlTeardown(this::destroyShaderResourcesIdle);
+    }
+
+    /**
+     * Releases every resource this sink owns and closes its attachment slab. Idempotent and
+     * retryable on failure, idle-only: both callers - the backend's settled delete and the
+     * context's direct-GL teardown - run only after the device has been confirmed idle, so the
+     * sink-owned attachments, sampled images, framebuffer views, buffers and shader resources
+     * are destroyed in place instead of entering a retire queue that could outlive the device.
+     */
+    public void close() {
+        destroyShaderResourcesIdle();
     }
 
     // -- draws ---------------------------------------------------------------
@@ -4777,14 +4791,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private void retireAttachment(AttachmentImage attachment) {
-        VulkanRetireQueue.retire(this.device.address(), () -> {
-            if (attachment.sampleView() != attachment.view()) {
-                VK10.vkDestroyImageView(this.device, attachment.sampleView(), null);
-            }
-            VK10.vkDestroyImageView(this.device, attachment.view(), null);
-            VK10.vkDestroyImage(this.device, attachment.image(), null);
-            this.attachmentSlab.release(attachment.allocation());
-        });
+        VulkanRetireQueue.retire(this.device.address(), () -> destroyAttachmentIdle(attachment));
     }
 
     private long attachmentView(MemoryStack stack, long image, int format, int aspects) {
@@ -4999,42 +5006,163 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private void destroyShaderResourcesIdle() {
-        for (long sampler : this.samplerCache.values()) VK10.vkDestroySampler(this.device, sampler, null);
-        this.samplerCache.clear();
-        for (long pipeline : this.pipelineCache.values()) VK10.vkDestroyPipeline(this.device, pipeline, null);
-        this.pipelineCache.clear();
-        for (ProgramRec program : this.programs.values()) {
-            if (program.computePipeline != VK_NULL_HANDLE) VK10.vkDestroyPipeline(this.device, program.computePipeline, null);
-            if (program.vertexModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.vertexModule, null);
-            if (program.fragmentModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.fragmentModule, null);
-            if (program.geometryModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.geometryModule, null);
+        if (this.closed) {
+            return;
         }
-        this.programs.clear();
-        for (long pool : this.samplerPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
-        this.samplerPools.clear();
-        this.samplerPoolUsed.clear();
-        this.samplerSetCache.clear();
-        for (long pool : this.programSetPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
-        this.programSetPools.clear();
-        this.programSetPoolUsed.clear();
-        for (long pool : this.descriptorPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
-        this.descriptorPools.clear();
-        for (BlockLayout layout : this.blockLayouts.values()) {
-            VK10.vkDestroyPipelineLayout(this.device, layout.pipelineLayout(), null);
-            VK10.vkDestroyDescriptorSetLayout(this.device, layout.setLayout(), null);
+        try {
+            releaseSinkResourcesIdle();
+            for (long sampler : this.samplerCache.values()) VK10.vkDestroySampler(this.device, sampler, null);
+            this.samplerCache.clear();
+            this.samplerKeyMemo = null;
+            this.samplerMemo = 0L;
+            for (long pipeline : this.pipelineCache.values()) VK10.vkDestroyPipeline(this.device, pipeline, null);
+            this.pipelineCache.clear();
+            for (ProgramRec program : this.programs.values()) {
+                if (program.computePipeline != VK_NULL_HANDLE) VK10.vkDestroyPipeline(this.device, program.computePipeline, null);
+                if (program.vertexModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.vertexModule, null);
+                if (program.fragmentModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.fragmentModule, null);
+                if (program.geometryModule != VK_NULL_HANDLE) VK10.vkDestroyShaderModule(this.device, program.geometryModule, null);
+            }
+            this.programs.clear();
+            for (long pool : this.samplerPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
+            this.samplerPools.clear();
+            this.samplerPoolUsed.clear();
+            this.samplerSetCache.clear();
+            for (long pool : this.programSetPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
+            this.programSetPools.clear();
+            this.programSetPoolUsed.clear();
+            for (long pool : this.descriptorPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
+            this.descriptorPools.clear();
+            this.descriptorPoolCapacity = 0;
+            this.descriptorPoolUsed = 0;
+            for (BlockLayout layout : this.blockLayouts.values()) {
+                VK10.vkDestroyPipelineLayout(this.device, layout.pipelineLayout(), null);
+                VK10.vkDestroyDescriptorSetLayout(this.device, layout.setLayout(), null);
+            }
+            this.blockLayouts.clear();
+            if (this.maskedClearDraw != null) {
+                this.maskedClearDraw.destroyIdle();
+                this.maskedClearDraw = null;
+            }
+            if (this.dummyBuffer != null) {
+                this.dummyBuffer.delete();
+                this.dummyBuffer = null;
+            }
+            if (this.zeroTextureScratch != null) {
+                MemoryUtil.memFree(this.zeroTextureScratch);
+                this.zeroTextureScratch = null;
+            }
+            if (this.pipelineLayout != VK_NULL_HANDLE) VK10.vkDestroyPipelineLayout(this.device, this.pipelineLayout, null);
+            if (this.samplerSetLayout != VK_NULL_HANDLE) VK10.vkDestroyDescriptorSetLayout(this.device, this.samplerSetLayout, null);
+            if (this.uniformSetLayout != VK_NULL_HANDLE) VK10.vkDestroyDescriptorSetLayout(this.device, this.uniformSetLayout, null);
+            this.pipelineLayout = VK_NULL_HANDLE;
+            this.samplerSetLayout = VK_NULL_HANDLE;
+            this.uniformSetLayout = VK_NULL_HANDLE;
+        } finally {
+            unregisterSinkSeats();
         }
-        this.blockLayouts.clear();
-        if (this.dummyBuffer != null) {
-            this.dummyBuffer.delete();
-            this.dummyBuffer = null;
+        // The slab backing may only be freed once every attachment that lives in it is gone: a
+        // completed release gets here, while a failure above leaves closed false so a later
+        // close() retries the remaining cleanup instead of treating the sink as closed.
+        if (this.attachmentSlab != null) {
+            this.attachmentSlab.close();
         }
-        if (this.zeroTextureScratch != null) {
-            MemoryUtil.memFree(this.zeroTextureScratch);
-            this.zeroTextureScratch = null;
+        this.closed = true;
+    }
+
+    /**
+     * Releases the sink-owned attachment, sampled-image, framebuffer, held-draw and buffer
+     * resources in place. Idle callers only: the device has finished every recording that could
+     * name them, so each view, image, slab range and buffer is released before the slab closes.
+     */
+    private void releaseSinkResourcesIdle() {
+        // Teardown never submits fresh GPU work: a pending compute recording is discarded with
+        // its output, so the context-delete callback cannot reach requireUsable() through
+        // endCommands and abort the device teardown on an already-unusable context.
+        VkCommandBuffer pendingCompute = this.pendingComputeCmd;
+        this.pendingComputeCmd = null;
+        this.frameRecordingOpener = null;
+        this.pendingImmediateFlush = null;
+        if (pendingCompute != null) {
+            this.context.facet$discardUnsubmittedCommands(pendingCompute);
         }
-        if (this.pipelineLayout != VK_NULL_HANDLE) VK10.vkDestroyPipelineLayout(this.device, this.pipelineLayout, null);
-        if (this.samplerSetLayout != VK_NULL_HANDLE) VK10.vkDestroyDescriptorSetLayout(this.device, this.samplerSetLayout, null);
-        if (this.uniformSetLayout != VK_NULL_HANDLE) VK10.vkDestroyDescriptorSetLayout(this.device, this.uniformSetLayout, null);
+        for (long framebufferId : this.framebuffers.keySet().toLongArray()) {
+            FboRec fbo = this.framebuffers.get(framebufferId);
+            if (fbo != null) {
+                destroyFramebufferViewsIdle(fbo);
+            }
+            this.framebuffers.remove(framebufferId);
+        }
+        for (long textureId : this.textureRecs.keySet().toLongArray()) {
+            TextureRec rec = this.textureRecs.get(textureId);
+            if (rec == null) {
+                continue;
+            }
+            if (rec.sampled != null) {
+                rec.sampled.destroy();
+                rec.sampled = null;
+            }
+            if (rec.depth != null) {
+                destroyAttachmentIdle(rec.depth);
+                rec.depth = null;
+            }
+            this.textureRecs.remove(textureId);
+        }
+        for (int i = 0; i < this.heldEntryPool.length; i++) {
+            HeldMainDrawEntry entry = this.heldEntryPool[i];
+            if (entry != null) {
+                entry.clear();
+            }
+            this.heldEntryPool[i] = null;
+        }
+        this.heldEntryPoolSize = 0;
+        for (long bufferId : this.buffers.keySet().toLongArray()) {
+            BufferRec rec = this.buffers.get(bufferId);
+            if (rec != null && rec.buffer != null) {
+                rec.buffer.delete();
+                rec.buffer = null;
+            }
+            this.buffers.remove(bufferId);
+        }
+        java.util.Arrays.fill(this.scratchBlockGuests, null);
+        endHeldMainRendering(null);
+    }
+
+    /** Destroys one framebuffer's sink-owned colour views at an idle teardown point. */
+    private void destroyFramebufferViewsIdle(FboRec fbo) {
+        if (this.device == null) {
+            return;
+        }
+        long[] views = fbo.colorViews;
+        for (int i = 0; i < views.length; i++) {
+            long view = views[i];
+            if (view != VK_NULL_HANDLE) {
+                VK10.vkDestroyImageView(this.device, view, null);
+                views[i] = VK_NULL_HANDLE;
+            }
+        }
+    }
+
+    /** Destroys one sink-owned slab attachment and returns its slab range; device-idle callers only. */
+    private void destroyAttachmentIdle(AttachmentImage attachment) {
+        if (this.device != null) {
+            if (attachment.sampleView() != attachment.view()) {
+                VK10.vkDestroyImageView(this.device, attachment.sampleView(), null);
+            }
+            VK10.vkDestroyImageView(this.device, attachment.view(), null);
+            VK10.vkDestroyImage(this.device, attachment.image(), null);
+        }
+        if (this.attachmentSlab != null) {
+            this.attachmentSlab.release(attachment.allocation());
+        }
+    }
+
+    /** Clears the static converter seats when they still name this closed sink. */
+    private void unregisterSinkSeats() {
+        if (DirectGlExecutor.EXECUTOR.sink() == this) {
+            DirectGlExecutor.EXECUTOR.setSink(null);
+        }
+        DirectGlFrameBridge.unregisterConverterSink(this);
     }
 
     private long createShaderModule(int[] words) {

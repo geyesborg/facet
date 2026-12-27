@@ -2546,6 +2546,31 @@ public final class VulkanContext {
     }
 
     /**
+     * Drops a one-shot command buffer whose recording was opened by {@link #beginCommands()} but
+     * that was never submitted (the direct-GL sink's pending compute work is discarded at
+     * teardown). Teardown only: the buffer is not pending execution, so this submits no work,
+     * waits on no queue and stays safe on an unusable context. Its layout recording is abandoned
+     * because transitions recorded into it never execute. A buffer owned by another thread's lane
+     * is left to that lane's pool destruction so the pool is only freed by its owning thread.
+     */
+    void facet$discardUnsubmittedCommands(VkCommandBuffer commandBuffer) {
+        if (commandBuffer == null) {
+            return;
+        }
+        VulkanGlTexture.abandonLayoutRecording(commandBuffer, "unsubmitted commands discarded at teardown");
+        synchronized (this) {
+            if (this.device == null) {
+                return;
+            }
+            CommandLane lane = commandBuffer instanceof LaneCommandBuffer owned ? owned.lane : null;
+            if (lane != null && lane.owner != Thread.currentThread()) {
+                return;
+            }
+            vkFreeCommandBuffers(this.device, facet$poolOf(commandBuffer), commandBuffer);
+        }
+    }
+
+    /**
      * Names a Vulkan object in validation messages, so a layout or lifetime error says which texture it is about
      * instead of only a handle. A no-op unless validation (and with it debug utils) is on; never throws.
      */
@@ -6119,8 +6144,17 @@ public final class VulkanContext {
                 }
             }
             if (ringDrained && this.directGlTeardown != null) {
-                this.directGlTeardown.run();
+                Runnable directGlTeardown = this.directGlTeardown;
                 this.directGlTeardown = null;
+                try {
+                    directGlTeardown.run();
+                } catch (RuntimeException | LinkageError failure) {
+                    // A failing direct-GL release must not abort the device teardown before the
+                    // command pools, slab allocators and device are destroyed; the remaining
+                    // context work proceeds and the device owns the unreleased children.
+                    System.err.println("[Facet] FACET_TEARDOWN direct-GL teardown failed; continuing context delete: "
+                            + describe(failure));
+                }
             }
             if (ringDrained && this.vanillaPostTeardown != null) {
                 this.vanillaPostTeardown.run();
