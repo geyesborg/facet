@@ -286,7 +286,7 @@ class DirectGlSinkTeardownContractTest {
     }
 
     private static String read(String repoRelative) throws IOException {
-        return Files.readString(findRepoFile(repoRelative));
+        return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");
     }
 
     private static Path findRepoFile(String repoRelative) {
