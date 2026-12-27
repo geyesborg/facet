@@ -52,12 +52,14 @@ import org.soutalab.facet.core.cem.CemVariableType;
  * UV layout is the game's own. Per-face-UV boxes and sprites rebuild the cube's
  * quads with the authored face rectangles, identifying each vanilla quad's
  * face by its plane and keeping the vanilla vertex order and UV corner
- * assignment; float dimensions are preserved by remapping the corner
- * coordinates. A face with no authored UV is collapsed to zero area (not
- * drawn). A sprite is the depth-1 extruded image of {@code cem_part.txt}: the
- * front face carries the whole authored rectangle, the back face the same
- * rectangle flipped so the image reads correctly from behind, and the side
- * faces the corresponding one-pixel edge strips.</p>
+ * assignment; float dimensions are preserved — signed (negative) dimensions
+ * span the sorted authored endpoints, and sizeAdd expands that spatial
+ * interval outward on every axis — by remapping the corner coordinates and the
+ * cube's public corner metadata. A face with no authored UV
+ * is collapsed to zero area (not drawn). A sprite is the depth-1 extruded image
+ * of {@code cem_part.txt}: the front face carries the whole authored rectangle,
+ * the back face the same rectangle flipped so the image reads correctly from
+ * behind, and the side faces the corresponding one-pixel edge strips.</p>
  */
 public final class CemAdditiveGeometry {
 
@@ -298,34 +300,52 @@ public final class CemAdditiveGeometry {
      * A cube with authored per-face UV rectangles: starts from a vanilla
      * {@link ModelBox} so quad order, winding and UV corner assignment are the
      * game's own, identifies each quad's face by its plane, remaps the corner
-     * coordinates onto the float dimensions (the vanilla constructor takes
-     * integer dimensions), and reassigns the face rectangle. A {@code null}
-     * rectangle collapses the face to zero area: authored as not drawn.
+     * coordinates onto the spatial extents (authored endpoints expanded by
+     * sizeAdd, the vanilla constructor takes integer dimensions only),
+     * reassigns the face rectangle, and restores the public corner metadata.
+     * A {@code null} rectangle collapses the face to zero area: authored as not
+     * drawn.
      */
     private static ModelBox rebuiltCube(ModelRenderer renderer, CemPart part,
             float x, float y, float z, float width, float height, float depth,
             float sizeAdd, boolean mirrorU, boolean mirrorV, float[][] rects) {
-        ModelBox cube = new ModelBox(renderer, 0, 0, x, y, z,
-                (int) width, (int) height, (int) depth, sizeAdd, false);
+        // Target spatial interval per axis: sort the authored endpoints first
+        // (a negative dimension spans from origin + dimension up to origin),
+        // then expand each side outward by sizeAdd (min - sizeAdd, max +
+        // sizeAdd), so expansion always moves outward no matter which sign the
+        // dimension has. A negative sizeAdd contracts symmetrically; past zero
+        // the sorted interval re-expands around the same midpoint, and a true
+        // zero span stays flat on that plane.
+        double[] xBounds = spatialBounds(x, width, sizeAdd);
+        double[] yBounds = spatialBounds(y, height, sizeAdd);
+        double[] zBounds = spatialBounds(z, depth, sizeAdd);
+        double minX = xBounds[0];
+        double maxX = xBounds[1];
+        double minY = yBounds[0];
+        double maxY = yBounds[1];
+        double minZ = zBounds[0];
+        double maxZ = zBounds[1];
+        // ModelBox only accepts integer dimensions and float origin, so anchor
+        // the base cube at the origin with a unit span on every axis: its
+        // corners stay exactly 0 and 1, face identification is exact, and a
+        // huge sizeAdd (whose float span would saturate the int cast and whose
+        // large origin would round the base far side back onto it) cannot
+        // erase the authored extent when remapped onto the target interval.
+        ModelBox cube = new ModelBox(renderer, 0, 0, 0.0f, 0.0f, 0.0f,
+                1, 1, 1, 0.0f, false);
         TexturedQuad[] quads = quadsOf(cube);
-        float minX = x - sizeAdd;
-        float maxX = x + width + sizeAdd;
-        float minY = y - sizeAdd;
-        float maxY = y + height + sizeAdd;
-        float minZ = z - sizeAdd;
-        float maxZ = z + depth + sizeAdd;
         for (int i = 0; i < quads.length; i++) {
             PositionTextureVertex[] vertices = quads[i].vertexPositions;
-            int face = faceOf(vertices, minX, maxX, minY, maxY, minZ, maxZ);
+            int face = faceOf(vertices);
             PositionTextureVertex[] rebuilt = new PositionTextureVertex[vertices.length];
             for (int j = 0; j < vertices.length; j++) {
                 double vx = vertices[j].vector3D.x;
                 double vy = vertices[j].vector3D.y;
                 double vz = vertices[j].vector3D.z;
                 rebuilt[j] = new PositionTextureVertex(new Vec3d(
-                        remap(vx, x - sizeAdd, x + (int) width + sizeAdd, minX, maxX),
-                        remap(vy, y - sizeAdd, y + (int) height + sizeAdd, minY, maxY),
-                        remap(vz, z - sizeAdd, z + (int) depth + sizeAdd, minZ, maxZ)),
+                        remap(vx, minX, maxX),
+                        remap(vy, minY, maxY),
+                        remap(vz, minZ, maxZ)),
                         0.0f, 0.0f);
             }
             float[] rect = face < 0 ? null : rects[face];
@@ -359,15 +379,40 @@ public final class CemAdditiveGeometry {
                 quads[i] = quad;
             }
         }
+        // The constructor's public corner metadata comes from the base cube;
+        // restore the authored extents (before sizeAdd, as vanilla records
+        // them) when the target still contains them, and the actual drawn
+        // spatial bounds when sizeAdd contracted or collapsed the axis, so
+        // ModelBox consumers such as LayerArrow sample inside the drawn quads.
+        setAuthoredPos(cube, x, width, minX, maxX, y, height, minY, maxY,
+                z, depth, minZ, maxZ);
         return cube;
     }
 
-    /** Which model-space face a quad lies on, by its constant plane, or -1. */
-    private static int faceOf(PositionTextureVertex[] vertices,
-            float minX, float maxX, float minY, float maxY, float minZ, float maxZ) {
-        // The vanilla cube's integer dimensions can make a plane differ from
-        // the float bound by the fractional part, so compare against the
-        // quad's own extent: a face quad is constant on exactly one axis.
+    /**
+     * Target spatial interval for one axis, in double so large finite
+     * sizeAdd cannot overflow a float span or lose a sub-unit authored
+     * extent: sort the authored endpoints {@code origin} and
+     * {@code origin + dimension}, then expand the low side by
+     * {@code -sizeAdd} and the high side by {@code +sizeAdd}. If a negative
+     * sizeAdd shrinks past the midpoint, swap the endpoints so the result is
+     * always a sorted (possibly degenerate) interval.
+     */
+    private static double[] spatialBounds(float origin, float dimension, float sizeAdd) {
+        double a = origin;
+        double b = a + dimension;
+        double low = Math.min(a, b) - sizeAdd;
+        double high = Math.max(a, b) + sizeAdd;
+        return low <= high ? new double[] {low, high} : new double[] {high, low};
+    }
+
+    /**
+     * Which model-space face a base-cube quad lies on, by its constant plane,
+     * or -1. The base cube spans 0..1 on every axis, so the low plane (0) is
+     * EAST/UP/NORTH and the high plane (1) is WEST/DOWN/SOUTH; the per-axis
+     * constancy checks keep any malformed quad from being mistaken for a face.
+     */
+    private static int faceOf(PositionTextureVertex[] vertices) {
         double x0 = vertices[0].vector3D.x;
         double y0 = vertices[0].vector3D.y;
         double z0 = vertices[0].vector3D.z;
@@ -380,23 +425,24 @@ public final class CemAdditiveGeometry {
             constZ &= vertex.vector3D.z == z0;
         }
         if (constZ && !constX && !constY) {
-            return Math.abs(z0 - minZ) <= Math.abs(z0 - maxZ) ? FACE_NORTH : FACE_SOUTH;
+            return z0 < 0.5 ? FACE_NORTH : FACE_SOUTH;
         }
         if (constX && !constY && !constZ) {
-            return Math.abs(x0 - minX) <= Math.abs(x0 - maxX) ? FACE_EAST : FACE_WEST;
+            return x0 < 0.5 ? FACE_EAST : FACE_WEST;
         }
         if (constY && !constX && !constZ) {
-            return Math.abs(y0 - minY) <= Math.abs(y0 - maxY) ? FACE_UP : FACE_DOWN;
+            return y0 < 0.5 ? FACE_UP : FACE_DOWN;
         }
         return -1;
     }
 
-    private static double remap(double value, double fromMin, double fromMax,
-            double toMin, double toMax) {
-        if (fromMax == fromMin) {
-            return toMin;
-        }
-        return value <= (fromMin + fromMax) / 2.0 ? toMin : toMax;
+    /**
+     * Snaps a base-cube coordinate from the unit base interval onto the target
+     * spatial interval: base low (0) maps to {@code toMin} and base high (1)
+     * to {@code toMax}. A degenerate target maps every corner to that plane.
+     */
+    private static double remap(double value, double toMin, double toMax) {
+        return value < 0.5 ? toMin : toMax;
     }
 
     /** Mirrors every quad's V within its own rectangle (mirrorTexture "v"). */
@@ -418,6 +464,8 @@ public final class CemAdditiveGeometry {
 
     private static volatile Field quadListField;
 
+    private static volatile Field[] posFields;
+
     private static TexturedQuad[] quadsOf(ModelBox box) {
         Field field = quadListField;
         if (field == null) {
@@ -432,7 +480,80 @@ public final class CemAdditiveGeometry {
     }
 
     private static Field resolveQuadListField() {
-        for (String name : new String[] {"quadList", "field_78254_i"}) {
+        return resolveField("quadList", "field_78254_i");
+    }
+
+    /**
+     * Writes a rebuilt cube's public corner metadata. When the target spatial
+     * interval still contains the authored endpoints, writes the authored
+     * float extents (pos1 at origin, pos2 at origin + dimension, so a negative
+     * dimension keeps its signed order, matching vanilla's fields which record
+     * the box before sizeAdd). When sizeAdd contracted or collapsed an axis so
+     * the authored endpoints fall outside the drawn quads, writes the actual
+     * target interval instead so ModelBox consumers such as LayerArrow stay
+     * inside the drawn geometry. The fields are final, so they are written
+     * through the accessible fields the same way {@code quadList} is reached
+     * above; production SRG names are tried after the dev names.
+     */
+    private static void setAuthoredPos(ModelBox cube,
+            float x, float width, double minX, double maxX,
+            float y, float height, double minY, double maxY,
+            float z, float depth, double minZ, double maxZ) {
+        Field[] fields = posFields;
+        if (fields == null) {
+            fields = resolvePosFields();
+            posFields = fields;
+        }
+        try {
+            // Order matches resolvePosFields: posX1, posY1, posZ1, posX2, posY2, posZ2.
+            setAxisPos(cube, fields[0], fields[3], x, width, minX, maxX);
+            setAxisPos(cube, fields[1], fields[4], y, height, minY, maxY);
+            setAxisPos(cube, fields[2], fields[5], z, depth, minZ, maxZ);
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException("ModelBox position metadata write failed", e);
+        }
+    }
+
+    private static void setAxisPos(ModelBox cube, Field pos1, Field pos2,
+            float origin, float dimension, double targetMin, double targetMax)
+            throws IllegalAccessException {
+        double authoredEnd = (double) origin + dimension;
+        double authoredMin = Math.min(origin, authoredEnd);
+        double authoredMax = Math.max(origin, authoredEnd);
+        float authoredP2 = origin + dimension;
+        if (Float.isFinite(authoredP2)
+                && authoredMin >= targetMin && authoredMax <= targetMax) {
+            pos1.setFloat(cube, origin);
+            pos2.setFloat(cube, authoredP2);
+            return;
+        }
+        pos1.setFloat(cube, clampToFloat(targetMin));
+        pos2.setFloat(cube, clampToFloat(targetMax));
+    }
+
+    private static float clampToFloat(double value) {
+        if (value > Float.MAX_VALUE) {
+            return Float.MAX_VALUE;
+        }
+        if (value < -Float.MAX_VALUE) {
+            return -Float.MAX_VALUE;
+        }
+        return (float) value;
+    }
+
+    private static Field[] resolvePosFields() {
+        Field[] fields = new Field[6];
+        fields[0] = resolveField("posX1", "field_78252_a");
+        fields[1] = resolveField("posY1", "field_78250_b");
+        fields[2] = resolveField("posZ1", "field_78251_c");
+        fields[3] = resolveField("posX2", "field_78248_d");
+        fields[4] = resolveField("posY2", "field_78249_e");
+        fields[5] = resolveField("posZ2", "field_78246_f");
+        return fields;
+    }
+
+    private static Field resolveField(String... names) {
+        for (String name : names) {
             try {
                 Field field = ModelBox.class.getDeclaredField(name);
                 field.setAccessible(true);
@@ -442,6 +563,7 @@ public final class CemAdditiveGeometry {
                 // as the static block-entity harvest already does for this field.
             }
         }
-        throw new IllegalStateException("ModelBox.quadList not found under any known name");
+        throw new IllegalStateException(
+                "ModelBox." + names[0] + " not found under any known name");
     }
 }
