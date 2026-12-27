@@ -141,6 +141,20 @@ public final class TextureStagingPool {
     }
 
     /**
+     * {@return whether the slice starting at {@code offset} is still RESERVED} - allocated for a
+     * batch whose submission has not been accepted and not referenced by recorded work. A FREE,
+     * IN_FLIGHT or FRAME_RIDING slice reads false.
+     */
+    public boolean isReserved(long offset) {
+        for (Segment segment : this.segments) {
+            if (segment.offset == offset) {
+                return segment.state == RESERVED;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Returns the RESERVED slice at {@code offset} to the free runs without marking it submitted.
      * This is the rollback for a batch whose submission failed before the GPU could read the
      * slice: the bytes written into it are discarded and the space is reusable immediately.

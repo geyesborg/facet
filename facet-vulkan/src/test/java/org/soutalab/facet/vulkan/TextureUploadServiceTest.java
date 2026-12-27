@@ -2,8 +2,13 @@ package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -384,6 +389,113 @@ class TextureUploadServiceTest {
         } finally {
             org.lwjgl.system.MemoryUtil.nmemFree(source);
         }
+    }
+
+    @Test
+    void aPartialFrameRecordingFailureHoldsReferencedSlicesAndLeavesTheLedgerUntouched() throws Exception {
+        VulkanContext context = TestInstances.allocate(VulkanContext.class);
+        TextureUploadService service = new TextureUploadService(1024L, 1L);
+        UploadBudgetLedger ledger = new UploadBudgetLedger(4096L, 4096L);
+        ArrayList<Long> frameSlices = new ArrayList<Long>();
+        Set<TextureUploadService.UploadRequest> deferredNoted =
+                Collections.newSetFromMap(new IdentityHashMap<TextureUploadService.UploadRequest, Boolean>());
+        setField(context, "textureUploadService", service);
+        setField(context, "framePreludeTextureSlices", frameSlices);
+        setField(context, "uploadBudget", ledger);
+        setField(context, "textureDeferredNoted", deferredNoted);
+        setField(context, "uploadBudgetFrameKeySupplied", Boolean.TRUE);
+        setField(context, "uploadBudgetFrameKey", Long.valueOf(7L));
+
+        TextureUploadService.UploadRequest first =
+                request(11L, 100L, TextureUploadService.Urgency.DEFERRABLE);
+        TextureUploadService.UploadRequest second =
+                request(12L, 100L, TextureUploadService.Urgency.DEFERRABLE);
+        TextureUploadService.UploadRequest third =
+                request(13L, 100L, TextureUploadService.Urgency.DEFERRABLE);
+        service.enqueue(first);
+        service.enqueue(second);
+        service.enqueue(third);
+        assertTrue(ledger.noteDeferred(100L));
+        deferredNoted.add(second);
+
+        TextureUploadService.BatchSubmitter partialFrame = batch ->
+                context.facet$recordTextureBatchIntoFrameWith(batch, (uploads, sliceSink) -> {
+                    long bytes = 0L;
+                    for (int i = 0; i < uploads.size(); i++) {
+                        TextureUploadService.ResolvedUpload resolved = uploads.get(i);
+                        sliceSink.accept(resolved.stagingOffset);
+                        if (i == 1) {
+                            throw new IllegalStateException("record failed partway through the frame batch");
+                        }
+                        bytes += resolved.request.byteCount;
+                    }
+                    return bytes;
+                });
+
+        IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                () -> service.flush(0L, partialFrame));
+        assertEquals("record failed partway through the frame batch", thrown.getMessage());
+        assertEquals(0L, ledger.windowBytes(), "a failed frame batch charges nothing to the budget window");
+        assertEquals(0L, ledger.totalFlushedBytes());
+        assertEquals(100L, ledger.deferredOutstandingBytes(),
+                "the deferred note is not settled before the whole batch records");
+        assertTrue(deferredNoted.contains(second));
+        assertEquals(3, service.pendingRequests(), "every request stays queued for retry");
+        assertEquals(0L, service.submits());
+        assertEquals(2, frameSlices.size(),
+                "only slices whose recording was attempted enter the frame ledger");
+        long referencedFirst = frameSlices.get(0).longValue();
+        long referencedSecond = frameSlices.get(1).longValue();
+        assertEquals(0L, referencedFirst);
+        assertEquals(100L, referencedSecond);
+        assertEquals(200L, service.stagingPool().usedBytes(),
+                "both referenced slices remain held; the unrecorded third slice returned to free");
+        assertFalse(service.stagingPool().isReserved(referencedFirst));
+        assertFalse(service.stagingPool().isReserved(referencedSecond));
+        assertTrue(service.stagingPool().hasFrameRiding());
+
+        TextureUploadService.BatchSubmitter retriedFrame = batch ->
+                context.facet$recordTextureBatchIntoFrameWith(batch, (uploads, sliceSink) -> {
+                    long bytes = 0L;
+                    for (TextureUploadService.ResolvedUpload resolved : uploads) {
+                        sliceSink.accept(resolved.stagingOffset);
+                        bytes += resolved.request.byteCount;
+                    }
+                    return bytes;
+                });
+        TextureUploadService.FlushResult result = service.flush(0L, retriedFrame);
+        assertEquals(1, result.batchesSubmitted());
+        assertEquals(3, result.requestsSubmitted());
+        assertEquals(5, frameSlices.size());
+        assertEquals(frameSlices.size(), new HashSet<Long>(frameSlices).size(),
+                "the frame ledger carries no duplicate offsets");
+        for (int i = 2; i < frameSlices.size(); i++) {
+            long offset = frameSlices.get(i).longValue();
+            assertTrue(offset != referencedFirst && offset != referencedSecond,
+                    "a retried upload never reuses a slice still referenced by recorded frame commands");
+        }
+        assertEquals(500L, service.stagingPool().usedBytes(),
+                "all five slices remain held until the frame resolves them");
+        assertEquals(300L, ledger.windowBytes(), "the accepted retry charges its bytes once");
+        assertEquals(300L, ledger.totalFlushedBytes());
+        assertEquals(0L, ledger.deferredOutstandingBytes(), "the retry settles the deferred note once");
+        assertTrue(deferredNoted.isEmpty());
+        assertEquals(1L, service.submits());
+        assertEquals(300L, service.uploadedBytes());
+
+        for (Long offset : frameSlices) {
+            service.stagingPool().resolveFrameRiding(offset.longValue(), 9L);
+        }
+        service.stagingPool().releaseCompleted(9L);
+        assertEquals(0L, service.stagingPool().usedBytes(),
+                "the frame reclaim resolves and retires every carried slice exactly once");
+        assertEquals(0, service.pendingRequests());
+    }
+
+    private static void setField(Object target, String name, Object value) throws ReflectiveOperationException {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
     }
 
     @Test

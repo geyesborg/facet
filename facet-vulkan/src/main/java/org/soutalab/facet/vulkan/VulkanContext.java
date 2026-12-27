@@ -1141,13 +1141,6 @@ public final class VulkanContext {
         }
         VkCommandBuffer commandBuffer = beginCommands();
         long batchBytes = facet$recordTextureBatchChunked(commandBuffer, batch, null);
-        UploadBudgetLedger ledger = facet$uploadBudget();
-        ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
-        for (TextureUploadService.ResolvedUpload resolved : batch) {
-            if (this.textureDeferredNoted.remove(resolved.request)) {
-                ledger.noteDeferredIssued(resolved.request.byteCount);
-            }
-        }
         if (!this.textureDrainActive) {
             // Coalesced form (q-facet-v040-1002): no flush of our own. The entry joins
             // the pending batched submits and the next natural flush point carries it;
@@ -1159,12 +1152,31 @@ public final class VulkanContext {
                 slices[i] = batch.get(i).stagingOffset;
             }
             facet$submitDeferredTexture(commandBuffer, slices);
+            try {
+                facet$settleTextureBatchAccounting(batch, batchBytes);
+            } catch (RuntimeException | Error failure) {
+                facet$holdTextureBatchSlices(batch);
+                throw failure;
+            }
             return TextureUploadService.BatchSubmitter.FRAME_RIDING;
         }
         // Drain form: a drain awaits the stamps it is handed, and the timeline value is
         // only allocated at flush time, so this form still flushes before reading it.
         long token = facet$submitDeferred(commandBuffer, 0L);
-        facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);
+        try {
+            facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);
+        } catch (RuntimeException | Error failure) {
+            // The entry may already be accepted or partially submitted; hold its slices
+            // rather than returning them to FREE for a retry to overwrite.
+            facet$holdTextureBatchSlices(batch);
+            throw failure;
+        }
+        try {
+            facet$settleTextureBatchAccounting(batch, batchBytes);
+        } catch (RuntimeException | Error failure) {
+            facet$holdTextureBatchSlices(batch);
+            throw failure;
+        }
         if (this.frameTimeline != null) {
             long value = facet$deferredBatchTimelineValue(token);
             if (value > 0L) {
@@ -1172,6 +1184,61 @@ public final class VulkanContext {
             }
         }
         return token;
+    }
+
+    /**
+     * Accounts one accepted texture batch: the bytes enter the budget window and every
+     * deferred note the batch carried settles. Called only after the batch's recording and
+     * submission succeeded, so a failed submit leaves the ledger (and the queue's retry)
+     * exactly as it found them instead of charging the bytes twice.
+     */
+    private void facet$settleTextureBatchAccounting(
+            java.util.List<TextureUploadService.ResolvedUpload> batch, long batchBytes) {
+        UploadBudgetLedger ledger = facet$uploadBudget();
+        ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
+        for (TextureUploadService.ResolvedUpload resolved : batch) {
+            if (this.textureDeferredNoted.remove(resolved.request)) {
+                ledger.noteDeferredIssued(resolved.request.byteCount);
+            }
+        }
+    }
+
+    /**
+     * Holds every slice in {@code batch} that is still RESERVED as frame-riding, for a path
+     * that may already have recorded or submitted commands reading it. A slice already
+     * IN_FLIGHT or FRAME_RIDING is left untouched.
+     */
+    private void facet$holdTextureBatchSlices(
+            java.util.List<TextureUploadService.ResolvedUpload> batch) {
+        TextureUploadService service = this.textureUploadService;
+        if (service == null) {
+            return;
+        }
+        TextureStagingPool pool = service.stagingPool();
+        for (TextureUploadService.ResolvedUpload resolved : batch) {
+            if (pool.isReserved(resolved.stagingOffset)) {
+                pool.markSubmittedFrameRiding(resolved.stagingOffset);
+            }
+        }
+    }
+
+    /**
+     * Holds the frame-prelude slices appended since {@code fromIndex}: a partial frame
+     * recording may already have emitted commands reading them, so they stay FRAME_RIDING
+     * and on the frame ledger until the frame's reclaim resolves them.
+     */
+    private void facet$holdFramePreludeSlices(int fromIndex) {
+        TextureUploadService service = this.textureUploadService;
+        if (service == null) {
+            return;
+        }
+        TextureStagingPool pool = service.stagingPool();
+        for (int i = fromIndex; i < this.framePreludeTextureSlices.size(); i++) {
+            long offset = this.framePreludeTextureSlices.get(i).longValue();
+            if (pool.isReserved(offset)) {
+                pool.markSubmittedFrameRiding(offset);
+            }
+        }
     }
 
     /**
@@ -1188,17 +1255,39 @@ public final class VulkanContext {
      */
     private long facet$recordTextureBatchIntoFrame(VkCommandBuffer frameBuffer,
             java.util.List<TextureUploadService.ResolvedUpload> batch) {
-        long batchBytes = facet$recordTextureBatchChunked(frameBuffer, batch,
-                stagingOffset -> this.framePreludeTextureSlices.add(Long.valueOf(stagingOffset)));
-        UploadBudgetLedger ledger = facet$uploadBudget();
-        ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
-        for (TextureUploadService.ResolvedUpload resolved : batch) {
-            if (this.textureDeferredNoted.remove(resolved.request)) {
-                ledger.noteDeferredIssued(resolved.request.byteCount);
-            }
+        return facet$recordTextureBatchIntoFrameWith(batch,
+                (uploads, sliceSink) -> facet$recordTextureBatchChunked(frameBuffer, batch, sliceSink));
+    }
+
+    /**
+     * Records one frame-riding batch through {@code recorder} and accounts it only once the
+     * whole batch recorded. Slices are appended to {@link #framePreludeTextureSlices} before
+     * their upload records, so a recording that throws partway has already listed every slice
+     * whose upload may have emitted commands; the catch marks those slices FRAME_RIDING and
+     * leaves them on the ledger for the frame's reclaim, while slices the batch never reached
+     * stay RESERVED for the service's rollback.
+     */
+    long facet$recordTextureBatchIntoFrameWith(
+            java.util.List<TextureUploadService.ResolvedUpload> batch,
+            TextureBatchRecorder recorder) {
+        int firstSlice = this.framePreludeTextureSlices.size();
+        try {
+            long batchBytes = recorder.record(batch,
+                    stagingOffset -> this.framePreludeTextureSlices.add(Long.valueOf(stagingOffset)));
+            facet$settleTextureBatchAccounting(batch, batchBytes);
+            this.texturePreludeBatches++;
+            return TextureUploadService.BatchSubmitter.FRAME_RIDING;
+        } catch (RuntimeException | Error failure) {
+            facet$holdFramePreludeSlices(firstSlice);
+            throw failure;
         }
-        this.texturePreludeBatches++;
-        return TextureUploadService.BatchSubmitter.FRAME_RIDING;
+    }
+
+    /** The recording step of one frame-riding texture batch, isolated as a test seam. */
+    @FunctionalInterface
+    interface TextureBatchRecorder {
+        long record(java.util.List<TextureUploadService.ResolvedUpload> batch,
+                java.util.function.LongConsumer sliceSink);
     }
 
     /**
@@ -1220,8 +1309,9 @@ public final class VulkanContext {
     /**
      * Records a whole texture batch in chunks of {@link #TEXTURE_UPLOAD_STACK_CHUNK_UPLOADS}
      * uploads per stack frame (see that constant for the budget). {@code sliceSink}, when
-     * non-null, receives each upload's staging offset right after its recording - the
-     * frame-riding form's slice ledger.
+     * non-null, receives each upload's staging offset immediately before its recording - the
+     * frame-riding form's slice ledger, so an upload whose recording throws is already listed
+     * and its slice can be held for the frame's reclaim.
      *
      * @return the batch's total byte count
      */
@@ -1234,10 +1324,10 @@ public final class VulkanContext {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 for (int i = start; i < end; i++) {
                     TextureUploadService.ResolvedUpload resolved = batch.get(i);
-                    facet$recordTextureUpload(commandBuffer, stack, resolved);
                     if (sliceSink != null) {
                         sliceSink.accept(resolved.stagingOffset);
                     }
+                    facet$recordTextureUpload(commandBuffer, stack, resolved);
                     batchBytes += resolved.request.byteCount;
                 }
             }

@@ -73,10 +73,23 @@ class TextureUploadWiringContractTest {
         String gate = window(context, "private boolean facet$textureUploadMayIssue(", 1200);
         assertTrue(gate.contains("wouldExceed("), "the gate asks the ledger before issuing");
         assertTrue(gate.contains("noteDeferred("), "an over-budget request is noted as deferred");
-        String submitter = window(context, "private long facet$submitTextureBatch(", 2600);
-        assertTrue(submitter.contains("noteFlushed("), "submitted texture bytes enter the window account");
-        assertTrue(submitter.contains("noteDeferredIssued("),
+        String submitter = window(context, "private long facet$submitTextureBatch(", 4200);
+        assertTrue(submitter.contains("facet$settleTextureBatchAccounting("),
+                "the submitter settles the ledger through the accounting seat");
+        String accounting = window(context, "private void facet$settleTextureBatchAccounting(", 1200);
+        assertTrue(accounting.contains("noteFlushed("), "submitted texture bytes enter the window account");
+        assertTrue(accounting.contains("noteDeferredIssued("),
                 "a previously deferred request settles its note when it submits");
+        int coalescedSubmit = submitter.indexOf("facet$submitDeferredTexture(commandBuffer, slices);");
+        int coalescedSettle = submitter.indexOf("facet$settleTextureBatchAccounting(batch, batchBytes);");
+        int drainSubmit = submitter.indexOf("facet$submitDeferred(commandBuffer, 0L);");
+        int drainFlush = submitter.indexOf("facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);");
+        int drainSettle = submitter.indexOf(
+                "facet$settleTextureBatchAccounting(batch, batchBytes);", coalescedSettle + 1);
+        assertTrue(coalescedSubmit >= 0 && coalescedSettle > coalescedSubmit,
+                "the coalesced form settles the ledger only after its deferred entry accepted the batch");
+        assertTrue(drainSubmit >= 0 && drainFlush > drainSubmit && drainSettle > drainFlush,
+                "the drain form settles the ledger only after its submission was flushed");
     }
 
     @Test
