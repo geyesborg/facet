@@ -2,6 +2,7 @@ package org.soutalab.facet.forge.ui;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.soutalab.facet.forge.terrain.FacetTerrainDriver;
 import org.soutalab.facet.vulkan.pack.PackActivationMachine;
 import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
 
@@ -163,6 +164,7 @@ class ShaderPackOptionPendingRecompileContractTest {
         } finally {
             runtime.deactivate();
             ShaderPackAccess.clearTestSeats();
+            FacetTerrainDriver.setPackVertexRequirements(null);
         }
     }
 }

@@ -83,7 +83,7 @@ public final class ShaderPackAccess {
         lastSaveFailure = null;
     }
 
-    /** Restores the static test seats to their uninitialized production state. */
+    /** Restores the static runtime/config test seats; terrain supply seats are cleared by the test owning them. */
     static synchronized void clearTestSeats() {
         runtime = null;
         config = null;
