@@ -135,7 +135,7 @@ public final class CustomColors {
                     continue;
                 }
                 Integer biomeColour = parseHex(e.getValue().get(e.getValue().size() - 1));
-                String biome = perBiomeName(e.getKey().substring(prefix.length()));
+                String biome = perBiomeName(e.getKey(), prefix.length());
                 // An empty biome segment (grass.=RRGGBB, or a namespace
                 // with nothing after it) can never match the name
                 // resolve() looks up; storing it under "" would count
@@ -509,8 +509,17 @@ public final class CustomColors {
     // spelling pays for the folded copy, seeded with the prefix
     // already scanned.
     static String asciiLowerCase(String text) {
+        return asciiLowerCase(text, 0, text.length());
+    }
+
+    // Bounds form: the region text[start, end) lowered in one copy.
+    // Callers used to substring the region out first and lower that
+    // copy, so an uppercase region paid for both copies; a lowercase
+    // region is the substring itself, and the whole string keeps the
+    // no-allocation path above.
+    static String asciiLowerCase(String text, int start, int end) {
         int firstUpper = -1;
-        for (int i = 0; i < text.length(); i++) {
+        for (int i = start; i < end; i++) {
             char c = text.charAt(i);
             if (c >= 'A' && c <= 'Z') {
                 firstUpper = i;
@@ -518,11 +527,12 @@ public final class CustomColors {
             }
         }
         if (firstUpper < 0) {
-            return text;
+            return start == 0 && end == text.length()
+                    ? text : text.substring(start, end);
         }
-        StringBuilder out = new StringBuilder(text.length());
-        out.append(text, 0, firstUpper);
-        for (int i = firstUpper; i < text.length(); i++) {
+        StringBuilder out = new StringBuilder(end - start);
+        out.append(text, start, firstUpper);
+        for (int i = firstUpper; i < end; i++) {
             out.append(asciiLower(text.charAt(i)));
         }
         return out.toString();
@@ -537,11 +547,15 @@ public final class CustomColors {
     // builder seeded with the namespace too. ASCII lowering never
     // creates or removes a colon, so the first colon of the raw
     // name is the first colon of the lowered name: cut there first
-    // and lower only the tail. A lowercase tail is the substring
-    // itself, and a bare name keeps the no-allocation path above.
+    // and lower only the tail, from its bounds in the name itself:
+    // cutting the tail out with substring first copied it, and an
+    // uppercase tail then paid a second copy to lower it. A lowercase
+    // tail is the substring itself, and a bare name keeps the
+    // no-allocation path above.
     static String biomeLookupName(String biomeName) {
         int colon = biomeName.indexOf(':');
-        return asciiLowerCase(colon >= 0 ? biomeName.substring(colon + 1) : biomeName);
+        return asciiLowerCase(biomeName, colon >= 0 ? colon + 1 : 0,
+                biomeName.length());
     }
 
     /**
@@ -618,8 +632,32 @@ public final class CustomColors {
      * counted as honoured; a namespace with nothing after it names
      * no biome at all.
      */
-    private static String perBiomeName(String segment) {
-        return biomeLookupName(asciiTrim(segment));
+    // Package-private so the contract test can pin the ruling. The
+    // segment is key[start, key.length()): both callers used to copy
+    // it out of the key with substring, asciiTrim copied it again
+    // when padded, and biomeLookupName copied the tail after any
+    // namespace colon (twice when the tail carried a capital), all
+    // to store or emptiness-test one normalised name. The trim bounds
+    // and the first colon are found in the key itself and the tail
+    // is lowered from those bounds in one copy, so the rulings are
+    // unchanged: ASCII pads trim, control/em-space pads stay inside
+    // the bounds, and a Kelvin-sign spelling never folds.
+    static String perBiomeName(String key, int start) {
+        int end = key.length();
+        while (start < end && isAsciiWhitespace(key.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(key.charAt(end - 1))) {
+            end--;
+        }
+        int colon = -1;
+        for (int i = start; i < end; i++) {
+            if (key.charAt(i) == ':') {
+                colon = i;
+                break;
+            }
+        }
+        return asciiLowerCase(key, colon >= 0 ? colon + 1 : start, end);
     }
 
     private void collectUnsupportedKeys(McPatcherProperties props) {
@@ -673,7 +711,7 @@ public final class CustomColors {
             }
             String prefix = channel.key + ".";
             if (startsWithAsciiIgnoreCase(key, prefix)) {
-                return !perBiomeName(key.substring(channel.key.length() + 1)).isEmpty()
+                return !perBiomeName(key, channel.key.length() + 1).isEmpty()
                         && parseHex(value) != null;
             }
         }
