@@ -78,6 +78,7 @@ class RawHintComparisonGuardContractTest {
             GLStateManager.getAlphaState().setReference(savedAlphaRef);
             GLStateManager.getDepthState().setFunc(savedDepthFunc);
             GLStateManager.getDepthState().setMaskEnabled(savedDepthMask);
+            org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR.getError();
         }
     }
 }

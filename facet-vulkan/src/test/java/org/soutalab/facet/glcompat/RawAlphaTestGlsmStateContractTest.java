@@ -519,6 +519,7 @@ class RawAlphaTestGlsmStateContractTest {
             assertEquals(fallbackFunc, DirectGlCaptureEntry.getInteger(GL_ALPHA_TEST_FUNC),
                     "a NaN reference must not move the query fallback");
         } finally {
+            DirectGlExecutor.EXECUTOR.getError();
             DirectGlDispatcher.attachRegister(attachedRegister);
             installed.set(null, previousInstalled);
         }
