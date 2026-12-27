@@ -354,4 +354,78 @@ class GuiItemBakeControllerContractTest {
         assertEquals(1, bridge.seat.blits);
         assertTrue(controller.beginGuiItem(stack, outer, 4, 4, 2, 1, 240f, 240f));
     }
+
+    @Test
+    void abortActiveBakeEndsCellReleasesSlotAndNextDrawEntersFreshBake() {
+        FakeBridge bridge = new FakeBridge();
+        GuiItemBakeController controller = new GuiItemBakeController(bridge);
+        FakeSprite sprite = new FakeSprite("minecraft:blocks/stone", false);
+        IBakedModel outer = new StubModel(List.of(quad(sprite, -1)), false, true, sprite);
+        IBakedModel inner = new StubModel(List.of(quad(sprite, -1)), false, false, sprite);
+        ItemStack stack = nonEmptyStack(false);
+
+        assertFalse(controller.beginGuiItem(stack, outer, 4, 4, 2, 7, 240f, 240f));
+        assertEquals(1, bridge.seat.begins);
+        assertEquals(1, bridge.cache.snapshot().activeEntries());
+        int abortedSlot = bridge.seat.lastBakeSlot;
+
+        // A nested draw is open when the exception escapes: abort closes the outer cell and
+        // resets nesting so the next draw is not mistaken for a nested bypass.
+        assertFalse(controller.beginGuiItem(stack, inner, 8, 8, 2, 7, 240f, 240f));
+        controller.abortActiveBake();
+
+        assertEquals(1, bridge.seat.ends, "abort must close the seat redirect");
+        assertEquals(0, bridge.seat.blits, "an aborted cell must never be blitted");
+        assertEquals(0, bridge.cache.snapshot().activeEntries(), "abortBake must release the slot");
+        assertEquals(1, bridge.cache.snapshot().bypasses(), "only the nested draw bypassed");
+
+        controller.abortActiveBake();
+        assertEquals(1, bridge.seat.ends, "an idle abort is a no-op");
+
+        // The next draw must open a fresh bake instead of hitting a stale cell.
+        assertFalse(controller.beginGuiItem(stack, outer, 4, 4, 2, 7, 240f, 240f));
+        assertEquals(2, bridge.seat.begins);
+        assertEquals(1, bridge.cache.snapshot().activeEntries());
+        assertEquals(abortedSlot, bridge.seat.lastBakeSlot, "the released slot is reusable");
+        controller.endGuiItem(4, 4);
+        assertEquals(2, bridge.seat.ends);
+        assertEquals(1, bridge.seat.blits);
+        assertEquals(abortedSlot, bridge.seat.lastBlitSlot);
+        assertTrue(controller.beginGuiItem(stack, outer, 4, 4, 2, 7, 240f, 240f));
+        assertEquals(2, bridge.seat.blits);
+        assertEquals(1, bridge.cache.snapshot().hits());
+    }
+
+    @Test
+    void resourceReloadAbortsInFlightBakeBeforeInvalidating() {
+        FakeBridge bridge = new FakeBridge();
+        GuiItemBakeController controller = new GuiItemBakeController(bridge);
+        FakeSprite sprite = new FakeSprite("minecraft:blocks/stone", false);
+        IBakedModel model = new StubModel(List.of(quad(sprite, -1)), false, true, sprite);
+        ItemStack stack = nonEmptyStack(false);
+
+        assertFalse(controller.beginGuiItem(stack, model, 0, 0, 2, 11, 240f, 240f));
+        assertEquals(1, bridge.cache.snapshot().activeEntries());
+        int abortedSlot = bridge.seat.lastBakeSlot;
+
+        controller.onResourceReload();
+        assertEquals(1, bridge.seat.ends, "reload must close the seat redirect of an in-flight bake");
+        assertEquals(0, bridge.seat.blits, "an aborted cell must never be blitted");
+        assertEquals(0, bridge.cache.snapshot().activeEntries());
+        assertEquals(1, bridge.seat.clears, "reload still invalidates the atlas");
+
+        controller.onResourceReload();
+        assertEquals(1, bridge.seat.ends, "a reload with no bake in flight leaves the seat idle");
+        assertEquals(2, bridge.seat.clears);
+
+        assertFalse(controller.beginGuiItem(stack, model, 0, 0, 2, 11, 240f, 240f));
+        assertEquals(2, bridge.seat.begins);
+        assertEquals(abortedSlot, bridge.seat.lastBakeSlot);
+        assertEquals(1, bridge.cache.snapshot().activeEntries());
+        controller.endGuiItem(0, 0);
+        assertEquals(2, bridge.seat.ends);
+        assertEquals(1, bridge.seat.blits);
+        assertTrue(controller.beginGuiItem(stack, model, 0, 0, 2, 11, 240f, 240f));
+        assertEquals(2, bridge.seat.blits);
+    }
 }

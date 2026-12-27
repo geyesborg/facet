@@ -120,10 +120,11 @@ public final class GuiItemBakeController {
 
     /** Clears model-info memo and invalidates all baked cells on resource reload. */
     public void onResourceReload() {
+        // A reload may land mid-bake; close its seat redirect and release the slot before the
+        // generation bump clears the cache, so no half-drawn cell outlives the reload.
+        abortActiveBake();
         this.modelInfoCache.clear();
         this.detectorCache.clear();
-        this.activeBakeSlot = UNUSED_SLOT;
-        this.nestingDepth = 0;
         this.bridge.invalidateAll();
     }
 
@@ -335,8 +336,11 @@ public final class GuiItemBakeController {
         }
     }
 
-    /** Aborts an in-flight bake if an exception escaped before RETURN. */
-    void abortActiveBake() {
+    /**
+     * Aborts an in-flight bake if an exception escaped before RETURN. Closes the seat redirect
+     * first and releases the cache slot so a half-drawn cell can never be presented.
+     */
+    public void abortActiveBake() {
         int slot = this.activeBakeSlot;
         this.activeBakeSlot = UNUSED_SLOT;
         this.nestingDepth = 0;
