@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.nio.IntBuffer;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.vulkan.NativeRasterState;
 
 /**
@@ -55,6 +56,9 @@ final class GLSMPolygonModeContractTest {
             assertEquals(GL11.GL_FILL, queriedModes()[1], "the defined faces and modes still land");
         } finally {
             GLSMRasterizer.glPolygonMode(GL11.GL_FRONT_AND_BACK, GL11.GL_FILL);
+            // The refused calls above record GL_INVALID_ENUM on the shared
+            // executor; drain it so it cannot leak into another test.
+            DirectGlExecutor.EXECUTOR.getError();
         }
     }
 
@@ -70,5 +74,36 @@ final class GLSMPolygonModeContractTest {
         assertEquals(GL11.GL_LINE, raster.polygonModeFront());
         assertEquals(GL11.GL_POINT, raster.polygonModeBack());
         assertEquals(settled, raster.version(), "a refused call is not a state change");
+    }
+
+    @Test
+    void undefinedFaceOrModeRecordsInvalidEnum() {
+        try {
+            GLSMRasterizer.glPolygonMode(GL11.GL_FRONT, GL11.GL_LINE);
+            GLSMRasterizer.glPolygonMode(GL11.GL_BACK, GL11.GL_POINT);
+            // Drain any error an earlier test left on the shared executor;
+            // the assertions below are about this test's refused calls.
+            DirectGlExecutor.EXECUTOR.getError();
+
+            GLSMRasterizer.glPolygonMode(0x0406, GL11.GL_FILL);
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "an undefined face records GL_INVALID_ENUM, not GL_NO_ERROR");
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "the recorded error is read-and-clear");
+
+            GLSMRasterizer.glPolygonMode(GL11.GL_FRONT_AND_BACK, 0x1B03);
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "an undefined mode records GL_INVALID_ENUM, not GL_NO_ERROR");
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "the recorded error is read-and-clear");
+
+            assertEquals(GL11.GL_LINE, queriedModes()[0],
+                    "recording the error must not move the recorded front mode");
+            assertEquals(GL11.GL_POINT, queriedModes()[1],
+                    "recording the error must not move the recorded back mode");
+        } finally {
+            GLSMRasterizer.glPolygonMode(GL11.GL_FRONT_AND_BACK, GL11.GL_FILL);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
     }
 }

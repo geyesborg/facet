@@ -235,10 +235,15 @@ public final class GLSMRasterizer {
         // mode was recorded, answered back by GL_POLYGON_MODE, written to the
         // Lane 2 ledger and forwarded, while the DirectGl tracker refused it.
         // Recorded display-list calls re-enter here on replay, so a refused call
-        // stays refused there too.
+        // stays refused there too. The refusal still records GL_INVALID_ENUM:
+        // returning silently would make glGetError report GL_NO_ERROR for an
+        // undefined face/mode, where the tracker this front forwards to
+        // records 0x0500 for the same call. No cache, ledger or executor state
+        // moves, in either cache mode, because the guard sits before all three.
         if ((face != GL11.GL_FRONT && face != GL11.GL_BACK && face != GL11.GL_FRONT_AND_BACK)
                 || (polygonMode != GL11.GL_POINT && polygonMode != GL11.GL_LINE
                         && polygonMode != GL11.GL_FILL)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
             return;
         }
         // Track front/back separately in cache (Mesa compat semantics), but always issue GL_FRONT_AND_BACK to the driver (core profile constraint).
