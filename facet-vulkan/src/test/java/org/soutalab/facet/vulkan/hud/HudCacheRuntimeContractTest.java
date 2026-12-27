@@ -776,8 +776,9 @@ class HudCacheRuntimeContractTest {
         HudCacheRuntime.registerCompositeSeat(seat);
         HudCacheRuntime.configure(true, 20);
 
-        // Complete an initial 1-pass cycle so frontFace is valid and known.
+        // Complete an initial 1-pass cycle so frontFace is valid, known, and non-empty.
         assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        assertTrue(HudCacheRuntime.consumeBackFaceClear(), "initial cycle writes a non-empty face");
         HudCacheRuntime.onFrameEnd(4_000L);
         int stableFront = HudCacheRuntime.snapshot().frontFace();
         int rebuildBack = HudCacheRuntime.backFace();
@@ -817,6 +818,7 @@ class HudCacheRuntimeContractTest {
         // Complete one cycle into the already-allocated fake: the front face is presentable,
         // the next frame is a HIT frame, and the composite presents it.
         assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        assertTrue(HudCacheRuntime.consumeBackFaceClear(), "initial cycle writes a non-empty face");
         HudCacheRuntime.onFrameEnd(4_000L);
         assertTrue(HudCacheRuntime.presentable());
         assertNull(HudCacheRuntime.onFrameHead(854, 480, 4));
@@ -848,6 +850,7 @@ class HudCacheRuntimeContractTest {
         // A fresh cycle into the resized faces restores presentation.
         HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
         assertNotNull(HudCacheRuntime.onFrameHead(1280, 720, 4));
+        assertTrue(HudCacheRuntime.consumeBackFaceClear(), "fresh cycle writes a non-empty face");
         HudCacheRuntime.onFrameEnd(4_000L);
         assertTrue(HudCacheRuntime.presentable());
         assertNull(HudCacheRuntime.onFrameHead(1280, 720, 4));
@@ -865,6 +868,7 @@ class HudCacheRuntimeContractTest {
         assertEquals(2, seat.compositedFaces.size());
         HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.STRUCTURAL);
         assertNotNull(HudCacheRuntime.onFrameHead(1280, 720, 4));
+        assertTrue(HudCacheRuntime.consumeBackFaceClear(), "fresh cycle writes a non-empty face");
         HudCacheRuntime.onFrameEnd(4_000L);
         assertTrue(HudCacheRuntime.presentable());
         HudCacheRuntime.compositeFrontIfReady();
@@ -953,6 +957,117 @@ class HudCacheRuntimeContractTest {
         captureHud(pass, true);
         assertTrue(pass.needsClear);
         assertEquals(2, seat.compositedFaces.size());
+    }
+
+    @Test
+    void cycleWithoutRedirectNeverCompositesTheStaleFace() {
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), allocatedFakeTarget(854, 480));
+        RecordingCompositeSeat seat = new RecordingCompositeSeat();
+        HudCacheRuntime.registerCompositeSeat(seat);
+        HudCacheRuntime.configure(true, 20);
+        var pass = new HudCacheRuntime.BackFacePass();
+
+        // Complete one non-empty cycle so both faces hold old data.
+        captureHud(pass, true);
+        assertEquals(1L, HudCacheRuntime.snapshot().cyclesCompleted());
+        assertEquals(1, seat.compositedFaces.size());
+
+        // Next cycle: no cached element enters redirect (all live-excluded/POST_ALL, or no event),
+        // so no capture window opens and the back face holds the face from two cycles ago.
+        HudCacheRuntime.requestRefresh();
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertEquals(2L, HudCacheRuntime.snapshot().cyclesCompleted(), "an empty cycle still completes");
+        assertTrue(HudCacheRuntime.presentable());
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(1, seat.compositedFaces.size(),
+                "an unwritten face must not composite the stale HUD over live drawing");
+
+        // The following cycle writes and presents a new face.
+        HudCacheRuntime.requestRefresh();
+        captureHud(pass, true);
+        assertTrue(pass.needsClear, "the next cycle's clear is owed again");
+        assertEquals(3L, HudCacheRuntime.snapshot().cyclesCompleted());
+        assertEquals(2, seat.compositedFaces.size());
+        assertEquals(HudCacheRuntime.snapshot().frontFace(), seat.compositedFaces.get(1));
+    }
+
+    @Test
+    void redirectedCycleWithoutAcquireIsStillPresentedAsEmpty() {
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), allocatedFakeTarget(854, 480));
+        RecordingCompositeSeat seat = new RecordingCompositeSeat();
+        HudCacheRuntime.registerCompositeSeat(seat);
+        HudCacheRuntime.configure(true, 20);
+        var pass = new HudCacheRuntime.BackFacePass();
+
+        captureHud(pass, true);
+        assertEquals(1, seat.compositedFaces.size());
+
+        // Redirect switched on for cached elements, but no capture window ever opens: the
+        // one-shot clear is never consumed and the back face is unwritten.
+        HudCacheRuntime.requestRefresh();
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.setRedirectToBackFace(true);
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertEquals(2L, HudCacheRuntime.snapshot().cyclesCompleted());
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(1, seat.compositedFaces.size(),
+                "a redirected cycle that never acquired the back face must not composite");
+
+        // The next cycle acquires, clears, and composites a fresh face.
+        HudCacheRuntime.requestRefresh();
+        captureHud(pass, true);
+        assertTrue(pass.needsClear);
+        assertEquals(2, seat.compositedFaces.size());
+        assertEquals(HudCacheRuntime.snapshot().frontFace(), seat.compositedFaces.get(1));
+    }
+
+    @Test
+    void multiPassCycleWithNoCaptureWindowPresentsAsEmpty() {
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 1_500_000L, 4), allocatedFakeTarget(854, 480));
+        RecordingCompositeSeat seat = new RecordingCompositeSeat();
+        HudCacheRuntime.registerCompositeSeat(seat);
+        HudCacheRuntime.configure(true, 20);
+        var pass = new HudCacheRuntime.BackFacePass();
+
+        // Non-empty two-pass cycle: each pass captures part of the HUD.
+        HudPassPartition.Range first = headPass(0L);
+        HudCacheRuntime.setRedirectToBackFace(true);
+        HudCacheRuntime.noteRedirectedDraw();
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertTrue(pass.needsClear);
+        endPass(first);
+        HudPassPartition.Range second = headPass(1500L);
+        HudCacheRuntime.setRedirectToBackFace(true);
+        HudCacheRuntime.noteRedirectedDraw();
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertFalse(pass.needsClear, "later pass loads the earlier pass's capture");
+        endPass(second);
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(1, seat.compositedFaces.size());
+
+        // Next two-pass cycle opens no capture window in either pass: the clear carries to the
+        // flip unconsumed, so the flipped face must present as empty.
+        HudCacheRuntime.requestRefresh();
+        endPass(headPass(0L));
+        endPass(headPass(1500L));
+        assertEquals(2L, HudCacheRuntime.snapshot().cyclesCompleted());
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(1, seat.compositedFaces.size(),
+                "a multi-pass cycle with no capture window must not composite the stale face");
+
+        // A cycle whose first capture window opens on pass 1 clears and presents a fresh face.
+        HudCacheRuntime.requestRefresh();
+        endPass(headPass(0L));
+        HudPassPartition.Range latePass = headPass(1500L);
+        HudCacheRuntime.setRedirectToBackFace(true);
+        HudCacheRuntime.noteRedirectedDraw();
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertTrue(pass.needsClear, "the clear owed by pass 0 must carry to the first window");
+        endPass(latePass);
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(2, seat.compositedFaces.size());
+        assertEquals(HudCacheRuntime.snapshot().frontFace(), seat.compositedFaces.get(1));
     }
 
     @Test
