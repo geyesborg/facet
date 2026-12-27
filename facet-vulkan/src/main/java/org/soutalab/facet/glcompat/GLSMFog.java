@@ -65,7 +65,7 @@ public final class GLSMFog {
             recordRefusal(GL11.GL_INVALID_VALUE);
             return;
         } else if (!validScalar(pname, param.get(param.position()))) {
-            recordRefusal(scalarRefusalError(pname))));
+            recordRefusal(scalarRefusalError(pname));
             return;
         }
         final RecordMode mode = DisplayListManager.getRecordMode();
