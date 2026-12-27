@@ -567,7 +567,7 @@ public final class VulkanImmediateParticleRecordsPipeline {
             // them with every other set this pipeline allocated.
             this.retiredSets.clear();
         }
-        if (this.context.facet$recordingOpen()) {
+        if (this.context.facet$mayBeInUse()) {
             this.context.facet$retireCleanup("particle.delete", () -> {
                 if (pipelineToDestroy != VK_NULL_HANDLE) {
                     this.context.facet$notePipelineDestroy("immediateparticlerecordspipeline");

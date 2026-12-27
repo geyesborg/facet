@@ -921,7 +921,7 @@ public final class VulkanImmediateItemRecordsPipeline {
             // them with every other set this pipeline allocated.
             this.retiredSets.clear();
         }
-        if (this.context.facet$recordingOpen()) {
+        if (this.context.facet$mayBeInUse()) {
             // The open recording may have bound this pipeline and the sets of its pools; destroying either invalidates
             // it (leg uniEB names site=immediateitempipeline). Deferred to the frame boundary, where the frame's
             // recording has been ended and submitted.
