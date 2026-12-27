@@ -1962,14 +1962,13 @@ public final class ModGlslTranslator {
 
     private static final java.util.regex.Pattern FRAG_COORD_TOKEN =
             java.util.regex.Pattern.compile("\\bgl_FragCoord\\b");
-    private static final java.util.regex.Pattern DFDY_TOKEN =
-            java.util.regex.Pattern.compile("\\bdFdy\\b");
-    private static final java.util.regex.Pattern DFDY_FINE_TOKEN =
-            java.util.regex.Pattern.compile("\\bdFdyFine\\b");
-    private static final java.util.regex.Pattern DFDY_COARSE_TOKEN =
-            java.util.regex.Pattern.compile("\\bdFdyCoarse\\b");
-    private static final java.util.regex.Pattern POINT_COORD_TOKEN =
-            java.util.regex.Pattern.compile("\\bgl_PointCoord\\b");
+    /** The window-coordinate tokens the borrowed-present flip rewrites, in wrapper order. */
+    private static final String[] FRAG_COORD_FLIP_TOKENS = {
+            "gl_FragCoord", "dFdy", "dFdyFine", "dFdyCoarse", "gl_PointCoord"};
+    /** What each {@link #FRAG_COORD_FLIP_TOKENS} entry is renamed to. */
+    private static final String[] FRAG_COORD_FLIP_REPLACEMENTS = {
+            "facet_fragCoord()", "facet_dFdy", "facet_dFdyFine", "facet_dFdyCoarse",
+            "facet_pointCoord()"};
 
     /**
      * R-287 F1': whether the guest's clip-depth ledger is in {@code GL_ZERO_TO_ONE}
@@ -1983,11 +1982,74 @@ public final class ModGlslTranslator {
 
     /** Whether a lowered fragment body reads any window coordinate the borrowed-present flip rewrites. */
     static boolean facet$fragCoordFlipReferenced(String fragmentBody) {
-        return FRAG_COORD_TOKEN.matcher(fragmentBody).find()
-                || DFDY_TOKEN.matcher(fragmentBody).find()
-                || DFDY_FINE_TOKEN.matcher(fragmentBody).find()
-                || DFDY_COARSE_TOKEN.matcher(fragmentBody).find()
-                || POINT_COORD_TOKEN.matcher(fragmentBody).find();
+        for (int i = 0; i < fragmentBody.length(); i++) {
+            if (fragCoordFlipTokenAt(fragmentBody, i) >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The {@link #FRAG_COORD_FLIP_TOKENS} index starting at {@code at} as a whole word, or -1:
+     * exactly the old {@code \b token \b} patterns, so a letter, digit or underscore neighbour
+     * refuses the match (which is also what keeps {@code dFdy} from matching inside
+     * {@code dFdyFine}) while any other neighbour, a non-ASCII letter included, allows it.
+     */
+    private static int fragCoordFlipTokenAt(String fragment, int at) {
+        char first = fragment.charAt(at);
+        if (first != 'g' && first != 'd') {
+            return -1;
+        }
+        if (at > 0 && isAsciiWordChar(fragment.charAt(at - 1))) {
+            return -1;
+        }
+        for (int token = 0; token < FRAG_COORD_FLIP_TOKENS.length; token++) {
+            String name = FRAG_COORD_FLIP_TOKENS[token];
+            if (name.charAt(0) == first && fragment.startsWith(name, at)) {
+                int end = at + name.length();
+                if (end == fragment.length() || !isAsciiWordChar(fragment.charAt(end))) {
+                    return token;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isAsciiWordChar(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
+    }
+
+    /**
+     * One in-place scan renaming every whole-word flip token and recording which tokens were
+     * present, instead of a {@code find} scan per token followed by a {@code replaceAll} scan
+     * per present token. A fragment with no token comes back as the same string; occurrences
+     * are consumed left to right and a replacement is never rescanned, exactly as the old
+     * sequential patterns ruled (no replacement contains a later token as a whole word).
+     */
+    static String facet$renameFragCoordFlipTokens(String fragment, boolean[] present) {
+        java.util.Arrays.fill(present, false);
+        StringBuilder renamed = null;
+        int copied = 0;
+        int i = 0;
+        while (i < fragment.length()) {
+            int token = fragCoordFlipTokenAt(fragment, i);
+            if (token < 0) {
+                i++;
+                continue;
+            }
+            if (renamed == null) {
+                renamed = new StringBuilder(fragment.length() + 16);
+            }
+            renamed.append(fragment, copied, i).append(FRAG_COORD_FLIP_REPLACEMENTS[token]);
+            present[token] = true;
+            i += FRAG_COORD_FLIP_TOKENS[token].length();
+            copied = i;
+        }
+        if (renamed == null) {
+            return fragment;
+        }
+        return renamed.append(fragment, copied, fragment.length()).toString();
     }
 
     /**
@@ -2008,39 +2070,31 @@ public final class ModGlslTranslator {
      * @return the rewritten body (or the body unchanged when nothing is read)
      */
     private static String facet$injectFragCoordFlip(StringBuilder fs, String fragment) {
-        boolean fragCoord = FRAG_COORD_TOKEN.matcher(fragment).find();
-        boolean dFdy = DFDY_TOKEN.matcher(fragment).find();
-        boolean dFdyFine = DFDY_FINE_TOKEN.matcher(fragment).find();
-        boolean dFdyCoarse = DFDY_COARSE_TOKEN.matcher(fragment).find();
-        boolean pointCoord = POINT_COORD_TOKEN.matcher(fragment).find();
-        if (!fragCoord && !dFdy && !dFdyFine && !dFdyCoarse && !pointCoord) {
+        boolean[] present = new boolean[FRAG_COORD_FLIP_TOKENS.length];
+        String renamed = facet$renameFragCoordFlipTokens(fragment, present);
+        if (renamed == fragment) {
             return fragment;
         }
         fs.append("layout(push_constant) uniform FacetFragCoordFlip { vec2 facet_fragCoordY; };\n");
-        if (fragCoord) {
+        if (present[0]) {
             fs.append("vec4 facet_fragCoord() { return vec4(gl_FragCoord.x, "
                     + "gl_FragCoord.y * facet_fragCoordY.x + facet_fragCoordY.y, "
                     + "gl_FragCoord.z, gl_FragCoord.w); }\n");
-            fragment = FRAG_COORD_TOKEN.matcher(fragment).replaceAll("facet_fragCoord()");
         }
-        if (dFdy) {
+        if (present[1]) {
             facet$appendDerivativeWrappers(fs, "dFdy", "facet_dFdy");
-            fragment = DFDY_TOKEN.matcher(fragment).replaceAll("facet_dFdy");
         }
-        if (dFdyFine) {
+        if (present[2]) {
             facet$appendDerivativeWrappers(fs, "dFdyFine", "facet_dFdyFine");
-            fragment = DFDY_FINE_TOKEN.matcher(fragment).replaceAll("facet_dFdyFine");
         }
-        if (dFdyCoarse) {
+        if (present[3]) {
             facet$appendDerivativeWrappers(fs, "dFdyCoarse", "facet_dFdyCoarse");
-            fragment = DFDY_COARSE_TOKEN.matcher(fragment).replaceAll("facet_dFdyCoarse");
         }
-        if (pointCoord) {
+        if (present[4]) {
             fs.append("vec2 facet_pointCoord() { return vec2(gl_PointCoord.x, "
                     + "gl_PointCoord.y * facet_fragCoordY.x + max(0.0, -facet_fragCoordY.x)); }\n");
-            fragment = POINT_COORD_TOKEN.matcher(fragment).replaceAll("facet_pointCoord()");
         }
-        return fragment;
+        return renamed;
     }
 
     private static String facet$injectHalfResFragCoord(StringBuilder fs, String fragment) {
