@@ -160,11 +160,23 @@ public final class DirectGlStateTracker {
     private boolean scissorSet;
     float pointSize = 1.0f;
     int logicOp = 0x1503; // GL_COPY
+    // Default return value Integer.MIN_VALUE (set in the constructor): the
+    // sentinel pixelStoreAnswer tells absence by, with a containsKey check
+    // on that one answer so a recorded MIN_VALUE still answers as recorded.
     final Int2IntOpenHashMap pixelStore = new Int2IntOpenHashMap();
     private DirectGlVulkanSink.ExtendedFixedState lastPushedExtendedState;
 
     DirectGlStateTracker(DirectGlRuntime shell) {
         this.shell = shell;
+        // See pixelStoreAnswer: fastutil 7.1 has no primitive getOrDefault
+        // override, so that seat's getOrDefault was Map's boxed default
+        // method and measured slower than the containsKey + get it replaced
+        // (all-seats audit, seat 69: 0.523x). The sentinel default makes the
+        // recorded-hit path one primitive get. The upload readers of this
+        // ledger (unpackRows / unpackVolume) ask getOrDefault, whose boxed
+        // containsKey + get never reads the default return value, so their
+        // answers do not move.
+        this.pixelStore.defaultReturnValue(Integer.MIN_VALUE);
     }
 
     // -- register sync (the interface-3 contract exchange) ----------------------
@@ -1688,14 +1700,18 @@ public final class DirectGlStateTracker {
         switch (pname) {
             case 0x0CF0, 0x0CF1, 0x0CF2, 0x0CF3, 0x0CF4, 0x0CF5, 0x806D, 0x806E,
                  0x0D00, 0x0D01, 0x0D02, 0x0D03, 0x0D04, 0x0D05, 0x806B, 0x806C:
-                // One probe: the question is "the recorded value, or GL's initial
-                // where never set", which is exactly getOrDefault - a recorded
-                // value equal to the initial answers the same either way, and a
-                // recorded 0 still shadows the alignments' initial 4. The upload
-                // readers of this ledger (DirectGlResourceStore.unpackRows /
-                // unpackVolume) already answer in this shape.
-                return Integer.valueOf(this.pixelStore.getOrDefault(pname,
-                        pname == 0x0CF5 || pname == 0x0D05 ? 4 : 0));
+                // One primitive probe on a recorded hit: the ledger's
+                // default return value is Integer.MIN_VALUE, so only that
+                // one answer needs containsKey to tell a recorded
+                // MIN_VALUE (pixelStorei records whatever it is handed, so
+                // the sentinel is a real recordable value) from absent,
+                // which answers GL's initial - 4 for the alignments, 0
+                // otherwise. A recorded 0 still shadows the initial 4.
+                int recorded = this.pixelStore.get(pname);
+                if (recorded != Integer.MIN_VALUE || this.pixelStore.containsKey(pname)) {
+                    return Integer.valueOf(recorded);
+                }
+                return Integer.valueOf(pname == 0x0CF5 || pname == 0x0D05 ? 4 : 0);
             default:
                 return null;
         }
