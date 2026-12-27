@@ -1,6 +1,7 @@
 package org.soutalab.facet.forge.mixin.core;
 
 import net.minecraft.client.renderer.GlStateManager;
+import org.soutalab.facet.forge.VanillaStateRecord;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -30,6 +31,7 @@ public abstract class GlStateManagerFogMixin {
         state.noteFeedEnable();
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             table().setFogEnabled(true);
+            VanillaStateRecord.fog(true);
         } else {
             state.enabled(true);
                     }
@@ -42,6 +44,7 @@ public abstract class GlStateManagerFogMixin {
         state.noteFeedDisable();
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             table().setFogEnabled(false);
+            VanillaStateRecord.fog(false);
         } else {
             state.enabled(false);
                     }
@@ -50,22 +53,30 @@ public abstract class GlStateManagerFogMixin {
 
     @Inject(method = "func_179093_d", at = @At("HEAD"), cancellable = true, require = 1)
     private static void facetFog$setFogMode(int glMode, CallbackInfo info) {
-        parameter(0x0B65, glMode); info.cancel();
+        parameter(0x0B65, glMode);
+        VanillaStateRecord.fogMode(glMode);
+        info.cancel();
     }
 
     @Inject(method = "func_179095_a", at = @At("HEAD"), cancellable = true, require = 1)
     private static void facetFog$setFogDensity(float density, CallbackInfo info) {
-        parameter(0x0B62, density); info.cancel();
+        parameter(0x0B62, density);
+        VanillaStateRecord.fogDensity(density);
+        info.cancel();
     }
 
     @Inject(method = "func_179102_b", at = @At("HEAD"), cancellable = true, require = 1)
     private static void facetFog$setFogStart(float start, CallbackInfo info) {
-        parameter(0x0B63, start); info.cancel();
+        parameter(0x0B63, start);
+        VanillaStateRecord.fogStart(start);
+        info.cancel();
     }
 
     @Inject(method = "func_179153_c", at = @At("HEAD"), cancellable = true, require = 1)
     private static void facetFog$setFogEnd(float end, CallbackInfo info) {
-        parameter(0x0B64, end); info.cancel();
+        parameter(0x0B64, end);
+        VanillaStateRecord.fogEnd(end);
+        info.cancel();
     }
 
     /**
