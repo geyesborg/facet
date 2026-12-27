@@ -34,8 +34,8 @@ import java.util.TreeMap;
  * <p>Unparseable or unreadable files are skipped and stay visible in
  * {@link Result#skipped()}; nothing is silently half-parsed. Known
  * OptiFine/MCPatcher features Facet does not implement yet (natural
- * textures, Better Grass, dynamic-lights config, custom
- * GUI/animations/lightmap) are
+ * textures, Better Grass, dynamic-lights config, CIT potion
+ * shortcut textures, custom GUI/animations/lightmap) are
  * recorded in {@link Result#unsupported()} so the caller can warn once
  * per reload instead of the pack silently half-applying. Emissive
  * {@code *_e.png} sheets are implemented (#2158) and ride the index as
@@ -696,7 +696,8 @@ public final class McPatcherPackScanner {
      * aggregated per feature and root so one pack yields a handful of
      * entries, sorted. Supported kinds
      * (ctm/cit/cem/sky/mob/random/font and emissive
-     * {@code *_e.png} sheets, #2158) are never reported; an
+     * {@code *_e.png} sheets, #2158) are never reported, except CIT
+     * potion shortcut textures (#5777), which have no consumer yet; an
      * {@code emissive.properties} counts unless its declared suffix was
      * honoured (#2605), because an invalid or shadowed declaration is
      * config the pack asked for that Facet did not apply. Fixed-name channel
@@ -757,6 +758,22 @@ public final class McPatcherPackScanner {
                     && !honouredEmissive.contains(path)) {
                 counts.merge("emissive texture config (" + root + "/emissive.properties)",
                         1, Integer::sum);
+            } else if (seg.length == 7
+                    && asciiEqualsIgnoreCase(seg[3], "cit")
+                    && asciiEqualsIgnoreCase(seg[4], "potion")
+                    && (asciiEqualsIgnoreCase(seg[5], "normal")
+                            || asciiEqualsIgnoreCase(seg[5], "splash")
+                            || asciiEqualsIgnoreCase(seg[5], "linger"))
+                    && seg[6].length() > 4 && hasPngExtension(seg[6])) {
+                // CIT potion shortcut textures (#5777) have no consumer
+                // yet: the filename-only form is never scanned as a rule,
+                // so name it in the warn-once list instead of silently
+                // ignoring it. Honouring it (filename-to-effect mapping
+                // on the type=item seat, #2765) is the later slice. The
+                // label keeps the pack's actual segment spelling, as the
+                // unsupported-folder labels below do.
+                counts.merge("CIT potion shortcut textures ("
+                        + root + "/" + seg[3] + "/" + seg[4] + "/)", 1, Integer::sum);
             } else if (seg.length >= 5) {
                 // The unsupported folder is recognised in any case (a
                 // Windows-authored pack may ship OPTIFINE/GUI/), so the
