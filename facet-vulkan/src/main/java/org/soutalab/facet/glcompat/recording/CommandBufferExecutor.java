@@ -39,6 +39,7 @@ import org.soutalab.facet.glcompat.GLSMPrograms;
 import org.soutalab.facet.glcompat.GLSMRasterizer;
 import org.soutalab.facet.glcompat.GLSMTextures;
 import org.soutalab.facet.glcompat.GLSMVertexInput;
+import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
 import org.soutalab.facet.glcompat.ffp.FfpExtendedAttribs;
 
 /**
@@ -96,13 +97,17 @@ public final class CommandBufferExecutor {
                     final int cap = memGetInt(ptr);
                     final int index = memGetInt(ptr + 4);
                     ptr += 8;
-                    GLSMEnable.glEnablei(cap, index);
+                    // The production capture route owns the indexed enable's seats (executor,
+                    // flat enable record and scalar index-0 mirrors), so replay and a direct
+                    // call leave identical state; GLSMEnable's own recording path still
+                    // executes the executor write.
+                    DirectGlCaptureEntry.setCapabilityIndexed(cap, index, true);
                 }
                 case GLCommand.DISABLE_I -> {
                     final int cap = memGetInt(ptr);
                     final int index = memGetInt(ptr + 4);
                     ptr += 8;
-                    GLSMEnable.glDisablei(cap, index);
+                    DirectGlCaptureEntry.setCapabilityIndexed(cap, index, false);
                 }
                 case GLCommand.CLEAR -> {
                     GLSMFramebuffer.glClear(memGetInt(ptr));
@@ -280,7 +285,9 @@ public final class CommandBufferExecutor {
                     final int srcAlpha = memGetInt(ptr + 12);
                     final int dstAlpha = memGetInt(ptr + 16);
                     ptr += 20;
-                    GLSMBlend.glBlendFuncSeparatei(buf, srcRgb, dstRgb, srcAlpha, dstAlpha);
+                    // Same production route as the raw/transformed indexed setter: buffer 0
+                    // also mirrors the Lane 2 ledgers, buffers above 0 stay per-buffer.
+                    DirectGlCaptureEntry.blendFuncSeparateIndexed(buf, srcRgb, dstRgb, srcAlpha, dstAlpha);
                 }
                 case GLCommand.PIXEL_STORE_I -> {
                     final int pname = memGetInt(ptr);
@@ -300,7 +307,7 @@ public final class CommandBufferExecutor {
                     final int modeRgb = memGetInt(ptr + 4);
                     final int modeAlpha = memGetInt(ptr + 8);
                     ptr += 12;
-                    GLSMBlend.glBlendEquationSeparatei(buf, modeRgb, modeAlpha);
+                    DirectGlCaptureEntry.blendEquationIndexed(buf, modeRgb, modeAlpha);
                 }
                 case GLCommand.COLOR_MASK -> {
                     final boolean r = memGetInt(ptr) != 0;
@@ -317,7 +324,7 @@ public final class CommandBufferExecutor {
                     final boolean b = memGetInt(ptr + 12) != 0;
                     final boolean a = memGetInt(ptr + 16) != 0;
                     ptr += 20;
-                    GLSMBlend.glColorMaski(index, r, g, b, a);
+                    DirectGlCaptureEntry.colorMaskIndexed(index, r, g, b, a);
                 }
                 case GLCommand.STENCIL_FUNC_SEPARATE -> {
                     final int face = memGetInt(ptr);

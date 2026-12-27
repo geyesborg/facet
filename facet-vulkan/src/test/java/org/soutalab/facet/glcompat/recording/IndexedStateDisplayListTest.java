@@ -206,6 +206,8 @@ class IndexedStateDisplayListTest {
                     trackerBlendFunc(2), "replay must apply buffer 2's indexed factors");
         } finally {
             GLSMBlend.glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+            NativeRasterState.current().blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
+            RenderStateTable.current().setBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
         }
     }
 
