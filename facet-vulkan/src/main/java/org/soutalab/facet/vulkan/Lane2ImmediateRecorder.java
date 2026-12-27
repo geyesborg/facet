@@ -31524,7 +31524,7 @@ this.frame.frameBufferOpen = false;
      * call (the world capture's getTexImage / readPixels) left a seat holding an already-submitted buffer
      * behind it, and that seat's consumption then met {@code beginPackRecording} with the frame buffer no
      * longer open - the seated frame failed into backoff at the screenshot moment (diagnosis seat C). An
-     * attempt the early close leaves unconsumed settles as abandoned, never as a frame failure.
+     * attempt the early close leaves unconsumed is held until the pass ends, never charged as a failure.
      */
     void submitOpenFrameBuffer() {
         if (queueOpenFrameBuffer()) {
@@ -31555,6 +31555,8 @@ this.frame.frameBufferOpen = false;
         try {
             this.frame.facet$finishFrameBuffer();
         } finally {
+            // A readback inside the world pass is no pack failure: hold the attempt over the seat close.
+            org.soutalab.facet.vulkan.pack.ShaderPackRuntime.holdAttemptForEarlySubmit();
             org.soutalab.facet.vulkan.pack.ShaderPackRuntime.endNativeFrame(
                     org.soutalab.facet.vulkan.pack.ShaderPackRuntime.SeatCloseReason.BOUNDARY);
             // Withdraw the Lane 3 publication with the buffer, as the adapter's finish does. A
