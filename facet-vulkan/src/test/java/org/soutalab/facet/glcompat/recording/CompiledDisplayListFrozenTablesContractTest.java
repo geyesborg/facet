@@ -9,6 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.recording.commands.AttribLayoutKey;
 import org.soutalab.facet.glcompat.recording.commands.IndexedDrawBatch;
 
 /**
@@ -23,12 +25,17 @@ import org.soutalab.facet.glcompat.recording.commands.IndexedDrawBatch;
  */
 class CompiledDisplayListFrozenTablesContractTest {
 
+    private static AttribLayoutKey layout() {
+        return new AttribLayoutKey(new int[] {0}, new int[] {3},
+                new int[] {GL11.GL_FLOAT}, new boolean[] {false});
+    }
+
     @Test
     void tablesIgnoreProducerWritesAndRefuseHolderMutation() {
         Object first = new Object();
         Object second = new Object();
         Object[] complex = {first, second};
-        IndexedDrawBatch batch = new IndexedDrawBatch(null, 11, 22);
+        IndexedDrawBatch batch = new IndexedDrawBatch(layout(), 11, 22);
         List<IndexedDrawBatch> batches = new ArrayList<>(List.of(batch));
         CompiledDisplayList list =
                 new CompiledDisplayList(null, complex, null, batches, null);
@@ -43,7 +50,7 @@ class CompiledDisplayListFrozenTablesContractTest {
         assertArrayEquals(new Object[] {first, second}, list.getComplexObjects());
 
         assertThrows(UnsupportedOperationException.class,
-                () -> list.getIndexedBatches().add(new IndexedDrawBatch(null, 33, 44)));
+                () -> list.getIndexedBatches().add(new IndexedDrawBatch(layout(), 33, 44)));
         assertThrows(UnsupportedOperationException.class,
                 () -> list.getIndexedBatches().clear());
         assertEquals(List.of(batch), list.getIndexedBatches());
@@ -60,6 +67,6 @@ class CompiledDisplayListFrozenTablesContractTest {
         assertTrue(CompiledDisplayList.EMPTY.getIndexedBatches().isEmpty());
         assertThrows(UnsupportedOperationException.class,
                 () -> CompiledDisplayList.EMPTY.getIndexedBatches()
-                        .add(new IndexedDrawBatch(null, 11, 22)));
+                        .add(new IndexedDrawBatch(layout(), 11, 22)));
     }
 }
