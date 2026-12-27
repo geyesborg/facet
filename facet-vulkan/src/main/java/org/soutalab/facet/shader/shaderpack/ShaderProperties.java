@@ -1183,13 +1183,28 @@ public class ShaderProperties {
 		return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
 	}
 
-	private static String asciiUpper(String value) {
-		StringBuilder out = new StringBuilder(value.length());
-		for (int i = 0; i < value.length(); i++) {
+	// Canonical tokens (MIXED, RGBA16F, UNSIGNED_BYTE) are already
+	// upper-case, so scan first and hand an unchanged token back
+	// as-is instead of building a StringBuilder and a fresh String
+	// for every lookup; only a token with an ASCII lower-case
+	// letter pays for the copy, seeded with the prefix already
+	// scanned. Unicode lookalikes stay unfolded, as before.
+	static String asciiUpper(String value) {
+		int length = value.length();
+		for (int i = 0; i < length; i++) {
 			char c = value.charAt(i);
-			out.append(c >= 'a' && c <= 'z' ? (char) (c - ('a' - 'A')) : c);
+			if (c >= 'a' && c <= 'z') {
+				char[] out = new char[length];
+				value.getChars(0, i, out, 0);
+				out[i] = (char) (c - ('a' - 'A'));
+				for (int j = i + 1; j < length; j++) {
+					char d = value.charAt(j);
+					out[j] = d >= 'a' && d <= 'z' ? (char) (d - ('a' - 'A')) : d;
+				}
+				return new String(out);
+			}
 		}
-		return out.toString();
+		return value;
 	}
 
 	// Single-token directive values (clouds, dhClouds, shadow.culling,
