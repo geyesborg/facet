@@ -72,6 +72,35 @@ class ClsScreenFactoryReferenceContractTest {
     }
 
     @Test
+    void invalidReferenceWarningsNameTheReference() throws IOException {
+        // Resolution, JSON read and object recovery failures must name
+        // the reference that failed, as config-parent warnings do, so a
+        // pack author with several factory entries can tell which one
+        // was skipped. A chained reference names the failing link.
+        write("resources/customloadingscreen/factory/broken.json", "{");
+        write("resources/customloadingscreen/factory/notobject.json", "[1,2]");
+        write("resources/customloadingscreen/factory/chain.json", "\"broken2\"");
+        write("resources/customloadingscreen/factory/broken2.json", "{");
+        root("""
+                {"renders":[
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                   "colour":"0xffff0000",
+                   "position":{"width":"screen_width","height":"screen_height"}}
+                ],"factories":["../escape","broken","notobject","chain"]}
+                """);
+        pixel();
+        String output = capture(() -> {
+            BufferedImage frame = frame(load(), 1);
+            assertNotNull(frame, "screen renders without the refused factories");
+            assertEquals(0xffff0000, frame.getRGB(50, 50));
+        });
+        assertTrue(output.contains("factory reference ../escape ignored"), output);
+        assertTrue(output.contains("factory reference broken ignored"), output);
+        assertTrue(output.contains("factory reference notobject ignored"), output);
+        assertTrue(output.contains("factory reference broken2 ignored"), output);
+    }
+
+    @Test
     void inlineFactoryStillDraws() throws IOException {
         root("""
                 {"renders":[],"factories":[
