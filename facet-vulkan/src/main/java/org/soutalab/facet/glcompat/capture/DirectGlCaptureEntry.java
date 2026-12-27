@@ -49,7 +49,6 @@ import org.soutalab.facet.vulkan.GlsmBufferState;
 import org.soutalab.facet.vulkan.GlsmClientArrayState;
 import org.soutalab.facet.vulkan.GlsmEnableState;
 import org.soutalab.facet.vulkan.GlsmIndexedRasterState;
-import org.soutalab.facet.vulkan.GlsmImmediateState;
 import org.soutalab.facet.vulkan.GlsmAttribStacks;
 import org.soutalab.facet.vulkan.GlsmNameLedger;
 import org.soutalab.facet.vulkan.LegacyAttribSnapshot;
@@ -819,6 +818,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case SEM_POINT_SIZE:
                 // Was a no-op row (e86): a raw glPointSize never reached the GLSM seat,
                 // so the point-size query and the sink's size push kept the initial 1.0.
+                // The GLSM front validates the size and mirrors an accepted value into
+                // both its tracked seat and GlsmImmediateState (the capture query's answer).
                 GLSMRasterizer.glPointSize(f(c[0]));
                 return 0L;
             case SEM_SAMPLE_COVERAGE:
@@ -827,12 +828,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GLSMRasterizer.glSampleCoverage(f(c[0]), c[1] != 0L);
                 return 0L;
             case SEM_VIEWPORT:
-                FramebufferViewportState.current().set((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
+                // The GLSM front owns validation/error recording, display-list
+                // recording, the tracker viewport and the capture rectangle.
+                GLSMRasterizer.glViewport((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
                 return 0L;
-            case SEM_SCISSOR:
-                NativeRasterState.current().noteScissorCall();
-                NativeRasterState.current().scissor((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
+            case SEM_SCISSOR: {
+                final int x = (int) c[0];
+                final int y = (int) c[1];
+                final int width = (int) c[2];
+                final int height = (int) c[3];
+                // GLSM validates/records the box; the Lane 2 mirror and call
+                // counter move only for an accepted box.
+                GLSMRasterizer.glScissor(x, y, width, height);
+                if (GLSMRasterizer.isValidScissor(width, height)) {
+                    NativeRasterState.current().noteScissorCall();
+                    NativeRasterState.current().scissor(x, y, width, height);
+                }
                 return 0L;
+            }
             case SEM_CLEAR:
                 recordClear((int) c[0]);
                 return 0L;
@@ -847,7 +860,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GLSMDepthStencilAlpha.glClearStencil((int) c[0]);
                 return 0L;
             case SEM_LINE_WIDTH:
-                GlsmImmediateState.current().lineWidth(f(c[0]));
+                // Route through the GLSM front so a non-positive width is refused with
+                // GL_INVALID_VALUE and never reaches GlsmImmediateState or the tracker.
+                GLSMRasterizer.glLineWidth(f(c[0]));
                 return 0L;
             case SEM_USE_PROGRAM:
                 final int usedProgram = (int) c[0];
@@ -1009,20 +1024,29 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 return 0L;
             }
-            case SEM_CULL_FACE:
-                GLSMRasterizer.glCullFace((int) c[0]);
-                // The ledger write is the whole register story now (C-4 single-ledger
-                // ruling): NativeRasterState is the only cull owner, the mirror derives
-                // the key's cull mode from it, and the ledger's change listener
-                // republishes the register an excursion inherits - including the
-                // "off, face remembered" case the mirror's old single field could not
-                // hold, which is why this seat used to forward to the mirror by hand.
-                NativeRasterState.current().cullFace((int) c[0]);
+            case SEM_CULL_FACE: {
+                final int face = (int) c[0];
+                // GLSM validates/records the face; the single ledger writes only
+                // for an accepted face. NativeRasterState is the cull owner, the
+                // mirror derives the key's cull mode from it, and the ledger's
+                // change listener republishes the register an excursion inherits -
+                // including the "off, face remembered" case the mirror's old
+                // single field could not hold, which is why this seat used to
+                // forward to the mirror by hand.
+                GLSMRasterizer.glCullFace(face);
+                if (GLSMRasterizer.isValidCullFace(face)) {
+                    NativeRasterState.current().cullFace(face);
+                }
                 return 0L;
-            case SEM_FRONT_FACE:
-                GLSMRasterizer.glFrontFace((int) c[0]);
-                NativeRasterState.current().frontFace((int) c[0]);
+            }
+            case SEM_FRONT_FACE: {
+                final int mode = (int) c[0];
+                GLSMRasterizer.glFrontFace(mode);
+                if (GLSMRasterizer.isValidFrontFace(mode)) {
+                    NativeRasterState.current().frontFace(mode);
+                }
                 return 0L;
+            }
             case SEM_POLYGON_OFFSET:
                 GLSMRasterizer.glPolygonOffset(f(c[0]), f(c[1]));
                 NativeRasterState.current().polygonOffset(f(c[0]), f(c[1]));
@@ -1580,7 +1604,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         // The scalar mirror is conditional on the owner accepting the write:
         // a refused call (non-finite component, negative size) moves no state.
         boolean accepted = GlsmIndexedRasterState.current().viewportIndexed(index, x, y, width, height);
-        if (accepted && index == 0) {
+        if (!accepted) {
+            recordIndexedRasterRefusal();
+            return;
+        }
+        if (index == 0) {
             FramebufferViewportState.current().set(Math.round(x), Math.round(y),
                     Math.round(width), Math.round(height));
         }
@@ -1589,10 +1617,22 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     /** Records one indexed scissor box (glScissorIndexed, q-1182); index 0 also takes the scalar seat. */
     public static void scissorIndexed(int index, int x, int y, int width, int height) {
         boolean accepted = GlsmIndexedRasterState.current().scissorIndexed(index, x, y, width, height);
-        if (accepted && index == 0) {
+        if (!accepted) {
+            recordIndexedRasterRefusal();
+            return;
+        }
+        if (index == 0) {
             NativeRasterState.current().noteScissorCall();
             NativeRasterState.current().scissor(x, y, width, height);
         }
+    }
+
+    /** Records the GL error for an indexed viewport/scissor write the owner refused. */
+    private static void recordIndexedRasterRefusal() {
+        // Indexed viewport/scissor writes are not display-list recorded, so there is
+        // no replay pass to re-enter this guard: record the refusal immediately even
+        // while a list is being compiled.
+        DirectGlExecutor.EXECUTOR.recordError(0x0501); // GL_INVALID_VALUE
     }
 
     /** Records one indexed depth range (glDepthRangeIndexed, q-1182); index 0 also takes the scalar seat. */

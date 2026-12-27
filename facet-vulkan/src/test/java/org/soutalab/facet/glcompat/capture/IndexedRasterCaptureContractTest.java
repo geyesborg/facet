@@ -5,6 +5,7 @@ import org.soutalab.facet.glcompat.GLContextState;
 import org.soutalab.facet.glcompat.GLSMDepthStencilAlpha;
 import org.soutalab.facet.glcompat.GLSMRasterizer;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.vulkan.FramebufferViewportState;
 import org.soutalab.facet.vulkan.GlsmIndexedRasterState;
 import org.soutalab.facet.vulkan.NativeRasterState;
@@ -120,6 +121,7 @@ class IndexedRasterCaptureContractTest {
             raster.depthRange(depthNearBefore, depthFarBefore);
             state.minSampleShading(shadingBefore);
             ctx.minSampleShadingValue = ctxShadingBefore;
+            DirectGlExecutor.EXECUTOR.getError();
         }
     }
 }
