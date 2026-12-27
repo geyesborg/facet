@@ -266,7 +266,13 @@ public abstract class OptionEntry<T> {
                 int index = Arrays.binarySearch(this.stops, v);
                 return (float) index / (float) (this.stops.length - 1);
             }
-            return (float) (v - this.min) / (float) (this.max - this.min);
+            // Widen before subtracting: a slider spanning more than
+            // Integer.MAX_VALUE (min near Integer.MIN_VALUE, max near
+            // Integer.MAX_VALUE) overflowed both differences in int, so
+            // the middle of the range reported a fraction in the
+            // billions instead of 0.5. The long differences convert to
+            // the same floats as before for every narrower range.
+            return (float) ((long) v - this.min) / (float) ((long) this.max - this.min);
         }
 
         public void setFromFraction(float fraction) {
@@ -276,8 +282,11 @@ public abstract class OptionEntry<T> {
                 setValue(this.stops[index]);
                 return;
             }
-            int raw = Math.round(this.min + clamped * (this.max - this.min));
-            setValue(clampAndSnap(raw));
+            // Same widening as getFraction: in int the span of a
+            // full-range slider wrapped negative, so dragging to the
+            // middle of the track landed on the minimum.
+            long raw = Math.round(this.min + (double) clamped * ((long) this.max - this.min));
+            setValue(clampAndSnap((int) Math.max(this.min, Math.min((long) this.max, raw))));
         }
 
         private int clampAndSnap(int value) {
@@ -285,15 +294,15 @@ public abstract class OptionEntry<T> {
             if (this.stops != null) {
                 int nearest = this.stops[0];
                 for (int stop : this.stops) {
-                    if (Math.abs(stop - clamped) < Math.abs(nearest - clamped)) {
+                    if (Math.abs((long) stop - clamped) < Math.abs((long) nearest - clamped)) {
                         nearest = stop;
                     }
                 }
                 return nearest;
             }
-            int offset = clamped - this.min;
-            int snapped = this.min + Math.round((float) offset / this.step) * this.step;
-            return Math.max(this.min, Math.min(this.max, snapped));
+            long offset = (long) clamped - this.min;
+            long snapped = this.min + Math.round((double) offset / this.step) * (long) this.step;
+            return (int) Math.max(this.min, Math.min((long) this.max, snapped));
         }
 
         @Override

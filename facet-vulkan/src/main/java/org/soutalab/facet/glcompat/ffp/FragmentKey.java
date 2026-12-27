@@ -10,6 +10,7 @@ package org.soutalab.facet.glcompat.ffp;
 
 
 import java.util.Arrays;
+import java.util.Objects;
 
 import org.soutalab.facet.glcompat.CoverageDiscard;
 import org.soutalab.facet.glcompat.GLSMRasterizer;
@@ -239,8 +240,18 @@ public final class FragmentKey {
         return bits;
     }
 
-    /** Create FragmentKey from packed scratch data. Only called on cache miss. */
+    /**
+     * Create FragmentKey from packed scratch data. Only called on cache miss.
+     *
+     * @param len number of significant longs, as returned by {@link #packFromState(long[])}:
+     *            1..{@link #MAX_UNITS}, and never past the scratch array itself
+     */
     public static FragmentKey fromPacked(long[] scratch, int len) {
+        Objects.requireNonNull(scratch, "scratch");
+        if (len < 1 || len > MAX_UNITS || len > scratch.length) {
+            throw new IllegalArgumentException(
+                    "FragmentKey packed length " + len + " outside 1.." + Math.min(MAX_UNITS, scratch.length));
+        }
         final long[] copy = Arrays.copyOf(scratch, len);
         return new FragmentKey(copy, Arrays.hashCode(copy));
     }

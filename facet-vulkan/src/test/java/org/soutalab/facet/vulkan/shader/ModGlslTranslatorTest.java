@@ -3490,4 +3490,83 @@ class ModGlslTranslatorTest {
         assertTrue(unknown.failure().contains("MISSING"),
                 () -> "the refusal names the unknown symbol: " + unknown.failure());
     }
+
+    /**
+     * A {@code #version} written inside a comment is not the program's dialect: a block
+     * comment naming 330 ahead of the real {@code #version 120} selected the modern
+     * reserved-word set, which left names such as {@code texture} unrenamed for GLSL 450
+     * to refuse. The clean legacy and modern controls pin that the real directive still
+     * selects the dialect on both sides.
+     */
+    @Test
+    void ignoresAVersionInsideCommentsWhenChoosingTheDialect() {
+        ModGlslTranslator.Result block = ModGlslTranslator.translateDirect(QUAD_VERTEX, """
+                /*
+                #version 330
+                */
+                #version 120
+                uniform sampler2D texture;
+                void main() { gl_FragColor = texture2D(texture, vec2(0.5)); }
+                """);
+        assertNull(block.failure(), () -> "unexpected failure: " + block.failure());
+        assertTrue(block.fragment().contains("uniform sampler2D facet_r_texture;"),
+                () -> "block-comment version selected the modern dialect:\n" + block.fragment());
+        assertEquals(List.of(new ModGlslTranslator.SamplerBinding("texture", "sampler2D", 0)),
+                block.samplers());
+        assertCompiles(block.fragment(), Shaderc.shaderc_fragment_shader);
+
+        // A line-comment version is ignored, and the `// /*` must not pair with the trailing
+        // `*/`: the version and sampler between them are live code, and the blanking follows
+        // GLSL's single-pass lexing.
+        ModGlslTranslator.Result line = ModGlslTranslator.translateDirect(QUAD_VERTEX, """
+                // #version 330
+                // /*
+                #version 120
+                uniform sampler2D texture;
+                void main() { gl_FragColor = texture2D(texture, vec2(0.5)); } // */
+                """);
+        assertNull(line.failure(), () -> "unexpected failure: " + line.failure());
+        assertTrue(line.fragment().contains("uniform sampler2D facet_r_texture;"),
+                () -> "line comment or a stray block open changed the dialect:\n" + line.fragment());
+        assertEquals(List.of(new ModGlslTranslator.SamplerBinding("texture", "sampler2D", 0)),
+                line.samplers());
+        assertCompiles(line.fragment(), Shaderc.shaderc_fragment_shader);
+
+        ModGlslTranslator.Result legacy = ModGlslTranslator.translateDirect(QUAD_VERTEX, """
+                #version 120
+                uniform sampler2D texture;
+                void main() { gl_FragColor = texture2D(texture, vec2(0.5)); }
+                """);
+        assertNull(legacy.failure(), () -> "unexpected failure: " + legacy.failure());
+        assertTrue(legacy.fragment().contains("uniform sampler2D facet_r_texture;"),
+                () -> "clean legacy source kept the reserved name:\n" + legacy.fragment());
+        assertCompiles(legacy.fragment(), Shaderc.shaderc_fragment_shader);
+
+        ModGlslTranslator.Result modern = ModGlslTranslator.translateDirect("""
+                #version 330 core
+                layout(location = 0) in vec2 position;
+                out vec2 uv;
+                void main() {
+                    gl_Position = vec4(position, 0.0, 1.0);
+                    uv = position * 0.5 + 0.5;
+                }
+                """, """
+                /*
+                #version 120
+                */
+                #version 330 core
+                in vec2 uv;
+                uniform sampler2D tex;
+                out vec4 fragColor;
+                void main() { fragColor = texture(tex, uv); }
+                """);
+        assertNull(modern.failure(), () -> "unexpected failure: " + modern.failure());
+        assertTrue(modern.fragment().contains("texture(tex, uv)"),
+                () -> "commented version selected the legacy dialect:\n" + modern.fragment());
+        assertFalse(modern.fragment().contains("facet_r_texture"), modern.fragment());
+        assertEquals(List.of(new ModGlslTranslator.SamplerBinding("tex", "sampler2D", 0)),
+                modern.samplers());
+        assertCompiles(modern.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(modern.fragment(), Shaderc.shaderc_fragment_shader);
+    }
 }

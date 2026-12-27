@@ -993,6 +993,8 @@ public final class FacetTerrainDriver {
         lightFingerprints.clear();
         present.clear();
         loadedChunkColumns.clear();
+        populatedChunks.clear();
+        awaitingLight.clear();
         issuedAtLoadedEdge.clear();
         liquidAwaitingColumns.clear();
         tileEntitiesBySection.clear();
@@ -1005,6 +1007,7 @@ public final class FacetTerrainDriver {
         tileEntityIndexRebuildAttemptedFor = -1;
         dirty.clear();
         dirtySinceFrame.clear();
+        starvedUntil.clear();
         tickGate.reset();
         sweepKeysDirty = true;
         for (CompletableFuture<MeshBuffers> future : pending.values()) {

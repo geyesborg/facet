@@ -9,16 +9,17 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The patch-group table's own invariants, at the seam the offline suite can check. The table itself is the
- * one place that owns the census: member counts derive from it here instead of restating a hardcoded total,
- * so adding a mixin is a one-place change (register it) and a drift between the table's views breaks loudly.
+ * The patch-group table's own invariants, at the seam the offline suite can check. The 110 and 15 below are
+ * the member-census pins, independent of the table they check: every other site derives its count from the table
+ * (the group census is pinned once in {@code PatchGroupsFrozenTablesContractTest}), so adding a mixin means
+ * registering it and deliberately adopting the new census here, and unadopted drift breaks loudly.
  * Completeness against the source tree is the Python checker's job
  * ({@code scripts/check_patch_groups.py}); this class pins the Java side's reading of the table.
  */
 class PatchGroupsTest {
 
     @Test
-    void everyMemberIsListedOnceWithNoDuplicates() {
+    void memberCensusIsOneHundredTenWithNoDuplicates() {
         int members = 0;
         Set<String> seen = new HashSet<>();
         for (String group : PatchGroups.groups()) {
@@ -29,7 +30,9 @@ class PatchGroupsTest {
                 assertTrue(seen.add(member), member + " is listed twice");
             }
         }
-        assertEquals(members, seen.size(), "every listed member is distinct");
+        assertEquals(110, members, "member census drifted; adopt the new count deliberately");
+        assertEquals(15, PatchGroups.get("tweaks").members().size(),
+                "tweaks census drifted; moving a mixin between groups keeps the total, so pin it separately");
     }
 
     @Test

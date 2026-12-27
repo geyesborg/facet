@@ -433,6 +433,17 @@ public record PackExecutionPlan(
 
         Optional<SpirvModuleBundle> program();
 
+        /**
+         * The pass' program, or null when the pass carries none: the
+         * allocation-free form of {@link #program()} for the executor's
+         * per-frame pass loop. The default derives it from {@code program()};
+         * every pass record overrides it to return its own bundle field (or
+         * null).
+         */
+        default SpirvModuleBundle programOrNull() {
+            return program().orElse(null);
+        }
+
         List<String> inputTargets();
 
         List<String> outputTargets();
@@ -561,6 +572,11 @@ public record PackExecutionPlan(
             public Optional<SpirvModuleBundle> program() {
                 return Optional.ofNullable(spirv);
             }
+
+            @Override
+            public SpirvModuleBundle programOrNull() {
+                return spirv;
+            }
         }
 
         /**
@@ -668,6 +684,11 @@ public record PackExecutionPlan(
             public Optional<SpirvModuleBundle> program() {
                 return Optional.empty();
             }
+
+            @Override
+            public SpirvModuleBundle programOrNull() {
+                return null;
+            }
         }
 
         /**
@@ -711,6 +732,11 @@ public record PackExecutionPlan(
             @Override
             public Optional<SpirvModuleBundle> program() {
                 return Optional.ofNullable(spirv);
+            }
+
+            @Override
+            public SpirvModuleBundle programOrNull() {
+                return spirv;
             }
         }
 
@@ -758,6 +784,11 @@ public record PackExecutionPlan(
             @Override
             public Optional<SpirvModuleBundle> program() {
                 return Optional.ofNullable(spirv);
+            }
+
+            @Override
+            public SpirvModuleBundle programOrNull() {
+                return spirv;
             }
         }
 
@@ -807,6 +838,11 @@ public record PackExecutionPlan(
             public Optional<SpirvModuleBundle> program() {
                 return Optional.ofNullable(spirv);
             }
+
+            @Override
+            public SpirvModuleBundle programOrNull() {
+                return spirv;
+            }
         }
 
         /**
@@ -836,6 +872,11 @@ public record PackExecutionPlan(
             @Override
             public Optional<SpirvModuleBundle> program() {
                 return Optional.empty();
+            }
+
+            @Override
+            public SpirvModuleBundle programOrNull() {
+                return null;
             }
         }
 
@@ -869,6 +910,11 @@ public record PackExecutionPlan(
             public Optional<SpirvModuleBundle> program() {
                 return Optional.empty();
             }
+
+            @Override
+            public SpirvModuleBundle programOrNull() {
+                return null;
+            }
         }
 
         /**
@@ -892,6 +938,11 @@ public record PackExecutionPlan(
             @Override
             public Optional<SpirvModuleBundle> program() {
                 return Optional.empty();
+            }
+
+            @Override
+            public SpirvModuleBundle programOrNull() {
+                return null;
             }
 
             @Override
@@ -962,6 +1013,11 @@ public record PackExecutionPlan(
             public Optional<SpirvModuleBundle> program() {
                 return Optional.ofNullable(spirv);
             }
+
+            @Override
+            public SpirvModuleBundle programOrNull() {
+                return spirv;
+            }
         }
 
         /** One composite pass of the post chain with per-target swaps. */
@@ -1025,6 +1081,11 @@ public record PackExecutionPlan(
             public Optional<SpirvModuleBundle> program() {
                 return Optional.ofNullable(spirv);
             }
+
+            @Override
+            public SpirvModuleBundle programOrNull() {
+                return spirv;
+            }
         }
 
         /** The final pass: writes the swapchain image directly (the template's P5). */
@@ -1062,6 +1123,11 @@ public record PackExecutionPlan(
             @Override
             public Optional<SpirvModuleBundle> program() {
                 return Optional.ofNullable(spirv);
+            }
+
+            @Override
+            public SpirvModuleBundle programOrNull() {
+                return spirv;
             }
 
             @Override

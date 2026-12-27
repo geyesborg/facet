@@ -13,6 +13,8 @@ import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL13;
 import org.soutalab.facet.core.glcompat.ComputeProgramHandle;
 import org.soutalab.facet.core.glcompat.DirectGlDrawState;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink;
@@ -31,12 +33,14 @@ import org.soutalab.facet.glcompat.stacks.BooleanStateStack;
 import org.soutalab.facet.glcompat.stacks.FogStateStack;
 import org.soutalab.facet.glcompat.stacks.TextureBindingStack;
 import org.soutalab.facet.glcompat.states.FogState;
+import org.soutalab.facet.glcompat.states.TexEnvState;
 import org.soutalab.facet.glcompat.states.TextureUnitArray;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 import org.soutalab.facet.vulkan.FramebufferViewportState;
 import org.soutalab.facet.vulkan.GlsmImmediateState;
 import org.soutalab.facet.vulkan.ImmediateFogState;
 import org.soutalab.facet.vulkan.NativeRasterState;
+import org.soutalab.facet.vulkan.NativeTextureEnvironment;
 import org.soutalab.facet.vulkan.lane2.Lane2ImmediateState;
 import org.soutalab.facet.vulkan.lane2.Lane2StateMirror;
 import static org.soutalab.facet.glcompat.backend.DirectGlRuntime.*;
@@ -300,6 +304,12 @@ public final class DirectGlStateTracker {
                     ? Lane2StateMirror.current().lightmapUnitEnabled()
                     : household.texture2dEnabled(unit));
         }
+        // The tex-env half of the excursion entrance (#3655's reverse direction): the game's
+        // combine, scale and env-colour state lives in NativeTextureEnvironment, while the FFP
+        // fragment key and uniforms read the GLSM per-unit TexEnvState. Seed all units, not
+        // just the active one: RenderLivingBase.setBrightness writes its hurt tint to unit 1
+        // and then restores unit 0 before the excursion opens.
+        syncTexEnvFromNative();
         Lane2StateMirror mirror = Lane2StateMirror.current();
         if (register == mirror.register()) {
             // Seed from the mirror household's immediate state, not from the
@@ -532,6 +542,113 @@ public final class DirectGlStateTracker {
         if (changed) {
             GLStateManager.ctx().fragmentGeneration++;
         }
+    }
+
+    /**
+     * Seeds the GLSM per-unit texture environment from {@link NativeTextureEnvironment}, the store every raw and
+     * manager texEnv route writes. The GLSM stub mirrors its own writes into that store, but the reverse never
+     * happened: the mixin and hint entries cancel the GL call after writing the native store, so generated FFP
+     * programs and display-list excursions read whatever GLSM held from an earlier excursion instead of the game's
+     * combine, scale and env-colour state. Value-guarded like the lighting and fog seeds: an unchanged environment
+     * writes nothing and bumps no generation. Runs for every register, not only the mirror's, because the native
+     * environment is a process-global owner independent of the register's identity.
+     */
+    private static void syncTexEnvFromNative() {
+        NativeTextureEnvironment game = NativeTextureEnvironment.current();
+        TextureUnitArray textures = GLStateManager.getTextures();
+        boolean changed = false;
+        final int units = Math.min(GLStateManager.MAX_TEXTURE_UNITS, NativeTextureEnvironment.UNITS);
+        for (int unit = 0; unit < units; unit++) {
+            TexEnvState state = textures.getTexEnvState(unit);
+            // Native stores only the pnames a writer sent; its unset defaults are partial (most combine args and
+            // scales read as 0). A zero answer therefore maps to the GL default TexEnvState.reset() starts from, so
+            // a unit nobody wrote keeps its defaults and a fresh environment produces no changes.
+            final int mode = texEnvEnumOrDefault(game.unitParameter(unit, NativeTextureEnvironment.MODE),
+                    GL11.GL_MODULATE);
+            final int combineRgb = texEnvEnumOrDefault(game.unitParameter(unit, NativeTextureEnvironment.RGB),
+                    GL11.GL_MODULATE);
+            final int combineAlpha = texEnvEnumOrDefault(game.unitParameter(unit, NativeTextureEnvironment.ALPHA),
+                    GL11.GL_MODULATE);
+            final int sourceRgb0 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_SOURCE0_RGB),
+                    GL11.GL_TEXTURE);
+            final int sourceRgb1 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_SOURCE1_RGB),
+                    GL13.GL_PREVIOUS);
+            final int sourceRgb2 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_SOURCE2_RGB),
+                    GL13.GL_CONSTANT);
+            final int sourceAlpha0 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_SOURCE0_ALPHA),
+                    GL11.GL_TEXTURE);
+            final int sourceAlpha1 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_SOURCE1_ALPHA),
+                    GL13.GL_PREVIOUS);
+            final int sourceAlpha2 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_SOURCE2_ALPHA),
+                    GL13.GL_CONSTANT);
+            final int operandRgb0 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_OPERAND0_RGB),
+                    GL11.GL_SRC_COLOR);
+            final int operandRgb1 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_OPERAND1_RGB),
+                    GL11.GL_SRC_COLOR);
+            final int operandRgb2 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_OPERAND2_RGB),
+                    GL11.GL_SRC_ALPHA);
+            final int operandAlpha0 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_OPERAND0_ALPHA),
+                    GL11.GL_SRC_ALPHA);
+            final int operandAlpha1 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_OPERAND1_ALPHA),
+                    GL11.GL_SRC_ALPHA);
+            final int operandAlpha2 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_OPERAND2_ALPHA),
+                    GL11.GL_SRC_ALPHA);
+            final float scaleRgb = texEnvScaleOrDefault(game.unitParameter(unit, GL13.GL_RGB_SCALE));
+            final float scaleAlpha = texEnvScaleOrDefault(game.unitParameter(unit, GL11.GL_ALPHA_SCALE));
+            final float colorR = game.unitColorComponent(unit, 0);
+            final float colorG = game.unitColorComponent(unit, 1);
+            final float colorB = game.unitColorComponent(unit, 2);
+            final float colorA = game.unitColorComponent(unit, 3);
+            if (state.mode == mode && state.combineRgb == combineRgb && state.combineAlpha == combineAlpha
+                    && state.sourceRgb[0] == sourceRgb0 && state.sourceRgb[1] == sourceRgb1
+                    && state.sourceRgb[2] == sourceRgb2 && state.sourceAlpha[0] == sourceAlpha0
+                    && state.sourceAlpha[1] == sourceAlpha1 && state.sourceAlpha[2] == sourceAlpha2
+                    && state.operandRgb[0] == operandRgb0 && state.operandRgb[1] == operandRgb1
+                    && state.operandRgb[2] == operandRgb2 && state.operandAlpha[0] == operandAlpha0
+                    && state.operandAlpha[1] == operandAlpha1 && state.operandAlpha[2] == operandAlpha2
+                    && Float.compare(state.scaleRgb, scaleRgb) == 0
+                    && Float.compare(state.scaleAlpha, scaleAlpha) == 0
+                    && Float.compare(state.envColorR, colorR) == 0 && Float.compare(state.envColorG, colorG) == 0
+                    && Float.compare(state.envColorB, colorB) == 0 && Float.compare(state.envColorA, colorA) == 0) {
+                continue;
+            }
+            state.beforeModify();
+            state.mode = mode;
+            state.combineRgb = combineRgb;
+            state.combineAlpha = combineAlpha;
+            state.sourceRgb[0] = sourceRgb0;
+            state.sourceRgb[1] = sourceRgb1;
+            state.sourceRgb[2] = sourceRgb2;
+            state.sourceAlpha[0] = sourceAlpha0;
+            state.sourceAlpha[1] = sourceAlpha1;
+            state.sourceAlpha[2] = sourceAlpha2;
+            state.operandRgb[0] = operandRgb0;
+            state.operandRgb[1] = operandRgb1;
+            state.operandRgb[2] = operandRgb2;
+            state.operandAlpha[0] = operandAlpha0;
+            state.operandAlpha[1] = operandAlpha1;
+            state.operandAlpha[2] = operandAlpha2;
+            state.scaleRgb = scaleRgb;
+            state.scaleAlpha = scaleAlpha;
+            state.envColorR = colorR;
+            state.envColorG = colorG;
+            state.envColorB = colorB;
+            state.envColorA = colorA;
+            changed = true;
+        }
+        if (changed) {
+            GLStateManager.ctx().fragmentGeneration++;
+        }
+    }
+
+    /** Native's unset value for an enum pname is 0; valid GL tex-env enums and scales are never 0. */
+    private static int texEnvEnumOrDefault(int value, int glDefault) {
+        return value == 0 ? glDefault : value;
+    }
+
+    /** Native carries a scale as its rounded int (1, 2 or 4); unset reads 0 and means GL's default 1. */
+    private static float texEnvScaleOrDefault(int value) {
+        return value == 0 ? 1.0F : (float) value;
     }
 
     /** Converter -> register: Lane 2 re-reads the state the excursion leaves behind. */

@@ -84,11 +84,22 @@ public final class FaceTableCensus {
 
     static String[] parseWatchSpecs(String spec) {
         java.util.ArrayList<String> out = new java.util.ArrayList<>();
-        for (String part : spec.split(";")) {
-            String trimmed = asciiTrim(part);
+        // Scan segment bounds in the raw spec instead of a regex split
+        // plus a trimmed copy per part: each kept spec is copied once,
+        // straight from its ASCII-trimmed bounds. Empty and
+        // whitespace-only segments drop exactly as before.
+        int start = 0;
+        while (true) {
+            int semi = spec.indexOf(';', start);
+            int end = semi < 0 ? spec.length() : semi;
+            String trimmed = asciiTrim(spec, start, end);
             if (!trimmed.isEmpty()) {
                 out.add(trimmed);
             }
+            if (semi < 0) {
+                break;
+            }
+            start = semi + 1;
         }
         if (out.isEmpty()) {
             out.add("minecraft:concrete:0");
@@ -109,14 +120,13 @@ public final class FaceTableCensus {
         if (cut <= 0) {
             return null;
         }
-        return new String[] {asciiTrim(spec.substring(0, cut)), asciiTrim(spec.substring(cut + 1))};
+        return new String[] {asciiTrim(spec, 0, cut), asciiTrim(spec, cut + 1, spec.length())};
     }
 
     // Token whitespace is ASCII: String.trim would also strip control
-    // pads and land a control-padded watch spec as canonical.
-    private static String asciiTrim(String value) {
-        int start = 0;
-        int end = value.length();
+    // pads and land a control-padded watch spec as canonical. Trimming
+    // by bounds copies each kept field once, not substring-then-trim.
+    private static String asciiTrim(String value, int start, int end) {
         while (start < end && isAsciiWhitespace(value.charAt(start))) {
             start++;
         }

@@ -568,25 +568,36 @@ final class TerrainCtm {
     }
 
     // Mesher threads fill this cache concurrently, like the sibling caches above.
+    // Only static models are cached: a dynamic model's shape is captured per cell,
+    // so the state id alone cannot select its answer.
     private final java.util.concurrent.ConcurrentHashMap<Integer, Boolean> crossedSquaresByState =
             new java.util.concurrent.ConcurrentHashMap<>();
 
-    /** Whether the state's baked model is the crossed-squares (render type 1) form. */
+    /** Whether the state's baked model (or the cell's captured dynamic model) is crossed squares. */
     private boolean isCrossedSquares(WorldSectionSnapshot snapshot, BlockFaceData data, int i, int state) {
+        if (data.isDynamicModel(state)) {
+            int count = snapshot.dynamicQuadCount(i);
+            if (count == 0) {
+                return false;
+            }
+            var quad = new BlockFaceData.ModelQuadView();
+            for (int q = 0; q < count; q++) {
+                snapshot.readDynamicQuad(i, q, quad);
+                if (quad.cullFace < 0 && isCrossedSquaresQuad(quad.positions)) {
+                    return true;
+                }
+            }
+            return false;
+        }
         Boolean cached = crossedSquaresByState.get(state);
         if (cached != null) {
             return cached;
         }
-        boolean dynamic = data.isDynamicModel(state);
-        int count = dynamic ? snapshot.dynamicQuadCount(i) : data.generalQuadCount(state);
+        int count = data.generalQuadCount(state);
         boolean crossed = false;
         var quad = new BlockFaceData.ModelQuadView();
         for (int q = 0; q < count && !crossed; q++) {
-            if (dynamic) {
-                snapshot.readDynamicQuad(i, q, quad);
-            } else {
-                data.readGeneralQuad(state, q, quad);
-            }
+            data.readGeneralQuad(state, q, quad);
             crossed = quad.cullFace < 0 && isCrossedSquaresQuad(quad.positions);
         }
         crossedSquaresByState.put(state, crossed);

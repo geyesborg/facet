@@ -103,6 +103,7 @@ public final class CemProgram {
 
     private final String modelName;
     private final String texturePath;
+    private final String resolvedTexturePath;
     private final int textureWidth;
     private final int textureHeight;
     private final float shadowSize;
@@ -123,6 +124,9 @@ public final class CemProgram {
             float[] initialValues) {
         this.modelName = Objects.requireNonNull(modelName, "modelName");
         this.texturePath = texturePath;
+        // Resolved once at load: the render seat reads the root sheet per entity bind and
+        // must not rebuild the path string each time. resolveTexturePath is pure.
+        this.resolvedTexturePath = resolveTexturePath(texturePath);
         this.textureWidth = textureWidth;
         this.textureHeight = textureHeight;
         this.shadowSize = shadowSize;
@@ -139,9 +143,11 @@ public final class CemProgram {
      * The root {@code texture} resolved to a pack-relative path
      * ({@code assets/<namespace>/...png}), or {@code null} when the program declares no
      * usable root sheet. This is the sheet the renderer binds for the whole entity.
+     * Computed once when the program is constructed, so repeated render-seat lookups
+     * return the same string without rebuilding it.
      */
     public String resolvedTexturePath() {
-        return resolveTexturePath(texturePath);
+        return resolvedTexturePath;
     }
 
     /**
@@ -149,8 +155,9 @@ public final class CemProgram {
      * {@code assets/minecraft/optifine/cem/}, {@code ./} is relative to that folder,
      * {@code ~/} to {@code assets/minecraft/optifine/}, a {@code folder/name} path to
      * {@code assets/minecraft/}, and {@code mod:folder/name} to {@code assets/mod/}.
-     * The {@code .png} suffix is optional. Blank values and {@code ..} traversal resolve
-     * to {@code null} (no sheet), never outside the pack.
+     * The {@code .png} suffix is optional, matched in any ASCII case and kept as
+     * authored. Blank values and {@code ..} traversal resolve to {@code null} (no
+     * sheet), never outside the pack.
      */
     public static String resolveTexturePath(String raw) {
         if (raw == null) {
@@ -215,11 +222,36 @@ public final class CemProgram {
             appendMapped(resolved, raw, tail, end);
         }
         // The resolved path ends with the mapped tail (every prefix
-        // above ends in '/'), so the suffix test reads the tail.
-        if (end - tail < 4 || !raw.regionMatches(end - 4, ".png", 0, 4)) {
+        // above ends in '/'), so the suffix test reads the tail. The
+        // extension is a fixed ASCII word recognised in any ASCII case
+        // (Windows-authored packs keep the authored spelling).
+        if (end - tail < 4 || !asciiRegionMatchesIgnoreCase(raw, end - 4, ".png")) {
             resolved.append(".png");
         }
         return resolved.toString();
+    }
+
+    // ASCII-only: regionMatches(ignoreCase) also folds Unicode case, so a
+    // lookalike letter would be read as the extension instead of staying a
+    // literal sheet name.
+    private static boolean asciiRegionMatchesIgnoreCase(String value, int offset, String word) {
+        if (offset < 0 || offset + word.length() > value.length()) {
+            return false;
+        }
+        for (int i = 0; i < word.length(); i++) {
+            char current = value.charAt(offset + i);
+            char expected = word.charAt(i);
+            if (current >= 'A' && current <= 'Z') {
+                current = (char) (current + ('a' - 'A'));
+            }
+            if (expected >= 'A' && expected <= 'Z') {
+                expected = (char) (expected + ('a' - 'A'));
+            }
+            if (current != expected) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean isSlash(char c) {

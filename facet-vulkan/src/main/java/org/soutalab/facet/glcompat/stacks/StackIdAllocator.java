@@ -20,20 +20,47 @@ public final class StackIdAllocator {
     private StackIdAllocator() {}
 
     public static void beginContext() {
+        // One context is built at a time under the class lock. Beginning
+        // again mid-context reset the counter to 0, so the outer
+        // context's remaining stacks were handed ids its earlier stacks
+        // already own, and the two registrations alias one slot in the
+        // per-context stackById table. Refuse the re-entry instead of
+        // silently duplicating ids.
+        if (next >= 0) {
+            throw new IllegalStateException("stack id context already begun");
+        }
         next = 0;
     }
 
     public static void endContext() {
+        if (next < 0) {
+            throw new IllegalStateException("stack id context ended without begin");
+        }
         if (perContext == -1) {
             perContext = next;
         } else if (next != perContext) {
-            throw new IllegalStateException("stack id count changed across contexts: " + perContext + " -> " + next);
+            int count = next;
+            next = -1;
+            throw new IllegalStateException("stack id count changed across contexts: " + perContext + " -> " + count);
         }
         next = -1;
     }
 
     public static int nextId() {
-        return next >= 0 ? next++ : -1;
+        if (next < 0) {
+            return -1;
+        }
+        // Per-context ids index the stackById table sized capacity(),
+        // whose top STATIC_CAPACITY slots belong to the static ids.
+        // nextStaticId already refuses to overrun its range; this side
+        // did not, so a context with more than STATIC_BASE stacks was
+        // handed ids aliasing the static slots (and past capacity(),
+        // an unnamed array-index error at registration). Refuse at the
+        // boundary the same way.
+        if (next >= STATIC_BASE) {
+            throw new IllegalStateException("per-context stack id capacity exceeded");
+        }
+        return next++;
     }
 
     public static int nextStaticId() {

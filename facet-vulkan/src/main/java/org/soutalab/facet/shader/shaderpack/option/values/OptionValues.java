@@ -21,7 +21,15 @@ public interface OptionValues {
 	}
 
 	default String getStringValueOrDefault(String name) {
-		return getStringValue(name).orElseGet(() -> getOptionSet().getStringOptions().get(name).getOption().getDefaultValue());
+		return getStringValue(name).orElseGet(() -> {
+			if (!getOptionSet().getStringOptions().containsKey(name)) {
+				// Mirror the boolean fallback: an unknown name warns and reads as empty.
+				ShaderLogger.LOGGER.warn("Tried to get string value for unknown option: " + name
+						+ ", defaulting to empty string!");
+				return "";
+			}
+			return getOptionSet().getStringOptions().get(name).getOption().getDefaultValue();
+		});
 	}
 
 	int getOptionsChanged();

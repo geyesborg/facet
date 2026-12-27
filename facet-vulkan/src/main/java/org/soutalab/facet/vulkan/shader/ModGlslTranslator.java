@@ -727,7 +727,8 @@ public final class ModGlslTranslator {
             throw new IllegalArgumentException("a stage has no source");
         }
         computeSource = withoutNulTerminator(computeSource, "compute");
-        String body = renameReserved(strip(computeSource), modernDialect(computeSource));
+        String computeScan = commentBlanked(computeSource);
+        String body = renameReserved(stripDirectives(computeScan), modernDialect(computeScan));
         body = renameBuiltinCollidingFunctions(body);
         // The compute entry is a direct route, so struct definitions are extracted and
         // hoisted exactly as on the direct pair route (see extractStructDefinitions).
@@ -952,10 +953,13 @@ public final class ModGlslTranslator {
         vertexSource = withoutNulTerminator(vertexSource, "vertex");
         fragmentSource = withoutNulTerminator(fragmentSource, "fragment");
         geometrySource = withoutNulTerminator(geometrySource, "geometry");
-        String vertex = renameReserved(strip(vertexSource), modernDialect(vertexSource));
-        String fragment = renameReserved(strip(fragmentSource), modernDialect(fragmentSource));
+        String vertexScan = commentBlanked(vertexSource);
+        String fragmentScan = commentBlanked(fragmentSource);
+        String geometryScan = geometrySource == null ? null : commentBlanked(geometrySource);
+        String vertex = renameReserved(stripDirectives(vertexScan), modernDialect(vertexScan));
+        String fragment = renameReserved(stripDirectives(fragmentScan), modernDialect(fragmentScan));
         String geometry = geometrySource == null ? null
-                : renameReserved(strip(geometrySource), modernDialect(geometrySource));
+                : renameReserved(stripDirectives(geometryScan), modernDialect(geometryScan));
         vertex = renameBuiltinCollidingFunctions(vertex);
         fragment = renameBuiltinCollidingFunctions(fragment);
         if (geometry != null) {
@@ -2758,12 +2762,17 @@ public final class ModGlslTranslator {
             "centroid", "flat", "layout", "superp", "in", "out");
     private static final String RENAMED = "facet_r_";
 
-    /** {@return whether the source declares a {@code #version} of the modern dialect (300 or above)}. */
-    private static boolean modernDialect(String source) {
-        if (source == null) {
+    /**
+     * {@return whether the comment-blanked source declares a {@code #version} of the modern dialect
+     * (300 or above)}. Scanning the comment-blanked text keeps a {@code #version} mentioned inside a
+     * line or block comment from selecting the modern reserved-word set for a legacy program, which
+     * would then leave names such as {@code texture} unrenamed for GLSL 450 to refuse.
+     */
+    private static boolean modernDialect(String commentBlanked) {
+        if (commentBlanked == null) {
             return false;
         }
-        Matcher m = VERSION_NUMBER.matcher(source);
+        Matcher m = VERSION_NUMBER.matcher(commentBlanked);
         return m.find() && Integer.parseInt(m.group(1)) >= 300;
     }
 
@@ -3110,7 +3119,7 @@ public final class ModGlslTranslator {
         if (source == null) {
             return "";
         }
-        String cleaned = VERSION.matcher(stripComments(source.replace("\r\n", "\n"))).replaceAll("");
+        String cleaned = VERSION.matcher(commentBlanked(source)).replaceAll("");
         byte[] activity = conditionalActivity(cleaned, true);
         java.util.Map<String, String> inForce = new java.util.LinkedHashMap<>();
         java.util.regex.Matcher matcher = EXTENSION_DECLARATION.matcher(cleaned);
@@ -3148,11 +3157,23 @@ public final class ModGlslTranslator {
 
     /** Public for the converter program machine's fallback stage heuristic, which reads the same cleaned text. */
     public static String strip(String source) {
-        if (source == null) {
+        return stripDirectives(commentBlanked(source));
+    }
+
+    /**
+     * {@return the source with comments blanked and CRLF normalised}, the text every scan pass reads.
+     * A null source stays null so {@link #stripDirectives} keeps {@link #strip}'s refusal.
+     */
+    private static String commentBlanked(String source) {
+        return source == null ? null : stripComments(source.replace("\r\n", "\n"));
+    }
+
+    /** {@return the comment-blanked text with {@code #version} and {@code #extension} lines removed}. */
+    private static String stripDirectives(String commentBlanked) {
+        if (commentBlanked == null) {
             throw new IllegalArgumentException("a stage has no source");
         }
-        String s = stripComments(source.replace("\r\n", "\n"));
-        s = VERSION.matcher(s).replaceAll("");
+        String s = VERSION.matcher(commentBlanked).replaceAll("");
         return EXTENSION.matcher(s).replaceAll("");
     }
 
@@ -5946,7 +5967,12 @@ public final class ModGlslTranslator {
         };
     }
 
-    /** {@return {alignment, size}} of a std140 member. Arrays round every element up to 16 bytes. Public for the pack-state layout walk. */
+    /**
+     * {@return {alignment, size}} of a std140 member. An array's base alignment is its
+     * element's base alignment rounded up to 16 (the vec4 base alignment), and its size
+     * is its stride, the element size rounded up to that alignment, times the length.
+     * Public for the pack-state layout walk.
+     */
     public static int[] std140(String type, int arrayLength) {
         return std140(type, arrayLength, Map.of());
     }
@@ -5967,42 +5993,43 @@ public final class ModGlslTranslator {
             StructLayout layout = structLayout(type, structs, visiting);
             if (arrayLength > 0) {
                 int stride = align(Math.max(layout.size(), 16), 16);
-                return new int[] {16, stride * arrayLength};
+                return new int[] {layout.align(), stride * arrayLength};
             }
             return new int[] {layout.align(), layout.size()};
         }
-        int align;
+        int baseAlign;
         int size;
         switch (type) {
-            case "float", "int", "uint", "bool" -> { align = 4; size = 4; }
-            case "vec2", "ivec2", "uvec2", "bvec2" -> { align = 8; size = 8; }
-            case "vec3", "ivec3", "uvec3", "bvec3" -> { align = 16; size = 12; }
-            case "vec4", "ivec4", "uvec4", "bvec4" -> { align = 16; size = 16; }
-            case "mat2", "mat2x2" -> { align = 16; size = 32; }
-            case "mat3", "mat3x3" -> { align = 16; size = 48; }
-            case "mat4", "mat4x4" -> { align = 16; size = 64; }
-            case "double" -> { align = 8; size = 8; }
-            case "dvec2" -> { align = 16; size = 16; }
-            case "dvec3" -> { align = 32; size = 24; }
-            case "dvec4" -> { align = 32; size = 32; }
-            case "mat2x3", "mat2x4" -> { align = 16; size = 32; }
-            case "mat3x2", "mat3x4" -> { align = 16; size = 48; }
-            case "mat4x2", "mat4x3" -> { align = 16; size = 64; }
-            case "dmat2", "dmat2x2" -> { align = 16; size = 32; }
-            case "dmat3", "dmat3x3" -> { align = 32; size = 96; }
-            case "dmat4", "dmat4x4" -> { align = 32; size = 128; }
-            case "dmat2x3", "dmat2x4" -> { align = 32; size = 64; }
-            case "dmat3x2" -> { align = 16; size = 48; }
-            case "dmat3x4" -> { align = 32; size = 96; }
-            case "dmat4x2" -> { align = 16; size = 64; }
-            case "dmat4x3" -> { align = 32; size = 128; }
+            case "float", "int", "uint", "bool" -> { baseAlign = 4; size = 4; }
+            case "vec2", "ivec2", "uvec2", "bvec2" -> { baseAlign = 8; size = 8; }
+            case "vec3", "ivec3", "uvec3", "bvec3" -> { baseAlign = 16; size = 12; }
+            case "vec4", "ivec4", "uvec4", "bvec4" -> { baseAlign = 16; size = 16; }
+            case "mat2", "mat2x2" -> { baseAlign = 16; size = 32; }
+            case "mat3", "mat3x3" -> { baseAlign = 16; size = 48; }
+            case "mat4", "mat4x4" -> { baseAlign = 16; size = 64; }
+            case "double" -> { baseAlign = 8; size = 8; }
+            case "dvec2" -> { baseAlign = 16; size = 16; }
+            case "dvec3" -> { baseAlign = 32; size = 24; }
+            case "dvec4" -> { baseAlign = 32; size = 32; }
+            case "mat2x3", "mat2x4" -> { baseAlign = 16; size = 32; }
+            case "mat3x2", "mat3x4" -> { baseAlign = 16; size = 48; }
+            case "mat4x2", "mat4x3" -> { baseAlign = 16; size = 64; }
+            case "dmat2", "dmat2x2" -> { baseAlign = 16; size = 32; }
+            case "dmat3", "dmat3x3" -> { baseAlign = 32; size = 96; }
+            case "dmat4", "dmat4x4" -> { baseAlign = 32; size = 128; }
+            case "dmat2x3", "dmat2x4" -> { baseAlign = 32; size = 64; }
+            case "dmat3x2" -> { baseAlign = 16; size = 48; }
+            case "dmat3x4" -> { baseAlign = 32; size = 96; }
+            case "dmat4x2" -> { baseAlign = 16; size = 64; }
+            case "dmat4x3" -> { baseAlign = 32; size = 128; }
             default -> throw new IllegalArgumentException("uniform type " + type + " is not lowered");
         }
         if (arrayLength > 0) {
-            int stride = align(Math.max(size, 16), 16);
-            return new int[] {16, stride * arrayLength};
+            int arrayAlign = Math.max(baseAlign, 16);
+            int stride = align(size, arrayAlign);
+            return new int[] {arrayAlign, stride * arrayLength};
         }
-        return new int[] {align, size};
+        return new int[] {baseAlign, size};
     }
 
     private static int align(int value, int alignment) {

@@ -69,6 +69,10 @@ final class PackBilateralUpsampler implements AutoCloseable {
 
     private static final int PUSH_FLOAT_COUNT = 6;
     private static final int PUSH_BYTES = PUSH_FLOAT_COUNT * Float.BYTES;
+    /** Positive depth denominator floor for the shaders' depth linearisation. */
+    private static final float MIN_NEAR_PLANE = 0.01f;
+    /** Far plane floor keeping the linear-depth span positive. */
+    private static final float MIN_FAR_PLANE = 1.0f;
     /** Descriptor sets one pool holds; a slot that needs more adds another pool. */
     private static final int SETS_PER_POOL = 32;
 
@@ -103,6 +107,23 @@ final class PackBilateralUpsampler implements AutoCloseable {
             slotSets[i] = new it.unimi.dsi.fastutil.longs.LongArrayList();
         }
         this.setLedger = new PackUpsampleSetLedger(this.framesInFlight);
+    }
+
+    /**
+     * Writes the shared upsample push block ({@code halfSize.xy}, {@code fullSize.xy},
+     * {@code nearPlane}, {@code farPlane}) and exposes exactly its 6 floats to
+     * {@code vkCmdPushConstants}. Every upsample path clamps near/far here.
+     */
+    static void writePushConstants(FloatBuffer target, int halfWidth, int halfHeight,
+                                   int fullWidth, int fullHeight, float nearPlane, float farPlane) {
+        target.clear();
+        target.limit(PUSH_FLOAT_COUNT);
+        target.put(0, (float) halfWidth);
+        target.put(1, (float) halfHeight);
+        target.put(2, (float) fullWidth);
+        target.put(3, (float) fullHeight);
+        target.put(4, Math.max(MIN_NEAR_PLANE, nearPlane));
+        target.put(5, Math.max(MIN_FAR_PLANE, farPlane));
     }
 
     /** Fullscreen triangle vertex shader (VBO-less, gl_VertexIndex 0..2). */
@@ -662,10 +683,8 @@ final class PackBilateralUpsampler implements AutoCloseable {
                 vkCmdSetScissor(cmd, 0, scissor);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
                         0, stack.longs(set), null);
-                FloatBuffer pc = stack.floats(
-                        (float) halfWidth, (float) halfHeight,
-                        (float) fullWidth, (float) fullHeight,
-                        Math.max(0.01f, nearPlane), Math.max(1.0f, farPlane));
+                FloatBuffer pc = stack.mallocFloat(PUSH_FLOAT_COUNT);
+                writePushConstants(pc, halfWidth, halfHeight, fullWidth, fullHeight, nearPlane, farPlane);
                 vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc);
                 vkCmdDraw(cmd, 3, 1, 0, 0);
             } finally {
@@ -761,10 +780,8 @@ final class PackBilateralUpsampler implements AutoCloseable {
                 vkCmdSetScissor(cmd, 0, scissor);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
                         0, stack.longs(set), null);
-                FloatBuffer pc = stack.floats(
-                        (float) halfWidth, (float) halfHeight,
-                        (float) fullWidth, (float) fullHeight,
-                        Math.max(0.01f, nearPlane), Math.max(1.0f, farPlane));
+                FloatBuffer pc = stack.mallocFloat(PUSH_FLOAT_COUNT);
+                writePushConstants(pc, halfWidth, halfHeight, fullWidth, fullHeight, nearPlane, farPlane);
                 vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc);
                 vkCmdDraw(cmd, 3, 1, 0, 0);
             } finally {
@@ -871,11 +888,9 @@ final class PackBilateralUpsampler implements AutoCloseable {
                 vkCmdSetScissor(cmd, 0, scissor);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
                         0, stack.longs(set), null);
-                vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                        stack.floats(
-                                (float) halfWidth, (float) halfHeight,
-                                (float) fullWidth, (float) fullHeight,
-                                nearPlane, farPlane));
+                FloatBuffer pc = stack.mallocFloat(PUSH_FLOAT_COUNT);
+                writePushConstants(pc, halfWidth, halfHeight, fullWidth, fullHeight, nearPlane, farPlane);
+                vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, pc);
                 vkCmdDraw(cmd, 3, 1, 0, 0);
             } finally {
                 vkCmdEndRendering(cmd);

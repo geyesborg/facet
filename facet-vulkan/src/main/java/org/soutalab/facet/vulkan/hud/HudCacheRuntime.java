@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan.hud;
 
+import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.vulkan.VulkanContext;
 import org.soutalab.facet.vulkan.VulkanDepthFormat;
 import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
@@ -479,7 +480,10 @@ public final class HudCacheRuntime {
      * means GuiIngameForge is on the stack with no bus dispatch (its own code
      * drew outside the element loop: case (b)); SCREEN / DIRECT are the residue.
      * Keys are bounded in practice by the set of drawing callers; the split is only
-     * touched for NONE live DEPTH groups and only while the census is enabled.
+     * touched for NONE live DEPTH groups and only while the caller census is armed.
+     * The stack snapshot and key build are opt-in ({@code -Dfacet.debug.hudCallerCensus=true},
+     * default off): while off, {@link #currentCallerKey} returns the stable
+     * {@code UNKNOWN@DIRECT} key without walking the stack and nothing is recorded here.
      * Counts are a primitive array parallel to the key list, for the same reason
      * as {@code GROUP_CLASSES}: this counter is incremented once per gui group,
      * so a {@code Map<String, Long>} merge would box a fresh {@code Long} per
@@ -487,7 +491,9 @@ public final class HudCacheRuntime {
      * the per-group no-allocation contract. A repeated key therefore allocates
      * nothing; only the first sight of a new key touches the heap.
      */
+    static final String CALLER_CENSUS_PROPERTY = "facet.debug.hudCallerCensus";
     private static final String UNKNOWN_CALLER_KEY = "UNKNOWN@DIRECT";
+    private static volatile boolean callerCensus = callerCensusFromProperty();
     private static final java.util.List<String> DEPTH_LIVE_NONE_CALLER_KEYS =
             new java.util.ArrayList<>();
     private static long[] depthLiveNoneCallerCounts = new long[16];
@@ -614,20 +620,30 @@ public final class HudCacheRuntime {
         return caller + "@" + context;
     }
 
+    private static boolean callerCensusFromProperty() {
+        return DebugProps.bool(CALLER_CENSUS_PROPERTY, false);
+    }
+
     /**
      * {@return the caller key for a gui group opening now}, snapshotted from the
-     * current thread's stack, or {@code null} while the census is disabled (the
-     * recorder calls this at group open; the stack then describes the draw, not
-     * the flush that closes the group).
+     * current thread's stack while the caller census is armed
+     * ({@code -Dfacet.debug.hudCallerCensus=true}), or the stable {@code UNKNOWN@DIRECT}
+     * key while it is off. The recorder calls this at group open; the stack then
+     * describes the draw, not the flush that closes the group.
      * <p>
-     * Also {@code null}, without walking the stack, for a group the caller split never files: one that opens
-     * outside the gui section ({@code guiSection} false), or one an element window already names. The cache is on
-     * by default and the recorder asks for every group it opens, the world's included, so an ungated walk is paid
-     * per sky, cloud, fire, item and particle group in normal play.
+     * Also {@code null}, without walking the stack, while the cache is off or for a
+     * group the caller split never files: one that opens outside the gui section
+     * ({@code guiSection} false), or one an element window already names. The cache
+     * is on by default and the recorder asks for every group it opens, the world's
+     * included, so the default path pays no walk and arms a stack walk only for the
+     * NONE live DEPTH population.
      */
     public static synchronized String currentCallerKey(boolean guiSection, int elementSlot) {
         if (!enabled || !guiSection || elementSlot != NO_ELEMENT) {
             return null;
+        }
+        if (!callerCensus) {
+            return UNKNOWN_CALLER_KEY;
         }
         return callerKeyForStack(Thread.currentThread().getStackTrace());
     }
@@ -855,6 +871,8 @@ public final class HudCacheRuntime {
      * the group opened (see {@link #currentCallerKey}). Only live DEPTH groups
      * attributed to NONE are split by caller: they are the population the site
      * split left between a mod HUD hook and a direct GuiIngameForge draw.
+     * The caller split is recorded only while {@code -Dfacet.debug.hudCallerCensus=true}
+     * is armed (default off); while off no key is filed and the caller line stays empty.
      */
     public static synchronized void noteGuiGroupClass(HudGroupClass.Category category,
                                                       boolean capturedRoute, int elementSlot,
@@ -879,8 +897,10 @@ public final class HudCacheRuntime {
                     if (slot == NO_ELEMENT) {
                         DEPTH_LIVE_NONE_BY_SITE[siteTag >= 0 && siteTag < SITE_TAG_COUNT
                                 ? siteTag : 0]++;
-                        incrementDepthLiveNoneByCaller(
-                                callerKey == null ? UNKNOWN_CALLER_KEY : callerKey);
+                        if (callerCensus) {
+                            incrementDepthLiveNoneByCaller(
+                                    callerKey == null ? UNKNOWN_CALLER_KEY : callerKey);
+                        }
                     }
                 }
             }
@@ -1382,9 +1402,15 @@ public final class HudCacheRuntime {
                 + " ridingBypassFrames=" + ridingBypassFrames;
     }
 
+    // -- test seam (the caller census flag is a process property; tests drive the state directly) --
+    static void setCallerCensusForTest(boolean enabled) {
+        callerCensus = enabled;
+    }
+
     /** Test/reset seat: clears every static so one test cannot leak state into the next. */
     static synchronized void resetForTest() {
         enabled = false;
+        callerCensus = callerCensusFromProperty();
         refreshHz = 10;
         context = null;
         target = null;

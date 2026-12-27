@@ -35,6 +35,8 @@ class EntityOverlayRoutingWiringTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/ModelReplay.java";
     private static final String TIMINGS =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FramePassTimings.java";
+    private static final String SECTIONS =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/CaptureSections.java";
     private static final String PATCH_GROUPS =
             "facet-vulkan/src/main/java/org/soutalab/facet/patch/PatchGroups.java";
 
@@ -113,9 +115,13 @@ class EntityOverlayRoutingWiringTest {
     @Test
     void theSectionsHaveCountersAndTheCaptureReadsThemInNestingOrder() throws Exception {
         String timings = source(TIMINGS);
+        assertTrue(timings.contains("CaptureSections.noteBracketBegin(pass, classify)")
+                        && timings.contains("CaptureSections.noteBracketEnd(pass, classify)"),
+                "FramePassTimings does not record brackets through CaptureSections");
+        String sections = source(SECTIONS);
         for (String name : new String[] {"entityGlowing", "armorGlint", "spiderEyes", "item"}) {
-            assertTrue(timings.contains("\"" + name + "\""),
-                    "FramePassTimings does not dispatch the " + name + " bracket name");
+            assertTrue(sections.contains("\"" + name + "\""),
+                    "CaptureSections does not dispatch the " + name + " bracket name");
         }
         String recorder = source(RECORDER);
         int glowing = recorder.indexOf("entityGlowingSectionActive()");

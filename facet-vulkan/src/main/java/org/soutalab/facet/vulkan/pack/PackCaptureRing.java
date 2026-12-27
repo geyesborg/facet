@@ -39,6 +39,8 @@ public final class PackCaptureRing {
 
     private static final int INITIAL_BYTE_CAPACITY = 1 << 20;
     private static final int INITIAL_ENTRY_CAPACITY = 256;
+    private static final java.lang.foreign.MemorySegment EMPTY_SEGMENT =
+            java.lang.foreign.MemorySegment.ofArray(new byte[0]);
 
     private long address;
     private int byteCapacity;
@@ -58,6 +60,8 @@ public final class PackCaptureRing {
     private int[] renderedItemIds = new int[0];
     private boolean[] players = new boolean[0];
     private PackVertexRepack.DrawConstants[] constants = new PackVertexRepack.DrawConstants[0];
+    private java.lang.foreign.MemorySegment[] segments =
+            new java.lang.foreign.MemorySegment[0];
 
     /**
      * Appends one captured input: copies {@code byteLength} bytes out of
@@ -96,6 +100,10 @@ public final class PackCaptureRing {
         this.renderedItemIds[index] = renderedItemId;
         this.players[index] = player;
         this.constants[index] = constants;
+        this.segments[index] = byteLength > 0
+                ? java.lang.foreign.MemorySegment.ofAddress(this.address + offset)
+                        .reinterpret(byteLength)
+                : null;
         this.entryCount = index + 1;
         return index;
     }
@@ -124,18 +132,18 @@ public final class PackCaptureRing {
     /**
      * One entry's bytes as a native segment view over the ring's store - the
      * direct input the repack and its cache consume without a heap copy (H5,
-     * q-facet-v040-0892). The view aliases the ring: it is valid only until the
-     * ring is reset or grown, which is exactly the consuming window's lifetime
-     * (entries are consumed within their capture frame). An empty or
-     * out-of-range entry answers a zero-length segment.
+     * q-facet-v040-0892). The view is cached per entry, so repeated reads of
+     * the same entry state return the same instance. The view aliases the ring:
+     * it is valid only until the ring is reset or grown, which is exactly the
+     * consuming window's lifetime (entries are consumed within their capture
+     * frame); growth rebuilds every view over the ring's current address. An
+     * empty or out-of-range entry answers one shared zero-length segment.
      */
     public java.lang.foreign.MemorySegment entrySegment(int index) {
-        int length = entryByteLength(index);
-        if (length <= 0) {
-            return java.lang.foreign.MemorySegment.ofArray(new byte[0]);
+        if (index < 0 || index >= this.entryCount || this.byteLengths[index] <= 0) {
+            return EMPTY_SEGMENT;
         }
-        return java.lang.foreign.MemorySegment.ofAddress(this.address + this.byteOffsets[index])
-                .reinterpret(length);
+        return this.segments[index];
     }
 
     /**
@@ -227,6 +235,7 @@ public final class PackCaptureRing {
     public void reset() {
         this.byteSize = 0;
         this.entryCount = 0;
+        java.util.Arrays.fill(this.segments, null);
     }
 
     /** Frees the native byte store. The ring must not be used afterwards. */
@@ -238,6 +247,7 @@ public final class PackCaptureRing {
         }
         this.byteSize = 0;
         this.entryCount = 0;
+        java.util.Arrays.fill(this.segments, null);
     }
 
     private void ensureByteCapacity(int needed) {
@@ -256,6 +266,13 @@ public final class PackCaptureRing {
                     + grown + " bytes failed");
         }
         this.byteCapacity = grown;
+        for (int i = 0; i < this.entryCount; i++) {
+            int length = this.byteLengths[i];
+            this.segments[i] = length > 0
+                    ? java.lang.foreign.MemorySegment.ofAddress(this.address + this.byteOffsets[i])
+                            .reinterpret(length)
+                    : null;
+        }
     }
 
     private void ensureEntryCapacity(int needed) {
@@ -279,5 +296,6 @@ public final class PackCaptureRing {
         this.renderedItemIds = java.util.Arrays.copyOf(this.renderedItemIds, grown);
         this.players = java.util.Arrays.copyOf(this.players, grown);
         this.constants = java.util.Arrays.copyOf(this.constants, grown);
+        this.segments = java.util.Arrays.copyOf(this.segments, grown);
     }
 }

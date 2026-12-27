@@ -116,10 +116,11 @@ public final class PackFont {
         boolean hasOverrides = false;
         // The width./blur keys are recognised in any case (WIDTH.65=,
         // BLUR=true), like the folder/extension spellings and the blur
-        // value; the exact canonical spelling wins when both ship.
+        // value. Canonical width.<index> entries are processed first and
+        // win when accepted; a rejected canonical entry leaves the index
+        // unset so a valid case variant can still supply it.
         java.util.List<String> keys = new java.util.ArrayList<>(properties.stringPropertyNames());
         java.util.Collections.sort(keys);
-        boolean[] canonicalWidth = new boolean[overrides.length];
         for (int pass = 0; pass < 2; pass++) {
             for (String key : keys) {
                 if (!asciiStartsWithIgnoreCase(key, "width.")) continue;
@@ -128,11 +129,9 @@ public final class PackFont {
                 try {
                     int index = parseWidthIndex(key, "width.".length());
                     if (index < 0 || index >= overrides.length) continue;
-                    if (canonical) {
-                        canonicalWidth[index] = true;
-                    } else if (canonicalWidth[index] || overrides[index] >= 0) {
-                        continue;
-                    }
+                    // A variant fills only an index no accepted canonical
+                    // entry or earlier sorted variant has set.
+                    if (!canonical && overrides[index] >= 0) continue;
                     // Scan the ASCII-trimmed bounds in place: the value
                     // is only compared and parsed, never kept, so cutting
                     // a trimmed copy out of every width entry (and a
