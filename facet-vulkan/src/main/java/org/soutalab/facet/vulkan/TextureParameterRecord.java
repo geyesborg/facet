@@ -399,13 +399,20 @@ public final class TextureParameterRecord {
             case GL_TEXTURE_MIN_FILTER:
                 return GL_NEAREST_MIPMAP_LINEAR;
             default:
-                return 0;
+                // The float pnames have non-zero GL initial values (-1000 / 1000 / 0 / 1),
+                // and an int query converts that same initial value. Deriving the answer
+                // from defaultFloatValue keeps the two default tables from disagreeing:
+                // answering the fall-through 0 here told an int reader a fresh texture
+                // clamps its LOD range to [0, 0] with no anisotropy, while the float
+                // reader beside it answered GL's [-1000, 1000] and 1.
+                return isFloatPname(pname) ? Math.round(defaultFloatValue(pname)) : 0;
         }
     }
 
     /**
      * {@return the value a texture parameter query answers}: the record when the game set this pname on this texture,
-     * otherwise GL's own initial state for the four pnames a fresh texture has, and 0 for everything else.
+     * otherwise GL's own initial state for the wrap, filter and float pnames a fresh texture has, and 0 for
+     * everything else.
      * <p>
      * The default is the honest stub answer rather than a safe one: a texture the game never parameterised really does
      * wrap by repeating in GL, which is why the options background tiles without anyone setting a wrap on it.
