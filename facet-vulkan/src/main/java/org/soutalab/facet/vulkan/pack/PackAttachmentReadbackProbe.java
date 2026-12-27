@@ -111,8 +111,14 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
         }
 
         static Point fromPropertyName(String name) {
+            return name == null ? null
+                    : fromPropertyName(name, 0, name.length());
+        }
+
+        /** The bounds form: the name is compared in place, never copied. */
+        static Point fromPropertyName(String value, int start, int end) {
             for (Point point : values()) {
-                if (asciiEqualsIgnoreCase(point.propertyName, name)) {
+                if (asciiEqualsIgnoreCase(point.propertyName, value, start, end)) {
                     return point;
                 }
             }
@@ -126,13 +132,14 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
          * of reading as an unrecognised name and being dropped like any other
          * mistyped point.
          */
-        private static boolean asciiEqualsIgnoreCase(String expected, String value) {
-            if (value == null || value.length() != expected.length()) {
+        private static boolean asciiEqualsIgnoreCase(String expected, String value,
+                                                     int start, int end) {
+            if (end - start != expected.length()) {
                 return false;
             }
             for (int i = 0; i < expected.length(); i++) {
                 char a = expected.charAt(i);
-                char b = value.charAt(i);
+                char b = value.charAt(start + i);
                 if (a >= 'A' && a <= 'Z') {
                     a = (char) (a + ('a' - 'A'));
                 }
@@ -298,12 +305,24 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
 
     static Config parseConfig(String targetsRaw, String regionsRaw, String pointsRaw,
                               int firstFrame, int frameCount, int dumpLimit) {
+        // Segment bounds are scanned in the raw properties: a regex split
+        // plus a trim copy per token copied every name two or three times
+        // before the one copy a kept target actually needs. Point names
+        // are compared in place and never copied at all.
         List<String> targets = new ArrayList<>();
         if (targetsRaw != null) {
-            for (String name : targetsRaw.split(",")) {
-                String trimmed = asciiTrim(name);
-                if (!trimmed.isEmpty() && !targets.contains(trimmed)) {
-                    targets.add(trimmed);
+            int segmentStart = 0;
+            for (int i = 0; i <= targetsRaw.length(); i++) {
+                if (i == targetsRaw.length() || targetsRaw.charAt(i) == ',') {
+                    int start = asciiTrimStart(targetsRaw, segmentStart, i);
+                    int end = asciiTrimEnd(targetsRaw, start, i);
+                    if (start < end) {
+                        String name = targetsRaw.substring(start, end);
+                        if (!targets.contains(name)) {
+                            targets.add(name);
+                        }
+                    }
+                    segmentStart = i + 1;
                 }
             }
         }
@@ -313,10 +332,14 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
 
         List<Region> regions = new ArrayList<>();
         if (regionsRaw != null) {
-            for (String entry : regionsRaw.split(";")) {
-                Region region = parseRegion(asciiTrim(entry));
-                if (region != null) {
-                    regions.add(region);
+            int segmentStart = 0;
+            for (int i = 0; i <= regionsRaw.length(); i++) {
+                if (i == regionsRaw.length() || regionsRaw.charAt(i) == ';') {
+                    Region region = parseRegion(regionsRaw, segmentStart, i);
+                    if (region != null) {
+                        regions.add(region);
+                    }
+                    segmentStart = i + 1;
                 }
             }
         }
@@ -326,10 +349,16 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
 
         EnumSet<Point> points = EnumSet.noneOf(Point.class);
         if (pointsRaw != null) {
-            for (String name : pointsRaw.split(",")) {
-                Point point = Point.fromPropertyName(asciiTrim(name));
-                if (point != null) {
-                    points.add(point);
+            int segmentStart = 0;
+            for (int i = 0; i <= pointsRaw.length(); i++) {
+                if (i == pointsRaw.length() || pointsRaw.charAt(i) == ',') {
+                    int start = asciiTrimStart(pointsRaw, segmentStart, i);
+                    int end = asciiTrimEnd(pointsRaw, start, i);
+                    Point point = Point.fromPropertyName(pointsRaw, start, end);
+                    if (point != null) {
+                        points.add(point);
+                    }
+                    segmentStart = i + 1;
                 }
             }
         }
@@ -341,25 +370,58 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
                 Math.max(0, firstFrame), Math.max(0, frameCount), Math.max(0, dumpLimit));
     }
 
-    private static Region parseRegion(String entry) {
-        int equals = entry.indexOf('=');
-        if (equals <= 0) {
+    private static Region parseRegion(String value, int segmentStart, int segmentEnd) {
+        int start = asciiTrimStart(value, segmentStart, segmentEnd);
+        int end = asciiTrimEnd(value, start, segmentEnd);
+        int equals = -1;
+        for (int i = start; i < end; i++) {
+            if (value.charAt(i) == '=') {
+                equals = i;
+                break;
+            }
+        }
+        if (equals <= start) {
             return null;
         }
-        String label = asciiTrim(entry.substring(0, equals));
-        String[] coords = entry.substring(equals + 1).split(",");
-        if (label.isEmpty() || coords.length != 4) {
+        int labelStart = asciiTrimStart(value, start, equals);
+        int labelEnd = asciiTrimEnd(value, labelStart, equals);
+        if (labelStart >= labelEnd) {
+            return null;
+        }
+        // The old split(",") dropped trailing empty segments, so a
+        // trailing comma (or several) still read as four coordinates;
+        // stripping the trailing commas keeps that grammar exactly.
+        int coordsEnd = end;
+        while (coordsEnd > equals + 1 && value.charAt(coordsEnd - 1) == ',') {
+            coordsEnd--;
+        }
+        int[] coordStarts = new int[4];
+        int[] coordEnds = new int[4];
+        int coords = 0;
+        int coordStart = equals + 1;
+        for (int i = equals + 1; i <= coordsEnd; i++) {
+            if (i == coordsEnd || value.charAt(i) == ',') {
+                if (coords == 4) {
+                    return null;
+                }
+                coordStarts[coords] = coordStart;
+                coordEnds[coords] = i;
+                coords++;
+                coordStart = i + 1;
+            }
+        }
+        if (coords != 4) {
             return null;
         }
         try {
-            float x0 = clamp01(parseCoord(coords[0]));
-            float y0 = clamp01(parseCoord(coords[1]));
-            float x1 = clamp01(parseCoord(coords[2]));
-            float y1 = clamp01(parseCoord(coords[3]));
+            float x0 = clamp01(parseCoord(value, coordStarts[0], coordEnds[0]));
+            float y0 = clamp01(parseCoord(value, coordStarts[1], coordEnds[1]));
+            float x1 = clamp01(parseCoord(value, coordStarts[2], coordEnds[2]));
+            float y1 = clamp01(parseCoord(value, coordStarts[3], coordEnds[3]));
             if (x1 <= x0 || y1 <= y0) {
                 return null;
             }
-            return new Region(label, x0, y0, x1, y1);
+            return new Region(value.substring(labelStart, labelEnd), x0, y0, x1, y1);
         } catch (NumberFormatException malformed) {
             return null;
         }
@@ -371,26 +433,29 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
      * Float.parseFloat} would otherwise strip it like {@code
      * String.trim} does.
      */
-    private static float parseCoord(String raw) {
-        String value = asciiTrim(raw);
-        if (value.isEmpty() || value.charAt(0) <= ' '
-                || value.charAt(value.length() - 1) <= ' ') {
+    private static float parseCoord(String value, int segmentStart, int segmentEnd) {
+        int start = asciiTrimStart(value, segmentStart, segmentEnd);
+        int end = asciiTrimEnd(value, start, segmentEnd);
+        if (start >= end || value.charAt(start) <= ' '
+                || value.charAt(end - 1) <= ' ') {
             throw new NumberFormatException("control-padded coordinate");
         }
-        return Float.parseFloat(value);
+        return Float.parseFloat(value.substring(start, end));
     }
 
-    /** Trims ASCII whitespace only; control pads stay part of the token. */
-    private static String asciiTrim(String value) {
-        int start = 0;
-        int end = value.length();
+    /** ASCII-whitespace bounds only; control pads stay part of the token. */
+    private static int asciiTrimStart(String value, int start, int end) {
         while (start < end && isAsciiWhitespace(value.charAt(start))) {
             start++;
         }
+        return start;
+    }
+
+    private static int asciiTrimEnd(String value, int start, int end) {
         while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
             end--;
         }
-        return value.substring(start, end);
+        return end;
     }
 
     private static boolean isAsciiWhitespace(char c) {
