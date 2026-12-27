@@ -15,15 +15,8 @@ import org.taumc.glsl.Transformer;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 public final class FacetTerrainTransformer {
-
-    private static final Pattern MC_ENTITY_PATTERN = Pattern.compile("\\bmc_Entity\\b");
-    private static final Pattern NORMAL_PATTERN = Pattern.compile("\\b(?:gl_Normal|vaNormal|iris_Normal)\\b");
-    private static final Pattern TANGENT_PATTERN = Pattern.compile("\\bat_tangent\\b");
-    private static final Pattern MID_TEX_PATTERN = Pattern.compile("\\b(?:mc_midTexCoord|gl_MultiTexCoord3)\\b");
-    private static final Pattern MID_BLOCK_PATTERN = Pattern.compile("\\bat_midBlock\\b");
 
     private FacetTerrainTransformer() {
     }
@@ -36,23 +29,79 @@ public final class FacetTerrainTransformer {
         if (vertexSource == null || vertexSource.isEmpty()) {
             return TerrainVertexRequirements.NONE;
         }
-        // Each pattern requires one of its attribute-name literals, so a source
-        // without that literal cannot match: skip the full-source regex scan.
-        // When a literal is present the original word-boundary pattern decides.
-        boolean mcEntity = vertexSource.contains("mc_Entity")
-                && MC_ENTITY_PATTERN.matcher(vertexSource).find();
-        boolean normal = (vertexSource.contains("gl_Normal")
-                || vertexSource.contains("vaNormal")
-                || vertexSource.contains("iris_Normal"))
-                && NORMAL_PATTERN.matcher(vertexSource).find();
-        boolean tangent = vertexSource.contains("at_tangent")
-                && TANGENT_PATTERN.matcher(vertexSource).find();
-        boolean midTexCoord = (vertexSource.contains("mc_midTexCoord")
-                || vertexSource.contains("gl_MultiTexCoord3"))
-                && MID_TEX_PATTERN.matcher(vertexSource).find();
-        boolean midBlock = vertexSource.contains("at_midBlock")
-                && MID_BLOCK_PATTERN.matcher(vertexSource).find();
+        // One in-place scan of the whole ASCII word tokens instead of up to
+        // eight contains guards plus up to five regex finds over the whole
+        // source. A token counts only when it is exactly one of the eight
+        // attribute names, which is exactly the old patterns' ruling: each
+        // name starts and ends with a word character, so a maximal word run
+        // equal to the name is the same as a word-boundary match, and a
+        // longer identifier that merely contains the name never counts.
+        boolean mcEntity = false;
+        boolean normal = false;
+        boolean tangent = false;
+        boolean midTexCoord = false;
+        boolean midBlock = false;
+        int length = vertexSource.length();
+        int i = 0;
+        while (i < length) {
+            if (!isWordChar(vertexSource.charAt(i))) {
+                i++;
+                continue;
+            }
+            int start = i;
+            while (i < length && isWordChar(vertexSource.charAt(i))) {
+                i++;
+            }
+            switch (i - start) {
+                case 8 -> {
+                    if (vertexSource.regionMatches(start, "vaNormal", 0, 8)) {
+                        normal = true;
+                    }
+                }
+                case 9 -> {
+                    if (vertexSource.regionMatches(start, "mc_Entity", 0, 9)) {
+                        mcEntity = true;
+                    } else if (vertexSource.regionMatches(start, "gl_Normal", 0, 9)) {
+                        normal = true;
+                    }
+                }
+                case 10 -> {
+                    if (vertexSource.regionMatches(start, "at_tangent", 0, 10)) {
+                        tangent = true;
+                    }
+                }
+                case 11 -> {
+                    if (vertexSource.regionMatches(start, "iris_Normal", 0, 11)) {
+                        normal = true;
+                    } else if (vertexSource.regionMatches(start, "at_midBlock", 0, 11)) {
+                        midBlock = true;
+                    }
+                }
+                case 14 -> {
+                    if (vertexSource.regionMatches(start, "mc_midTexCoord", 0, 14)) {
+                        midTexCoord = true;
+                    }
+                }
+                case 17 -> {
+                    if (vertexSource.regionMatches(start, "gl_MultiTexCoord3", 0, 17)) {
+                        midTexCoord = true;
+                    }
+                }
+                default -> {
+                }
+            }
+            if (mcEntity && normal && tangent && midTexCoord && midBlock) {
+                break;
+            }
+        }
+        if (!mcEntity && !normal && !tangent && !midTexCoord && !midBlock) {
+            return TerrainVertexRequirements.NONE;
+        }
         return new TerrainVertexRequirements(mcEntity, normal, tangent, midTexCoord, midBlock);
+    }
+
+    private static boolean isWordChar(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
     }
 
     /**

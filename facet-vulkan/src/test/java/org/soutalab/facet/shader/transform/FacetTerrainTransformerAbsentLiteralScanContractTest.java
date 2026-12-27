@@ -7,13 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
- * Each detection pattern requires one of its attribute-name literals
- * ({@code mc_Entity}, {@code gl_Normal}/{@code vaNormal}/{@code iris_Normal},
+ * Detection counts a whole ASCII word token only when it is exactly one
+ * of the eight attribute names ({@code mc_Entity},
+ * {@code gl_Normal}/{@code vaNormal}/{@code iris_Normal},
  * {@code at_tangent}, {@code mc_midTexCoord}/{@code gl_MultiTexCoord3},
- * {@code at_midBlock}), so a source without that literal cannot match and
- * the full-source regex scan is skipped. When a literal is present the
- * original word-boundary pattern still decides, including for longer
- * identifiers that merely contain it.
+ * {@code at_midBlock}), scanned in place in one pass. Longer identifiers
+ * that merely contain a name, and capitalised near-misses, detect
+ * nothing; null and empty detect nothing.
  */
 class FacetTerrainTransformerAbsentLiteralScanContractTest {
 
@@ -34,7 +34,7 @@ class FacetTerrainTransformerAbsentLiteralScanContractTest {
     }
 
     @Test
-    void presentLiteralsStillDecidedByTheOriginalPatterns() {
+    void presentNamesStillDetected() {
         assertEquals(new TerrainVertexRequirements(true, false, false, false, false),
                 FacetTerrainTransformer.detectVertexRequirements("vec4 e = mc_Entity;"));
         assertEquals(new TerrainVertexRequirements(false, true, false, false, false),
