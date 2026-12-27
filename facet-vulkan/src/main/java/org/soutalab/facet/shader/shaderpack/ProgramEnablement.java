@@ -520,14 +520,55 @@ public final class ProgramEnablement {
 			return identifier;
 		}
 
+		// Match the operator by char instead of allocating a fresh
+		// six-element operator array and running up to six startsWith
+		// checks for every comparison -- and for every bare operand,
+		// whose parse also probes for an operator. The two-character
+		// forms win over the one-character ones exactly as the array
+		// order had it, so <= and >= stay single operators while a
+		// lone = or ! is still no operator at all.
 		private String parseOperator() {
-			for (String operator : new String[]{"==", "!=", "<=", ">=", "<", ">"}) {
-				if (input.startsWith(operator, pos)) {
-					pos += operator.length();
-					return operator;
+			if (pos >= input.length()) {
+				return null;
+			}
+			char first = input.charAt(pos);
+			boolean equalsFollows = pos + 1 < input.length()
+					&& input.charAt(pos + 1) == '=';
+			switch (first) {
+				case '=' -> {
+					if (!equalsFollows) {
+						return null;
+					}
+					pos += 2;
+					return "==";
+				}
+				case '!' -> {
+					if (!equalsFollows) {
+						return null;
+					}
+					pos += 2;
+					return "!=";
+				}
+				case '<' -> {
+					if (equalsFollows) {
+						pos += 2;
+						return "<=";
+					}
+					pos++;
+					return "<";
+				}
+				case '>' -> {
+					if (equalsFollows) {
+						pos += 2;
+						return ">=";
+					}
+					pos++;
+					return ">";
+				}
+				default -> {
+					return null;
 				}
 			}
-			return null;
 		}
 
 		private Double parseNumber() {
