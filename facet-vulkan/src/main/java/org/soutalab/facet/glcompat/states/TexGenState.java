@@ -57,7 +57,11 @@ public class TexGenState {
             case GL11.GL_T -> objectPlaneT;
             case GL11.GL_R -> objectPlaneR;
             case GL11.GL_Q -> objectPlaneQ;
-            default -> objectPlaneS;
+            // An unknown coord is GL_INVALID_ENUM: it must not alias the S
+            // plane, or glTexGen with a bad coord would overwrite S state
+            // (setMode already ignores an unknown coord the same way). A
+            // throwaway zero plane makes the setters no-ops and reads zero.
+            default -> new float[4];
         };
     }
 
@@ -67,7 +71,7 @@ public class TexGenState {
             case GL11.GL_T -> eyePlaneT;
             case GL11.GL_R -> eyePlaneR;
             case GL11.GL_Q -> eyePlaneQ;
-            default -> eyePlaneS;
+            default -> new float[4];
         };
     }
 
