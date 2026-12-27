@@ -340,6 +340,14 @@ public abstract class OptionEntry<T> {
                 throw new IllegalArgumentException("values must not be empty");
             }
             this.values = copyFrozen(values, "values");
+            for (int i = 0; i < this.values.size(); i++) {
+                int first = this.values.indexOf(this.values.get(i));
+                if (first != i) {
+                    throw new IllegalArgumentException(
+                            "values must not repeat a value: values[" + i + "] repeats values["
+                                    + first + "] (" + this.values.get(i) + ")");
+                }
+            }
             this.labelProvider = Objects.requireNonNull(labelProvider, "labelProvider");
         }
 
