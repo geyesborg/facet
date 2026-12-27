@@ -5806,14 +5806,15 @@ public final class VulkanContext {
         // still holds the device and the pipeline cache when delete starts; wait for
         // every device-use lease before the first device-child destruction (the pipeline
         // cache below), not just before the final vkDestroyDevice.
-        if (awaitDeviceUsesDrained()) {
-            Thread.currentThread().interrupt();
-        }
+        boolean interrupted = awaitDeviceUsesDrained();
         // The prewarm's background compiler stops before anything on the device is waited on or
         // destroyed (fixed teardown order): a compile in flight creates pipelines, and creating
         // against a device whose render passes are being destroyed is the race this ordering
         // exists to exclude.
         closePipelinePrewarm();
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
         if (this.device != null) {
             final long deviceHandle = this.device.address();
             System.out.println("[Facet] FACET_WAIT_CENSUS bootstrapQueueWaits=" + bootstrapQueueWaits
