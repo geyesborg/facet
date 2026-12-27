@@ -5946,7 +5946,12 @@ public final class ModGlslTranslator {
         };
     }
 
-    /** {@return {alignment, size}} of a std140 member. Arrays round every element up to 16 bytes. Public for the pack-state layout walk. */
+    /**
+     * {@return {alignment, size}} of a std140 member. An array's base alignment is its
+     * element's base alignment rounded up to 16 (the vec4 base alignment), and its size
+     * is its stride, the element size rounded up to that alignment, times the length.
+     * Public for the pack-state layout walk.
+     */
     public static int[] std140(String type, int arrayLength) {
         return std140(type, arrayLength, Map.of());
     }
@@ -5967,42 +5972,43 @@ public final class ModGlslTranslator {
             StructLayout layout = structLayout(type, structs, visiting);
             if (arrayLength > 0) {
                 int stride = align(Math.max(layout.size(), 16), 16);
-                return new int[] {16, stride * arrayLength};
+                return new int[] {layout.align(), stride * arrayLength};
             }
             return new int[] {layout.align(), layout.size()};
         }
-        int align;
+        int baseAlign;
         int size;
         switch (type) {
-            case "float", "int", "uint", "bool" -> { align = 4; size = 4; }
-            case "vec2", "ivec2", "uvec2", "bvec2" -> { align = 8; size = 8; }
-            case "vec3", "ivec3", "uvec3", "bvec3" -> { align = 16; size = 12; }
-            case "vec4", "ivec4", "uvec4", "bvec4" -> { align = 16; size = 16; }
-            case "mat2", "mat2x2" -> { align = 16; size = 32; }
-            case "mat3", "mat3x3" -> { align = 16; size = 48; }
-            case "mat4", "mat4x4" -> { align = 16; size = 64; }
-            case "double" -> { align = 8; size = 8; }
-            case "dvec2" -> { align = 16; size = 16; }
-            case "dvec3" -> { align = 32; size = 24; }
-            case "dvec4" -> { align = 32; size = 32; }
-            case "mat2x3", "mat2x4" -> { align = 16; size = 32; }
-            case "mat3x2", "mat3x4" -> { align = 16; size = 48; }
-            case "mat4x2", "mat4x3" -> { align = 16; size = 64; }
-            case "dmat2", "dmat2x2" -> { align = 16; size = 32; }
-            case "dmat3", "dmat3x3" -> { align = 32; size = 96; }
-            case "dmat4", "dmat4x4" -> { align = 32; size = 128; }
-            case "dmat2x3", "dmat2x4" -> { align = 32; size = 64; }
-            case "dmat3x2" -> { align = 16; size = 48; }
-            case "dmat3x4" -> { align = 32; size = 96; }
-            case "dmat4x2" -> { align = 16; size = 64; }
-            case "dmat4x3" -> { align = 32; size = 128; }
+            case "float", "int", "uint", "bool" -> { baseAlign = 4; size = 4; }
+            case "vec2", "ivec2", "uvec2", "bvec2" -> { baseAlign = 8; size = 8; }
+            case "vec3", "ivec3", "uvec3", "bvec3" -> { baseAlign = 16; size = 12; }
+            case "vec4", "ivec4", "uvec4", "bvec4" -> { baseAlign = 16; size = 16; }
+            case "mat2", "mat2x2" -> { baseAlign = 16; size = 32; }
+            case "mat3", "mat3x3" -> { baseAlign = 16; size = 48; }
+            case "mat4", "mat4x4" -> { baseAlign = 16; size = 64; }
+            case "double" -> { baseAlign = 8; size = 8; }
+            case "dvec2" -> { baseAlign = 16; size = 16; }
+            case "dvec3" -> { baseAlign = 32; size = 24; }
+            case "dvec4" -> { baseAlign = 32; size = 32; }
+            case "mat2x3", "mat2x4" -> { baseAlign = 16; size = 32; }
+            case "mat3x2", "mat3x4" -> { baseAlign = 16; size = 48; }
+            case "mat4x2", "mat4x3" -> { baseAlign = 16; size = 64; }
+            case "dmat2", "dmat2x2" -> { baseAlign = 16; size = 32; }
+            case "dmat3", "dmat3x3" -> { baseAlign = 32; size = 96; }
+            case "dmat4", "dmat4x4" -> { baseAlign = 32; size = 128; }
+            case "dmat2x3", "dmat2x4" -> { baseAlign = 32; size = 64; }
+            case "dmat3x2" -> { baseAlign = 16; size = 48; }
+            case "dmat3x4" -> { baseAlign = 32; size = 96; }
+            case "dmat4x2" -> { baseAlign = 16; size = 64; }
+            case "dmat4x3" -> { baseAlign = 32; size = 128; }
             default -> throw new IllegalArgumentException("uniform type " + type + " is not lowered");
         }
         if (arrayLength > 0) {
-            int stride = align(Math.max(size, 16), 16);
-            return new int[] {16, stride * arrayLength};
+            int arrayAlign = Math.max(baseAlign, 16);
+            int stride = align(size, arrayAlign);
+            return new int[] {arrayAlign, stride * arrayLength};
         }
-        return new int[] {align, size};
+        return new int[] {baseAlign, size};
     }
 
     private static int align(int value, int alignment) {
