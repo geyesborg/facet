@@ -69,6 +69,18 @@ public final class GLSMDepthStencilAlpha {
                 || face == GL11.GL_FRONT_AND_BACK;
     }
 
+    // A refused undefined enum still records GL_INVALID_ENUM: returning
+    // silently would make glGetError report GL_NO_ERROR, where the DirectGl
+    // tracker this front forwards to records 0x0500 for the same call. Every
+    // guard below sits after display-list recording (a COMPILE-only call
+    // returns before it and records nothing; a recorded call re-enters here
+    // on replay and is refused, with the error, there) and before the cache,
+    // the Lane 2 ledger and the executor, so no state moves in either cache
+    // mode.
+    private static void recordInvalidEnum() {
+        EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+    }
+
     private static boolean areStencilOps(int fail, int zfail, int zpass) {
         return isStencilOp(fail) && isStencilOp(zfail) && isStencilOp(zpass);
     }
@@ -100,6 +112,7 @@ public final class GLSMDepthStencilAlpha {
         // Recorded display-list calls re-enter here on replay, so a refused
         // function stays refused there too.
         if (!isComparisonFunc(func)) {
+            recordInvalidEnum();
             return;
         }
         ctx().exitCapture.write(ExitStateCapture.DEPTH_FUNC);
@@ -164,7 +177,11 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
-        if (!isComparisonFunc(function) || Float.isNaN(reference)) {
+        if (!isComparisonFunc(function)) {
+            recordInvalidEnum();
+            return;
+        }
+        if (Float.isNaN(reference)) {
             return;
         }
         reference = clamp01(reference);
@@ -194,6 +211,7 @@ public final class GLSMDepthStencilAlpha {
             }
         }
         if (!isComparisonFunc(func)) {
+            recordInvalidEnum();
             return;
         }
         // Lane 2 ledger, unconditional (#1822): the executor mirror below runs only on a
@@ -247,6 +265,7 @@ public final class GLSMDepthStencilAlpha {
         // Recorded display-list calls re-enter here on replay, so a refused
         // action stays refused there too.
         if (!areStencilOps(fail, zfail, zpass)) {
+            recordInvalidEnum();
             return;
         }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
@@ -290,6 +309,7 @@ public final class GLSMDepthStencilAlpha {
             }
         }
         if (!isStencilFace(face) || !isComparisonFunc(func)) {
+            recordInvalidEnum();
             return;
         }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
@@ -331,6 +351,7 @@ public final class GLSMDepthStencilAlpha {
             }
         }
         if (!isStencilFace(face)) {
+            recordInvalidEnum();
             return;
         }
         // Lane 2 ledger, unconditional (#1822): the front mask governs clears (q-1167)
@@ -369,6 +390,7 @@ public final class GLSMDepthStencilAlpha {
             }
         }
         if (!isStencilFace(face) || !areStencilOps(sfail, dpfail, dppass)) {
+            recordInvalidEnum();
             return;
         }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
