@@ -111,6 +111,7 @@ public final class CemProgram {
     private final List<CemModelEntry> models;
     private final Set<Integer> smoothIds;
     private final float[] initialValues;
+    private final int[] animatedMasks;
 
     CemProgram(
             String modelName,
@@ -134,6 +135,26 @@ public final class CemProgram {
         this.models = List.copyOf(models);
         this.smoothIds = Set.copyOf(smoothIds);
         this.initialValues = initialValues.clone();
+        this.animatedMasks = new int[this.parts.size()];
+        for (CemModelEntry entry : this.models) {
+            for (CemAnimation anim : entry.animations()) {
+                animatedMasks[anim.targetPartIndex()] |= 1 << anim.variable().ordinal();
+            }
+        }
+    }
+
+    /**
+     * Whether any animation of this program writes {@code variable} of the part at
+     * {@code partIndex}. A vanilla part's variable no animation writes is not this
+     * program's to set: the part keeps the model's own value for it.
+     */
+    public boolean animates(int partIndex, CemVariableType variable) {
+        return (animatedMasks[partIndex] & (1 << variable.ordinal())) != 0;
+    }
+
+    /** Whether any animation of this program writes the part at {@code partIndex} at all. */
+    public boolean animates(int partIndex) {
+        return animatedMasks[partIndex] != 0;
     }
 
     public String modelName() { return modelName; }

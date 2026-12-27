@@ -236,4 +236,24 @@ class CemPoseRestoreContractTest {
         assertPose(layer.bipedHead, -1.0f, -2.0f, -3.0f, -4.0f, -5.0f, -6.0f,
                 -0.1f, -0.2f, -0.3f);
     }
+
+    @Test
+    void variablesNoAnimationWritesKeepTheModelsOwnPose() {
+        FacetCem.reload(PackResourceSource.ofMap(Map.of(CEM_DIR + "zombie.jem", """
+                { "models": [
+                    { "part": "head", "id": "h",
+                      "boxes": [ { "coordinates": [0, 0, 0, 2, 2, 2], "textureOffset": [0, 0] } ] },
+                    { "part": "body", "id": "b", "animations": [ { "part.ry": "0.6" } ] }
+                ] }
+                """.getBytes(StandardCharsets.UTF_8))));
+        ModelZombie model = new ModelZombie();
+        setPose(model.bipedHead, 1.0f, 4.0f, -8.0f, 4.0f, 5.0f, 6.0f, 0.1f, 0.2f, 0.3f);
+        setPose(model.bipedBody, 1.0f, 4.0f, -8.0f, 4.0f, 5.0f, 6.0f, 0.1f, 0.2f, 0.3f);
+
+        CemRenderRuntime.apply(model, new HeadlessZombie(),
+                0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+
+        assertPose(model.bipedHead, 1.0f, 4.0f, -8.0f, 4.0f, 5.0f, 6.0f, 0.1f, 0.2f, 0.3f);
+        assertPose(model.bipedBody, 1.0f, 4.0f, -8.0f, 4.0f, 5.0f, 6.0f, 0.1f, 0.6f, 0.3f);
+    }
 }

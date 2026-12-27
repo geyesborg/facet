@@ -25,15 +25,16 @@ import org.soutalab.facet.core.cem.CemVariableType;
  * ({@link CemAdapterRegistry}) and a loaded {@link CemProgram}, the program is evaluated once
  * for this frame and the resulting per-part variables are written onto the vanilla
  * {@link ModelRenderer}s (rotation point = {@code tx/ty/tz}, offset = {@code ox/oy/oz},
- * angles = {@code rx/ry/rz}), replacing the vanilla pose for the covered parts.
+ * angles = {@code rx/ry/rz}). Only variables the program animates are written; the rest
+ * of a part's pose stays the model's own.
  *
  * <p>State is strictly per entity instance (a {@link WeakHashMap} keyed by the entity, with the
  * entry's weak entity reference guarding against entity-id recycling, recreated when the loaded
  * program instance changes) — no global evaluation state is shared between entities, per the
- * PR #635 "no global state" rule. Additive custom geometry on {@code attach=true} parts is
- * drawn by {@link CemAdditiveGeometry} under the root sheet this seat's entity-texture
- * companion binds; {@code attach=false} replacement and per-part sheets stay named
- * unsupported until phase 2 (issue #2767).</p>
+ * PR #635 "no global state" rule. Custom geometry, added to a vanilla part
+ * ({@code attach=true}) or standing in for it ({@code attach=false}), is drawn by
+ * {@link CemAdditiveGeometry} under the root sheet this seat's entity-texture companion
+ * binds; per-part sheets stay named unsupported (issue #2767).</p>
  */
 public final class CemRenderRuntime {
 
@@ -505,17 +506,41 @@ public final class CemRenderRuntime {
             if (renderer == null) {
                 continue;
             }
-            snapshotBaseline(renderer, MASK_ALL);
+            // Only the variables an animation writes belong to the program. The slot table
+            // starts every vanilla part at zero, so copying the rest would pull a part the
+            // pack merely names (a quadruped's head, say) off its own rotation point.
             int i = slot.index();
-            renderer.rotationPointX = state.get(i, CemVariableType.TX);
-            renderer.rotationPointY = state.get(i, CemVariableType.TY);
-            renderer.rotationPointZ = state.get(i, CemVariableType.TZ);
-            renderer.offsetX = state.get(i, CemVariableType.OX);
-            renderer.offsetY = state.get(i, CemVariableType.OY);
-            renderer.offsetZ = state.get(i, CemVariableType.OZ);
-            renderer.rotateAngleX = state.get(i, CemVariableType.RX);
-            renderer.rotateAngleY = state.get(i, CemVariableType.RY);
-            renderer.rotateAngleZ = state.get(i, CemVariableType.RZ);
+            if (!program.animates(i)) {
+                continue;
+            }
+            snapshotBaseline(renderer, MASK_ALL);
+            if (program.animates(i, CemVariableType.TX)) {
+                renderer.rotationPointX = state.get(i, CemVariableType.TX);
+            }
+            if (program.animates(i, CemVariableType.TY)) {
+                renderer.rotationPointY = state.get(i, CemVariableType.TY);
+            }
+            if (program.animates(i, CemVariableType.TZ)) {
+                renderer.rotationPointZ = state.get(i, CemVariableType.TZ);
+            }
+            if (program.animates(i, CemVariableType.OX)) {
+                renderer.offsetX = state.get(i, CemVariableType.OX);
+            }
+            if (program.animates(i, CemVariableType.OY)) {
+                renderer.offsetY = state.get(i, CemVariableType.OY);
+            }
+            if (program.animates(i, CemVariableType.OZ)) {
+                renderer.offsetZ = state.get(i, CemVariableType.OZ);
+            }
+            if (program.animates(i, CemVariableType.RX)) {
+                renderer.rotateAngleX = state.get(i, CemVariableType.RX);
+            }
+            if (program.animates(i, CemVariableType.RY)) {
+                renderer.rotateAngleY = state.get(i, CemVariableType.RY);
+            }
+            if (program.animates(i, CemVariableType.RZ)) {
+                renderer.rotateAngleZ = state.get(i, CemVariableType.RZ);
+            }
         }
         CemAdditiveGeometry.ensureAttached(model, program, parts);
         CemAdditiveGeometry.applyTransforms(model, program, state);
