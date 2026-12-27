@@ -24,6 +24,16 @@ import java.util.List;
 public final class AccumulatedDraw {
     public final VertexFormat format;
     public final List<ByteBuffer> drawBuffers;
+    /**
+     * The draw mode of each entry in {@link #drawBuffers}, in the same order. A
+     * merged draw can span a mode change (a list that draws quads, then
+     * triangles, in one format with no state command between), and the VBO
+     * builder replays each maximal same-mode run under its own mode; carrying
+     * only the first draw's mode replayed every later buffer under it, so
+     * triangles were quad-converted and quads drawn as raw triangles.
+     */
+    public final List<Integer> drawModes;
+    /** The first buffer's draw mode, {@code drawModes.get(0)}. */
     public final int drawMode;
     public final int commandIndex; // Position in command list for state tracking
     public final int stateGeneration; // Position in command list for state tracking
@@ -34,6 +44,8 @@ public final class AccumulatedDraw {
         this.drawMode = tessellator.getDrawMode();
         this.drawBuffers = new ArrayList<>();
         this.drawBuffers.add(tessellator.allocateBufferCopy());
+        this.drawModes = new ArrayList<>();
+        this.drawModes.add(this.drawMode);
         this.commandIndex = commandIndex;
         this.stateGeneration = stateGeneration;
 
@@ -44,11 +56,46 @@ public final class AccumulatedDraw {
 
 
     public void mergeDraw(DirectTessellator tessellator, boolean copyLast) {
+        // One accumulated draw replays under one vertex format: the builder
+        // groups by format flags and counts vertices at that format's stride,
+        // so a buffer packed in another format would be counted and read at
+        // the wrong stride. The merge seat in DisplayListManager already
+        // splits on format identity; refuse a different layout here too,
+        // before allocating the copy. A different draw mode is legal and is
+        // recorded per buffer above.
+        if (tessellator.getVertexFormat().getVertexFlags() != this.format.getVertexFlags()) {
+            throw new IllegalArgumentException(
+                    "cannot merge a draw of format flags "
+                            + tessellator.getVertexFormat().getVertexFlags()
+                            + " into an accumulated draw of format flags "
+                            + this.format.getVertexFlags());
+        }
         this.drawBuffers.add(tessellator.allocateBufferCopy());
+        this.drawModes.add(tessellator.getDrawMode());
 
         if (copyLast) {
             this.restoreData = new RestoreData(tessellator);
         }
+    }
+
+    /**
+     * The number of maximal same-mode runs in {@link #drawModes}: the number
+     * of VBO draws {@code DisplayListVBOBuilder} compiles this accumulated
+     * draw into, and therefore the number of draw ranges
+     * {@code CommandBufferBuilder} must emit for it. Both read this one
+     * count so their VBO indices cannot drift apart on a mode change.
+     */
+    public int modeRunCount() {
+        int runs = 0;
+        int previous = 0;
+        for (int i = 0; i < drawModes.size(); i++) {
+            int mode = drawModes.get(i);
+            if (i == 0 || mode != previous) {
+                runs++;
+            }
+            previous = mode;
+        }
+        return runs;
     }
 
     /**
