@@ -100,6 +100,8 @@ final class DirectGlExecutorTest {
         int computeDispatches;
         int graphicsProgramsCreated;
         int computeProgramsCreated;
+        /** When set, the graphics program seat refuses bundles that carry a compute module. */
+        boolean rejectComputeInGraphicsSeat;
         final List<SpirvModuleBundle> graphicsBundles = new ArrayList<>();
         final List<SpirvModuleBundle> computeBundles = new ArrayList<>();
         final List<Integer> barrierCalls = new ArrayList<>();
@@ -226,6 +228,10 @@ final class DirectGlExecutorTest {
             return new ShaderOps() {
                 @Override
                 public long createProgram(SpirvModuleBundle bundle) {
+                    if (rejectComputeInGraphicsSeat && bundle.hasCompute()) {
+                        throw new IllegalStateException(
+                                "the graphics program seat cannot take a compute bundle");
+                    }
                     graphicsProgramsCreated++;
                     graphicsBundles.add(bundle);
                     return nextProgram++;

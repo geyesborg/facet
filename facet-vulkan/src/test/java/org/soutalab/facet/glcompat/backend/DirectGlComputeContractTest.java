@@ -87,6 +87,42 @@ final class DirectGlComputeContractTest {
     }
 
     @Test
+    void aComputeProgramRecreatesThroughTheComputeSeatAfterASinkSwap() {
+        DirectGlExecutorTest.FakeSink sinkA = new DirectGlExecutorTest.FakeSink();
+        sinkA.rejectComputeInGraphicsSeat = true;
+        DirectGlExecutor executor = executorWith(sinkA);
+        int program = executor.createProgram();
+        int cs = executor.createShader(GL_COMPUTE_SHADER);
+        executor.shaderSource(cs, COMPUTE_SOURCE);
+        executor.attachShader(program, cs);
+        executor.linkProgram(program);
+        Assumptions.assumeTrue(executor.getProgrami(program, GL_LINK_STATUS) == 1,
+                "shader compiler unavailable or translator refused in this JVM");
+        assertEquals(1, sinkA.computeProgramsCreated);
+        assertEquals(0, sinkA.graphicsProgramsCreated);
+
+        // Swap sinks: the runtime forgets every program's outgoing handle, so the next
+        // dispatch has to re-create the sink program from the retained compute bundle.
+        DirectGlExecutorTest.FakeSink sinkB = new DirectGlExecutorTest.FakeSink();
+        sinkB.rejectComputeInGraphicsSeat = true;
+        executor.setSink(sinkB);
+
+        int ssbo = executor.genBuffers();
+        executor.bindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo);
+        executor.bufferData(GL_SHADER_STORAGE_BUFFER,
+                java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.nativeOrder()),
+                GL_DYNAMIC_DRAW);
+        executor.bindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, ssbo);
+        executor.useProgram(program);
+        executor.dispatchCompute(2, 1, 1);
+
+        // Recreated on the compute seat, not the graphics seat that refuses compute bundles.
+        assertEquals(1, sinkB.computeProgramsCreated);
+        assertEquals(0, sinkB.graphicsProgramsCreated);
+        assertEquals(1, sinkB.computeDispatches);
+    }
+
+    @Test
     void aMemoryBarrierReachesTheSink() {
         FakeSink sink = new FakeSink();
         DirectGlExecutor executor = executorWith(sink);
