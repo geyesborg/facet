@@ -215,6 +215,23 @@ public final class CtmAtlas {
         org.soutalab.facet.forge.mcpatcher.McPatcherRuntime.clear();
         org.soutalab.facet.forge.mcpatcher.FacetCustomSky.clear();
         org.soutalab.facet.forge.mcpatcher.FacetCem.clear();
+        runRegistration(() -> registerAtlas(atlas, resources, mipLevels));
+    }
+
+    /**
+     * Runs one atlas registration pass and ends its composed-tile bookkeeping however it
+     * exits: a runtime failure mid-registration still drops source pixels, dedup entries and
+     * the aggregate charge instead of leaving them pinned.
+     */
+    static void runRegistration(Runnable registration) {
+        try {
+            registration.run();
+        } finally {
+            releaseComposedSources();
+        }
+    }
+
+    private static void registerAtlas(TextureMap atlas, IResourceManager resources, int mipLevels) {
         var repository = Minecraft.getMinecraft().getResourcePackRepository();
         var entries = repository.getRepositoryEntries();
         var packs = new ArrayList<net.minecraft.client.resources.IResourcePack>(entries.size());
@@ -240,7 +257,6 @@ public final class CtmAtlas {
         // The CTM mod's own textures come after the pack rules: a pack rule for the same sprite wins.
         registerModTextures(atlas, resources, packs, mipLevels);
         if (paths.isEmpty()) {
-            releaseComposedSources();
             return;
         }
 
@@ -302,16 +318,15 @@ public final class CtmAtlas {
         } catch (IOException e) {
             LOGGER.warn("Unable to read CTM properties during atlas reload", e);
         }
-        releaseComposedSources();
     }
 
     /**
      * Ends a registration's composed-tile bookkeeping: every composed sprite drops the source
      * pixels it kept for {@link CompactSprite#sourceImage()} (only composition during
-     * registration reads them; a reload recomposes), and the dedup registry lets go of its
-     * references. The sprites' frame data - what the stitch, mip generation and animation
-     * read - is untouched, so a later frame release can actually free a static tile's pixels
-     * instead of the source copy pinning them.
+     * registration reads them; a reload recomposes), the dedup registry lets go of its
+     * references, and the aggregate charge returns to zero. The sprites' frame data - what
+     * the stitch, mip generation and animation read - is untouched, so a later frame release
+     * can actually free a static tile's pixels instead of the source copy pinning them.
      */
     static void releaseComposedSources() {
         for (CompactSprite sprite : composedSprites) {
@@ -319,6 +334,7 @@ public final class CtmAtlas {
         }
         composedSprites.clear();
         dedupedTiles.clear();
+        resetComposedBudget();
         if (dedupedTileFrames > 0) {
             LOGGER.info("CTM composed tiles: {} duplicate tile frames aliased to an identical tile",
                     dedupedTileFrames);
@@ -1878,7 +1894,17 @@ public final class CtmAtlas {
         var overrides = new HashMap<String, ModelOverrides>();
         for (String path : models) {
             JsonObject model = readJson(resources, path, "ctm_overrides");
-            var refs = model == null ? List.<OverrideRef>of() : overrideRefs(model);
+            if (model == null) {
+                continue;
+            }
+            List<OverrideRef> refs;
+            try {
+                refs = overrideRefs(model);
+            } catch (RuntimeException e) {
+                // A malformed model file stays with the CTM mod instead of aborting atlas reload.
+                LOGGER.debug("Leaving CTM model overrides in {} to the CTM mod", path, e);
+                continue;
+            }
             if (!refs.isEmpty()) {
                 // assets/<namespace>/models/<path>.json
                 int folder = path.indexOf('/', "assets/".length());
@@ -1894,9 +1920,18 @@ public final class CtmAtlas {
         var uses = new ArrayList<ModelUse>();
         for (String path : blockstates) {
             JsonObject state = readJson(resources, path, "model");
-            if (state != null) {
-                modelUses(state, uses);
+            if (state == null) {
+                continue;
             }
+            var fileUses = new ArrayList<ModelUse>();
+            try {
+                modelUses(state, fileUses);
+            } catch (RuntimeException e) {
+                // A malformed blockstate file stays with the CTM mod; keep no partial uses.
+                LOGGER.debug("Leaving CTM model uses in {} to the CTM mod", path, e);
+                continue;
+            }
+            uses.addAll(fileUses);
         }
         overridePairs(overrides, uses, pairs, refused);
     }
@@ -1905,7 +1940,8 @@ public final class CtmAtlas {
     static void overridePairs(Map<String, ModelOverrides> overrides, List<ModelUse> uses,
                               Map<String, String[]> pairs, Set<String> refused) {
         for (ModelUse use : uses) {
-            ModelOverrides model = overrides.get(blockModelName(use.model()));
+            String modelName = blockModelName(use.model());
+            ModelOverrides model = modelName == null ? null : overrides.get(modelName);
             if (model == null) {
                 continue;
             }
@@ -1930,12 +1966,18 @@ public final class CtmAtlas {
 
     /**
      * A blockstate's model name as a model file name: Forge's format names block models without
-     * the {@code block/} folder ({@code chisel:cube_ctm}), vanilla's with it.
+     * the {@code block/} folder ({@code chisel:cube_ctm}), vanilla's with it; null when the
+     * model name cannot form a resource location.
      */
     static String blockModelName(String model) {
-        var location = new ResourceLocation(model);
-        String path = location.getPath().startsWith("block/") ? location.getPath() : "block/" + location.getPath();
-        return location.getNamespace() + ":" + path;
+        try {
+            var location = new ResourceLocation(model);
+            String path = location.getPath().startsWith("block/")
+                    ? location.getPath() : "block/" + location.getPath();
+            return location.getNamespace() + ":" + path;
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private static JsonObject readJson(IResourceManager resources, String path, String mustContain) {
@@ -1951,6 +1993,34 @@ public final class CtmAtlas {
         }
     }
 
+    /** A string primitive from untrusted JSON, or null for any other shape. */
+    private static String jsonString(com.google.gson.JsonElement value) {
+        return value instanceof com.google.gson.JsonPrimitive primitive && primitive.isString()
+                ? primitive.getAsString() : null;
+    }
+
+    /** An integer number primitive from untrusted JSON, or null for any other shape. */
+    private static Integer jsonInt(com.google.gson.JsonElement value) {
+        if (!(value instanceof com.google.gson.JsonPrimitive primitive) || !primitive.isNumber()) {
+            return null;
+        }
+        try {
+            return primitive.getAsInt();
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** Whether every entry of an untrusted JSON array is a string primitive. */
+    private static boolean jsonStringArray(JsonArray array) {
+        for (var entry : array) {
+            if (jsonString(entry) == null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** The joined {@code ctm_overrides} of one model file, by the texture of each face with the override's tint. */
     static List<OverrideRef> overrideRefs(JsonObject model) {
         var out = new ArrayList<OverrideRef>();
@@ -1959,25 +2029,32 @@ public final class CtmAtlas {
             return out;
         }
         for (var entry : overrides.entrySet()) {
-            Integer tint = parseTintKey(entry.getKey());
-            if (tint == null) {
+            Integer parsedTint = parseTintKey(entry.getKey());
+            if (parsedTint == null || !(entry.getValue() instanceof JsonObject override)) {
                 continue;
             }
-            if (!(entry.getValue() instanceof JsonObject override) || !override.has("type")
-                    || !"ctm".equalsIgnoreCase(override.get("type").getAsString())
-                    || !(override.get("textures") instanceof JsonArray textures) || textures.size() == 0) {
+            int tint = parsedTint;
+            String type = jsonString(override.get("type"));
+            if (!"ctm".equalsIgnoreCase(type)
+                    || !(override.get("textures") instanceof JsonArray textures) || textures.size() == 0
+                    || !jsonStringArray(textures)) {
                 continue;
             }
             boolean plain = textures.size() == 1 && onlyKnownKeys(override, OVERRIDE_KEYS);
-            String sheet = textures.get(0).getAsString();
+            String sheet = jsonString(textures.get(0));
             for (var element : elements) {
                 if (!(element instanceof JsonObject part) || !(part.get("faces") instanceof JsonObject faces)) {
                     continue;
                 }
                 for (var face : faces.entrySet()) {
-                    if (face.getValue() instanceof JsonObject f && f.has("texture") && f.has("tintindex")
-                            && f.get("tintindex").getAsInt() == tint) {
-                        out.add(new OverrideRef(f.get("texture").getAsString(), sheet, plain));
+                    if (!(face.getValue() instanceof JsonObject f) || !f.has("texture")
+                            || !f.has("tintindex")) {
+                        continue;
+                    }
+                    Integer faceTint = jsonInt(f.get("tintindex"));
+                    String texture = jsonString(f.get("texture"));
+                    if (faceTint != null && faceTint == tint && texture != null) {
+                        out.add(new OverrideRef(texture, sheet, plain));
                     }
                 }
             }
@@ -2022,7 +2099,7 @@ public final class CtmAtlas {
      */
     static void modelUses(JsonObject state, List<ModelUse> uses) {
         JsonObject defaults = state.get("defaults") instanceof JsonObject d ? d : new JsonObject();
-        String model = defaults.get("model") instanceof com.google.gson.JsonPrimitive m ? m.getAsString() : null;
+        String model = jsonString(defaults.get("model"));
         JsonObject textures = defaults.get("textures") instanceof JsonObject t ? t : new JsonObject();
         for (String key : List.of("variants", "multipart")) {
             if (state.has(key)) {
@@ -2042,9 +2119,20 @@ public final class CtmAtlas {
         if (!(element instanceof JsonObject object)) {
             return;
         }
-        String own = object.get("model") instanceof com.google.gson.JsonPrimitive m ? m.getAsString() : model;
+        String own = model;
+        if (object.has("model")) {
+            own = jsonString(object.get("model"));
+            if (own == null) {
+                // A variant with a malformed model field stays with the CTM mod.
+                return;
+            }
+        }
         JsonObject merged = textures;
-        if (object.get("textures") instanceof JsonObject more) {
+        if (object.has("textures")) {
+            if (!(object.get("textures") instanceof JsonObject more)) {
+                // A variant with a malformed textures field stays with the CTM mod.
+                return;
+            }
             merged = new JsonObject();
             for (var entry : textures.entrySet()) {
                 merged.add(entry.getKey(), entry.getValue());
@@ -2063,16 +2151,26 @@ public final class CtmAtlas {
         }
     }
 
+    /** A resource location string, or null when the untrusted text cannot form one. */
+    private static String resourceName(String name) {
+        try {
+            return new ResourceLocation(name).toString();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     /** A texture reference filled from a blockstate's {@code textures}; null when a variable stays unfilled. */
     static String fillVariable(JsonObject textures, String ref) {
         if (!ref.startsWith("#")) {
-            return new ResourceLocation(ref).toString();
+            return resourceName(ref);
         }
         var value = textures.get(ref.substring(1));
-        if (value == null || !value.isJsonPrimitive() || value.getAsString().startsWith("#")) {
+        String name = jsonString(value);
+        if (name == null || name.startsWith("#")) {
             return null;
         }
-        return new ResourceLocation(value.getAsString()).toString();
+        return resourceName(name);
     }
 
     /**
