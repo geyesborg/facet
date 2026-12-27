@@ -171,6 +171,16 @@ public final class DirectGlStateTracker {
 
     /** Register -> converter: the excursion starts from Lane 2's truth. */
     public void syncFromRegister(LightStateRegister register) {
+        // The excursion starts from Lane 2's scalar truth: indexed enable exceptions
+        // and per-buffer blend/mask records belong to the previous excursion alone, so
+        // no stale per-buffer entry can leak into this one. The scalar enables seeded
+        // below are then broadcast to every indexed slot at the end of the seed.
+        this.enabledCapsIndexed.clear();
+        this.disabledCapsIndexed.clear();
+        this.indexedCapDefault.clear();
+        this.blendFuncPerBuffer.clear();
+        this.blendEquationPerBuffer.clear();
+        this.colorMaskPerBuffer.clear();
         // The guest's program selection enters with the register's value; only the
         // guest's own glUseProgram moves it during the excursion (see guestProgram).
         this.shell.programStore.guestProgram = register.activeProgramId();
@@ -429,6 +439,10 @@ public final class DirectGlStateTracker {
             register.currentMatrix(matrix);
             GLSMMatrices.setModelViewMatrix(facet$refillSeedMatrix(this.syncMatrix4Scratch, matrix));
         }
+        // Lane 2 carries only scalar capability state, and a scalar enable covers
+        // every indexed slot. Rebuild the broadcast from the final seeded scalars so
+        // any index without an excursion exception answers the seeded scalar state.
+        this.indexedCapDefault.addAll(this.enabledCaps);
     }
 
     /**
