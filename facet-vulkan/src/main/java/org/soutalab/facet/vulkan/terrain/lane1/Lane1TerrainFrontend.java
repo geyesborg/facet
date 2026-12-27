@@ -6525,15 +6525,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .depthBoundsTestEnable(false)
                     .stencilTestEnable(false);
             AttachmentBlendSpec blendSpec = program.blendSpec().forAttachment(0);
+            boolean dualSrc = this.context != null && this.context.dualSrcBlendEnabled();
             VkPipelineColorBlendAttachmentState.Buffer attachment =
                     VkPipelineColorBlendAttachmentState.calloc(1, stack);
             attachment.get(0)
                     .blendEnable(blendSpec.blendEnabled())
-                    .srcColorBlendFactor(blendFactor(blendSpec.srcColorFactor()))
-                    .dstColorBlendFactor(blendFactor(blendSpec.dstColorFactor()))
+                    .srcColorBlendFactor(blendFactor(blendSpec.srcColorFactor(), dualSrc))
+                    .dstColorBlendFactor(blendFactor(blendSpec.dstColorFactor(), dualSrc))
                     .colorBlendOp(blendOp(blendSpec.colorOp()))
-                    .srcAlphaBlendFactor(blendFactor(blendSpec.srcAlphaFactor()))
-                    .dstAlphaBlendFactor(blendFactor(blendSpec.dstAlphaFactor()))
+                    .srcAlphaBlendFactor(blendFactor(blendSpec.srcAlphaFactor(), dualSrc))
+                    .dstAlphaBlendFactor(blendFactor(blendSpec.dstAlphaFactor(), dualSrc))
                     .alphaBlendOp(blendOp(blendSpec.alphaOp()))
                     .colorWriteMask(blendSpec.colorWriteMask());
             VkPipelineColorBlendStateCreateInfo blend = VkPipelineColorBlendStateCreateInfo
@@ -6582,7 +6583,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
     }
 
-    private static int blendFactor(BlendFactor factor) {
+    static int blendFactor(BlendFactor factor, boolean dualSrcBlendEnabled) {
         return switch (factor) {
             case ZERO -> VK10.VK_BLEND_FACTOR_ZERO;
             case ONE -> VK10.VK_BLEND_FACTOR_ONE;
@@ -6599,10 +6600,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             case ONE_MINUS_CONSTANT_COLOR -> VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
             case CONSTANT_ALPHA -> VK10.VK_BLEND_FACTOR_CONSTANT_ALPHA;
             case ONE_MINUS_CONSTANT_ALPHA -> VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
-            case SRC1_COLOR -> VK10.VK_BLEND_FACTOR_SRC1_COLOR;
-            case ONE_MINUS_SRC1_COLOR -> VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
-            case SRC1_ALPHA -> VK10.VK_BLEND_FACTOR_SRC1_ALPHA;
-            case ONE_MINUS_SRC1_ALPHA -> VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+            case SRC1_COLOR -> dualSrcBlendEnabled
+                    ? VK10.VK_BLEND_FACTOR_SRC1_COLOR : VK10.VK_BLEND_FACTOR_ONE;
+            case ONE_MINUS_SRC1_COLOR -> dualSrcBlendEnabled
+                    ? VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR : VK10.VK_BLEND_FACTOR_ONE;
+            case SRC1_ALPHA -> dualSrcBlendEnabled
+                    ? VK10.VK_BLEND_FACTOR_SRC1_ALPHA : VK10.VK_BLEND_FACTOR_ONE;
+            case ONE_MINUS_SRC1_ALPHA -> dualSrcBlendEnabled
+                    ? VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA : VK10.VK_BLEND_FACTOR_ONE;
         };
     }
 
