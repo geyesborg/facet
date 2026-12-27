@@ -216,6 +216,24 @@ public abstract class RenderGlobalAnchorMixin {
     private List<Entity>[] celeritas$collectedEntities;
 
     /**
+     * Render-thread-confined scratch cursor for the entity loop's block-loaded
+     * check. Reused across calls instead of allocating one MutableBlockPos per
+     * renderEntities invocation; every read is the setPos immediately inside
+     * the isBlockLoaded call, so no position is retained across entities or
+     * calls. A separate field from the shadow supply sweep's cursor so the
+     * sweep's lambdas can never alias the loop's position.
+     */
+    private final BlockPos.MutableBlockPos facet$entityBlockPos = new BlockPos.MutableBlockPos();
+
+    /**
+     * Render-thread-confined scratch cursor for the shadow supply entity
+     * sweep. The sweep's gate lambda reads it synchronously while the sweep
+     * runs inside the same render-thread call stack; setPos sits immediately
+     * before isBlockLoaded and no position is retained after the verdict.
+     */
+    private final BlockPos.MutableBlockPos facet$shadowSupplyBlockPos = new BlockPos.MutableBlockPos();
+
+    /**
      * @author embeddedt
      * @reason reimplement entity render loop because vanilla's relies on the renderInfos list
      */
@@ -242,7 +260,6 @@ public abstract class RenderGlobalAnchorMixin {
         celeritas$collectedEntities = celeritas$entityGatherer.getLoadedEntityList(world, pass);
         org.soutalab.facet.vulkan.FramePassTimings.end("entGather");
         EntityPlayerSP player = this.mc.player;
-        BlockPos.MutableBlockPos entityBlockPos = new BlockPos.MutableBlockPos();
         // Apply entity distance scaling
         Entity.setRenderDistanceWeight(MathHelper.clamp((double)this.mc.gameSettings.renderDistanceChunks / 8.0D, 1.0D, 2.5D) * 1);
 
@@ -303,7 +320,7 @@ public abstract class RenderGlobalAnchorMixin {
             boolean isSleeping = renderViewEntity instanceof EntityLivingBase && ((EntityLivingBase) renderViewEntity).isPlayerSleeping();
 
             if ((entity != renderViewEntity || this.mc.gameSettings.thirdPersonView != 0 || isSleeping)
-                    && (entity.posY < 0.0D || entity.posY >= 256.0D || this.world.isBlockLoaded(entityBlockPos.setPos(entity))))
+                    && (entity.posY < 0.0D || entity.posY >= 256.0D || this.world.isBlockLoaded(facet$entityBlockPos.setPos(entity))))
             {
                 if (facet$isItemFrame) {
                     org.soutalab.facet.vulkan.UpstreamArrivalCensus.noteDispatch();
@@ -372,7 +389,6 @@ public abstract class RenderGlobalAnchorMixin {
             return;
         }
         EntityPlayerSP player = this.mc.player;
-        BlockPos.MutableBlockPos entityBlockPos = new BlockPos.MutableBlockPos();
         session.beginShadowSupplySweep();
         net.minecraft.client.renderer.GlStateManager.pushMatrix();
         try {
@@ -382,7 +398,7 @@ public abstract class RenderGlobalAnchorMixin {
                                 renderViewX, renderViewY, renderViewZ)
                                 || entity.isRidingOrBeingRiddenBy(player))
                             && (entity.posY >= 0.0D && entity.posY < 256.0D
-                            && this.world.isBlockLoaded(entityBlockPos.setPos(entity))),
+                            && this.world.isBlockLoaded(facet$shadowSupplyBlockPos.setPos(entity))),
                     entity -> this.renderManager.renderEntityStatic(entity, partialTicks, false));
         } finally {
             net.minecraft.client.renderer.GlStateManager.popMatrix();
