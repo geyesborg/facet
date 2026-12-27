@@ -1408,23 +1408,42 @@ public final class FacetPackCompiler {
         if (!key.endsWith(suffix)) {
             return null;
         }
-        String name = key.substring(0, key.length() - suffix.length());
-        if (name.startsWith("colortex")) {
+        // The name is read from bounds in the key: cutting it (and then its
+        // index digits) out copied both on every directive scan. The
+        // rulings are unchanged - canonical spelling below is the old
+        // name.equals("colortex" + index) read in place, and the legacy
+        // lookup is the old indexOf(name) over the same list in order.
+        int nameEnd = key.length() - suffix.length();
+        if (key.startsWith("colortex") && nameEnd >= "colortex".length()) {
+            // A digit run past sign-plus-ten-digits can only overflow or
+            // fail the canonical spelling below, so it names no buffer
+            // without scanning the whole run through the parser.
+            if (nameEnd - "colortex".length() > 11) {
+                return null;
+            }
             try {
-                int index = Integer.parseInt(name.substring("colortex".length()));
+                int index = Integer.parseInt(key, "colortex".length(), nameEnd, 10);
                 // Only canonically spelled names denote a buffer, mirroring
                 // the blend/flip directive seats: colortex01 would otherwise
                 // alias colortex1 and enable its mip chain instead of naming
                 // no buffer like any other unknown directive key.
+                String canonical = Integer.toString(index);
                 return PackRenderTargetDirectives.BASELINE_SUPPORTED_RENDER_TARGETS.contains(index)
-                        && name.equals("colortex" + index) ? index : null;
+                        && nameEnd - "colortex".length() == canonical.length()
+                        && key.regionMatches("colortex".length(), canonical, 0, canonical.length())
+                        ? index : null;
             } catch (NumberFormatException e) {
                 return null;
             }
         }
-        int legacy = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.indexOf(name);
-        return legacy >= 0 && PackRenderTargetDirectives.BASELINE_SUPPORTED_RENDER_TARGETS.contains(legacy)
-                ? legacy : null;
+        for (int legacy = 0; legacy < PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.size(); legacy++) {
+            String legacyName = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.get(legacy);
+            if (legacyName.length() == nameEnd && key.regionMatches(0, legacyName, 0, nameEnd)) {
+                return PackRenderTargetDirectives.BASELINE_SUPPORTED_RENDER_TARGETS.contains(legacy)
+                        ? legacy : null;
+            }
+        }
+        return null;
     }
 
     private List<RenderTargetSpec> buildRenderTargets(
@@ -4066,24 +4085,64 @@ public final class FacetPackCompiler {
      * mismatch and stays untouched, as smaller mismatches already do.
      */
     private static int fragOutputLocation(String token) {
-        String digits = token.endsWith("u") || token.endsWith("U")
-                ? token.substring(0, token.length() - 1) : token;
-        try {
-            if (digits.startsWith("0x") || digits.startsWith("0X")) {
-                return Integer.parseInt(digits.substring(2), 16);
-            }
-            if (digits.length() > 1 && digits.startsWith("0")) {
-                return Integer.parseInt(digits, 8);
-            }
-            return Integer.parseInt(digits);
-        } catch (NumberFormatException e) {
-            // The capture is digits in one radix, so the only failures are
-            // an 8/9 inside an octal spelling and overflow past int.
-            boolean invalidOctal = digits.length() > 1 && digits.startsWith("0")
-                    && !digits.startsWith("0x") && !digits.startsWith("0X")
-                    && (digits.indexOf('8') >= 0 || digits.indexOf('9') >= 0);
-            return invalidOctal ? -1 : Integer.MAX_VALUE;
+        // Parsed in place from bounds: the u-suffix strip and the
+        // hex-prefix strip each copied the token just to parse what was
+        // left, and the bounds parseInt overload measured slower than
+        // the substring form on these short tokens, so the digits are
+        // read directly. Rulings are parseInt's: an optional sign, then
+        // digits in the written radix (Character.digit for a non-ASCII
+        // digit, as parseInt reads them), overflow past int saturating
+        // through the same failure arm as an invalid digit.
+        int end = token.endsWith("u") || token.endsWith("U")
+                ? token.length() - 1 : token.length();
+        int start = 0;
+        int radix = 10;
+        if (token.startsWith("0x") || token.startsWith("0X")) {
+            start = 2;
+            radix = 16;
+        } else if (end > 1 && token.startsWith("0")) {
+            radix = 8;
         }
+        boolean negative = false;
+        int i = start;
+        if (i < end && (token.charAt(i) == '+' || token.charAt(i) == '-')) {
+            negative = token.charAt(i) == '-';
+            i++;
+        }
+        if (i >= end) {
+            return fragOutputLocationFailure(token, end);
+        }
+        long value = 0;
+        boolean overflow = false;
+        for (; i < end; i++) {
+            char c = token.charAt(i);
+            int digit = c >= '0' && c <= '9' ? c - '0'
+                    : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                    : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                    : c < 128 ? -1 : Character.digit(c, radix);
+            if (digit < 0 || digit >= radix) {
+                return fragOutputLocationFailure(token, end);
+            }
+            if (!overflow) {
+                value = value * radix + digit;
+                if (value > (negative ? 2147483648L : 2147483647L)) {
+                    overflow = true;
+                }
+            }
+        }
+        return overflow ? fragOutputLocationFailure(token, end)
+                : (int) (negative ? -value : value);
+    }
+
+    /** The old parse-failure arm: invalid octal reads -1, anything else saturates. */
+    private static int fragOutputLocationFailure(String token, int end) {
+        // The capture is digits in one radix, so the only failures are
+        // an 8/9 inside an octal spelling and overflow past int.
+        boolean invalidOctal = end > 1 && token.startsWith("0")
+                && !token.startsWith("0x") && !token.startsWith("0X")
+                && (token.indexOf('8') >= 0 && token.indexOf('8') < end
+                        || token.indexOf('9') >= 0 && token.indexOf('9') < end);
+        return invalidOctal ? -1 : Integer.MAX_VALUE;
     }
 
     /** The buffer index an {@code iris_FragDataK} name carries, or null for any other name. */
@@ -4099,7 +4158,7 @@ public final class FacetPackCompiler {
             }
         }
         try {
-            return Integer.parseInt(name.substring(prefix.length()));
+            return Integer.parseInt(name, prefix.length(), name.length(), 10);
         } catch (NumberFormatException e) {
             // Past the int range no declared location can equal it, so it
             // saturates like an overflowing location instead of throwing.
@@ -4110,12 +4169,33 @@ public final class FacetPackCompiler {
     private static int compareTargetNames(String a, String b) {
         int splitA = targetIndexSplit(a);
         int splitB = targetIndexSplit(b);
-        int cmp = a.substring(0, splitA).compareTo(b.substring(0, splitB));
-        if (cmp != 0) {
-            return cmp;
+        // The prefix compare and both index parses read bounds in place:
+        // cutting the prefixes and digit runs out copied four strings on
+        // every sort comparison. The compare is String.compareTo over
+        // the two prefixes, char by char, then by prefix length.
+        // A long shared prefix keeps the intrinsic compareTo over the
+        // cut prefixes: the char loop measured several times slower
+        // there, while real target names are short and take the loop.
+        if (Math.min(splitA, splitB) > 16) {
+            int cmp = a.substring(0, splitA).compareTo(b.substring(0, splitB));
+            if (cmp != 0) {
+                return cmp;
+            }
+        } else {
+            int shared = Math.min(splitA, splitB);
+            for (int i = 0; i < shared; i++) {
+                int cmp = a.charAt(i) - b.charAt(i);
+                if (cmp != 0) {
+                    return cmp;
+                }
+            }
+            if (splitA != splitB) {
+                return splitA - splitB;
+            }
         }
         return Integer.compare(
-                Integer.parseInt(a.substring(splitA)), Integer.parseInt(b.substring(splitB)));
+                Integer.parseInt(a, splitA, a.length(), 10),
+                Integer.parseInt(b, splitB, b.length(), 10));
     }
 
     private static int targetIndexSplit(String name) {
@@ -4213,7 +4293,7 @@ public final class FacetPackCompiler {
         int[] vkFormats = new int[unionTargets.size()];
         for (int i = 0; i < unionTargets.size(); i++) {
             String name = unionTargets.get(i);
-            int targetIndex = Integer.parseInt(name.substring(targetIndexSplit(name)));
+            int targetIndex = Integer.parseInt(name, targetIndexSplit(name), name.length(), 10);
             vkFormats[i] = targetVkFormat(packDirectives, targetIndex, shadow);
         }
         return AttachmentFormatKey.of(vkFormats, DEPTH_VK_FORMAT, AttachmentFormatKey.FORMAT_UNDEFINED);
