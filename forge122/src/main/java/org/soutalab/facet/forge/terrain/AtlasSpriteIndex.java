@@ -185,9 +185,23 @@ public final class AtlasSpriteIndex {
         if (sprite == null || atlasWidthPx <= 0 || atlasHeightPx <= 0) {
             return false;
         }
-        int cellU = Math.round(sprite.getMinU() * atlasWidthPx / 16.0f);
-        int cellV = Math.round(sprite.getMinV() * atlasHeightPx / 16.0f);
-        return cellU > PackedAxisQuad.CELL_MASK || cellV > PackedAxisQuad.CELL_MASK;
+        float minU = sprite.getMinU();
+        float minV = sprite.getMinV();
+        // The grid starts at cell 0, so an origin rounding to a negative
+        // cell is as unrepresentable as one past CELL_MASK: packCell
+        // refuses both, and this guard is what keeps such a sprite from
+        // reaching cellFor (the CTM route checks only icon size and
+        // origin alignment before trusting it, and a -16px origin is
+        // 16-aligned). A non-finite origin is unrepresentable too, and
+        // NaN needs naming here because Math.round(NaN) is 0, which
+        // would otherwise pass as cell (0, 0) and sample that sprite.
+        if (!Float.isFinite(minU) || !Float.isFinite(minV)) {
+            return true;
+        }
+        int cellU = Math.round(minU * atlasWidthPx / 16.0f);
+        int cellV = Math.round(minV * atlasHeightPx / 16.0f);
+        return cellU < 0 || cellV < 0
+                || cellU > PackedAxisQuad.CELL_MASK || cellV > PackedAxisQuad.CELL_MASK;
     }
 
     /**
