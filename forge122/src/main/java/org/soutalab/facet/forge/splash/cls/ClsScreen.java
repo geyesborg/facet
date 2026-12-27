@@ -238,7 +238,7 @@ final class ClsScreen {
                     break;
                 }
                 try {
-                    JsonObject factory = item.getAsJsonObject();
+                    JsonObject factory = factoryObject(item);
                     String parent = property(factory, "parent", "");
                     if (!parent.equals("builtin/change")) {
                         warn("unsupported factory parent: " + parent);
@@ -499,6 +499,51 @@ final class ClsScreen {
         JsonObject wrapper = value.getAsJsonObject();
         if (wrapper.has("parent")) return new Element(wrapper, ALWAYS, assets, fonts);
         return new Element(object(wrapper, "image"), expression(wrapper, "should_render", ALWAYS), assets, fonts);
+    }
+
+    /**
+     * Reads one {@code factories} entry: an inline Factory object, or a
+     * reference string resolved under the {@code factory} folder (bare,
+     * namespaced and namespace/slash forms, the same route as render
+     * references) whose file holds the Factory. A referenced file may
+     * itself hold a reference string; the chain is capped and cycles
+     * are refused by the source file actually read, so alias spellings
+     * of one file cannot loop. A missing or invalid reference throws,
+     * naming the reference, and the caller warns and skips just that
+     * entry, leaving the rest of the config to load.
+     */
+    private JsonObject factoryObject(JsonElement item) throws IOException {
+        Set<String> seen = new HashSet<>();
+        String lastRef = null;
+        while (item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()) {
+            String ref = item.getAsString();
+            lastRef = ref;
+            if (seen.size() >= MAX_CONFIG_PARENTS) {
+                throw invalid("factory reference cycle or chain too deep: " + ref);
+            }
+            Resolved resolved;
+            try {
+                resolved = resolveReference(assets, "factory", ref);
+            } catch (IOException | RuntimeException error) {
+                throw new IOException("factory reference " + ref + " ignored: " + error.getMessage(), error);
+            }
+            if (resolved == null) throw new IOException("missing factory " + ref);
+            if (!seen.add(resolved.identity())) {
+                throw invalid("factory reference cycle or chain too deep: " + ref);
+            }
+            try {
+                item = readJson(resolved.text());
+            } catch (IOException | RuntimeException error) {
+                throw new IOException("factory reference " + ref + " ignored: " + error.getMessage(), error);
+            }
+            checkIsReloading(item);
+        }
+        try {
+            return item.getAsJsonObject();
+        } catch (RuntimeException error) {
+            if (lastRef == null) throw error;
+            throw new IOException("factory reference " + lastRef + " ignored: " + error.getMessage(), error);
+        }
     }
 
     /**
