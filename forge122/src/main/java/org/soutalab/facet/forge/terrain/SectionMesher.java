@@ -106,13 +106,17 @@ public final class SectionMesher {
     /**
      * Eldritch faces (#2114 ruling parts 2+3) the axis correction took out of
      * the current direction/layer mask: snapshot index, direction and the
-     * centre-warp offset pair per entry, in axis-walk order. The axis form
-     * cannot carry a per-face centre UV, so these faces are re-emitted as
-     * subdivided general quads by {@link #emitEldritchFaces}.
+     * centre-warp offset pair per entry, in axis-walk order. Only inner cells
+     * are recorded - apron faces are never emitted - and an inner cell holds at
+     * most six faces, so six entries per snapshot cell cannot overflow. The
+     * axis form cannot carry a per-face centre UV, so these faces are re-emitted
+     * as subdivided general quads by {@link #emitEldritchFaces}.
      */
-    private final int[] eldritchCellsTaken = new int[WorldSectionSnapshot.VOLUME];
-    private final int[] eldritchDirsTaken = new int[WorldSectionSnapshot.VOLUME];
-    private final float[] eldritchWarpsTaken = new float[WorldSectionSnapshot.VOLUME * 2];
+    private static final int ELDRITCH_FACE_CAPACITY =
+            WorldSectionSnapshot.VOLUME * TerrainDirs.COUNT;
+    private final int[] eldritchCellsTaken = new int[ELDRITCH_FACE_CAPACITY];
+    private final int[] eldritchDirsTaken = new int[ELDRITCH_FACE_CAPACITY];
+    private final float[] eldritchWarpsTaken = new float[ELDRITCH_FACE_CAPACITY * 2];
     private int eldritchTaken;
     /** Scratch subdivided-face vertices (4 corners, 4 edge midpoints, centre) and their UVs. */
     private final float[] eldritchVerts = new float[9 * 3];
@@ -136,6 +140,13 @@ public final class SectionMesher {
     private final boolean[] gridUsed = new boolean[256];
 
     private final BlockFaceData.ModelQuadView quadView = new BlockFaceData.ModelQuadView();
+    /**
+     * Scratch for the current general quad's pre-orientation UVs: a CTM
+     * replacement tile with an orientation turns {@code quadView.uvPacked} in
+     * place, while the general-pool overlay still follows the quad's own UV
+     * mapping. Filled only when an orientation actually turns the UVs.
+     */
+    private final int[] generalOriginalUv = new int[4];
     private final float[] generalPositions = new float[12];
     /** The current general cell's position offset, in blocks. */
     private final float[] cellOffset = new float[3];
@@ -555,8 +566,11 @@ public final class SectionMesher {
      * without the eldritch seat, and nothing is emitted for it on either
      * path. The check mirrors {@code correctSameState}'s own candidate set
      * (the mergeable board, an in-range neighbour, {@link #sameCullThins}),
-     * so faces outside that set - including apron cells whose neighbour is
-     * outside the snapshot - are taken exactly as before.
+     * so faces outside that set are taken exactly as before. Apron cells are
+     * never taken: emission is inner-only, and an apron face's light index
+     * ({@code i + offset(dir)}) can leave the snapshot arrays - the bottom or
+     * top apron facing outward, for one. Skipping them is output-neutral and
+     * keeps the subdivision seat's indices in range.
      */
     private void correctEldritchFaces(WorldSectionSnapshot snapshot, BlockFaceData data,
                                       int[] states, int dir) {
@@ -574,6 +588,18 @@ public final class SectionMesher {
                 if (i >= WorldSectionSnapshot.VOLUME) {
                     continue;
                 }
+                // Apron cells never emit faces (emission is inner-only), and an
+                // apron face's light index (i + offset(dir)) can leave the
+                // snapshot arrays - the bottom apron facing DOWN, for one - so
+                // skip non-inner cells here: taking one out of the mask and
+                // recording it for the subdivision seat crashed the build in
+                // emitEldritchFaces. Skipping is output-neutral.
+                int x = i % size;
+                int y = i / (size * size);
+                int z = i / size % size;
+                if (!WorldSectionSnapshot.isInner(x, y, z)) {
+                    continue;
+                }
                 int state = states[i];
                 if ((mergeable[w] & (1L << bit)) != 0L) {
                     int neighbor = i + WorldSectionSnapshot.offset(dir);
@@ -583,7 +609,7 @@ public final class SectionMesher {
                     }
                 }
                 BlockFaceData.FaceLook look = faceLook(snapshot, data, state, dir,
-                        i % size - 1, i / (size * size) - 1, i / size % size - 1);
+                        x - 1, y - 1, z - 1);
                 int original = look == null ? data.faceTexture(state, dir) : look.texture();
                 float[] warp = ctm.eldritchWarp(snapshot, data, i, dir, original);
                 if (warp != null && eldritchTaken < eldritchCellsTaken.length) {
@@ -1750,9 +1776,10 @@ public final class SectionMesher {
             int originalTexture = texture;
             // The quad's own UVs, before a replacement tile's orientation turns
             // them: a general-pool overlay (below) follows the quad's geometry
-            // and UV mapping, not the replacement's rotation.
-            int[] originalUv = {quadView.uvPacked[0], quadView.uvPacked[1],
-                    quadView.uvPacked[2], quadView.uvPacked[3]};
+            // and UV mapping, not the replacement's rotation. Copied into a
+            // scratch field only when the orientation actually turns the UVs;
+            // otherwise the quad's own array still holds the original mapping.
+            int[] originalUv = quadView.uvPacked;
             TerrainCtm.Tile tile = liquid ? null : ctmTile(snapshot, data, i, faceDir, texture);
             if (tile != null) {
                 texture = tile.texture();
@@ -1760,6 +1787,8 @@ public final class SectionMesher {
                     // A pillar quad off the axis path: rotate its corner UVs here, the
                     // general-pool counterpart of the axis orientation bits, before
                     // mc_midTexCoord averages them.
+                    System.arraycopy(quadView.uvPacked, 0, generalOriginalUv, 0, 4);
+                    originalUv = generalOriginalUv;
                     for (int c = 0; c < 4; c++) {
                         FaceVariants.orient(tile.orientation(),
                                 GeneralQuad.unpackUvU(quadView.uvPacked[c]),
