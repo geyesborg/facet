@@ -392,6 +392,23 @@ final class DirectGlProgramStore {
     }
 
     /**
+     * Creates the record's sink program on the current sink through the seat its
+     * compiled form belongs to: a compute program takes the sink's compute seat
+     * (the graphics seat would build vertex/fragment modules from a bundle that
+     * carries neither), a graphics program the graphics seat. Both the initial
+     * link ({@link #linkProgram}) and point-of-need recreation after a sink swap
+     * ({@link #ensureProgramInSink}) go through this one rule.
+     */
+    private long createSinkProgram(DirectGlShaderCompiler.CompiledProgram compiled) {
+        if (compiled.compute()) {
+            ComputeProgramHandle created = this.shell.sink().shaderOps()
+                    .createComputeProgram(compiled.bundle());
+            return created == null ? 0L : created.handle();
+        }
+        return this.shell.sink().shaderOps().createProgram(compiled.bundle());
+    }
+
+    /**
      * {@return whether the record's sink program exists}, creating it from the
      * retained compiled bundle when the handle is absent - the state a sink swap
      * leaves every program in (BH4-5). This is the program kind's point-of-need
@@ -411,7 +428,7 @@ final class DirectGlProgramStore {
             return false;
         }
         try {
-            long handle = this.shell.sink().shaderOps().createProgram(rec.compiled.bundle());
+            long handle = createSinkProgram(rec.compiled);
             if (handle == 0L) {
                 return false;
             }
@@ -608,11 +625,7 @@ final class DirectGlProgramStore {
         if (compiled.ok() && this.shell.sink() != null) {
             long created = 0L;
             try {
-                // A compute program takes the sink's compute seat: the graphics seat would
-                // build vertex/fragment modules from a bundle that carries neither.
-                created = compiled.compute()
-                        ? this.shell.sink().shaderOps().createComputeProgram(compiled.bundle()).handle()
-                        : this.shell.sink().shaderOps().createProgram(compiled.bundle());
+                created = createSinkProgram(compiled);
                 if (created == 0) throw new IllegalStateException("invalid converter program handle");
                 this.shell.sink().shaderOps().registerProgramAttribs(created, attribDescs(compiled));
                 this.shell.sink().shaderOps().registerProgramResources(created, compiled.samplers().size(), compiled.fragmentOutputs());
