@@ -20,6 +20,16 @@ public abstract class BaseOption {
 		// option tables, where registration/lookup dies unnamed later.
 		this.type = Objects.requireNonNull(type, "type");
 		this.name = Objects.requireNonNull(name, "name");
+		// The annotation parser only ever hands over a takeWord() name,
+		// which is null (refused above, or diagnosed before construction)
+		// or a non-empty word, so an empty name only arrives by direct
+		// construction. Frozen in, it registers in the option tables
+		// under a key no directive, profile token or menu element can
+		// name: a phantom entry that inflates the tables and can never
+		// be selected, toggled or written back.
+		if (name.isEmpty()) {
+			throw new IllegalArgumentException("BaseOption name must not be empty");
+		}
 
 		if (comment == null || comment.isEmpty()) {
 			this.comment = null;
