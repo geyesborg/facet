@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
+import org.soutalab.facet.vulkan.shader.ModGlslTranslator;
 import org.taumc.glsl.ShaderParser;
 
 import java.util.List;
@@ -216,8 +217,7 @@ class GlslTransformHelpersReservedWordRestoreContractTest {
         assertNotNull(fsh);
         assertTrue(vsh.contains("#version 330"), vsh);
         assertTrue(fsh.contains("#version 330"), fsh);
-        // Both stages restore the shared name, so the varying links (and
-        // ModGlslTranslator's renameReserved/glName treat both identically).
+        // Both stages restore the shared name, so the varying links.
         for (String stage : List.of(vsh, fsh)) {
             assertEquals(0, count(stage, "facet_resv_sample"), stage);
             assertTrue(count(stage, "sample") >= 2, stage);
@@ -257,6 +257,110 @@ class GlslTransformHelpersReservedWordRestoreContractTest {
             assertEquals(0, count(stage, "sample"), stage);
             assertTrue(count(stage, "facet_resv_sample") >= 2, stage);
         }
+    }
+
+    @Test
+    void hoistedLinkedProgramReportsReservedUniformAsGlNameThroughLowering() {
+        String vertex = """
+                #version 330 core
+                uniform float resource;
+                void main() {
+                    gl_Position = vec4(resource, 0.0, 0.0, 1.0);
+                }
+                """;
+        String fragment = """
+                #version 330 core
+                layout(rgba8) uniform image2D img;
+                uniform float resource;
+                out vec4 fragColor;
+                void main() {
+                    fragColor = vec4(resource) + imageLoad(img, ivec2(0, 0));
+                }
+                """;
+        Map<PatchShaderType, String> patched = TransformPatcher.patchComposite(vertex, null, fragment);
+        assertNotNull(patched);
+        String vsh = patched.get(PatchShaderType.VERTEX);
+        String fsh = patched.get(PatchShaderType.FRAGMENT);
+        assertNotNull(vsh);
+        assertNotNull(fsh);
+        assertTrue(fsh.contains("#version 420"), fsh);
+        assertTrue(vsh.contains("facet_resv_resource"), vsh);
+        assertTrue(fsh.contains("facet_resv_resource"), fsh);
+
+        ModGlslTranslator.Result lowered = ModGlslTranslator.translatePack(vsh, fsh);
+        assertTrue(lowered.ok(), () -> "lowering refused: " + lowered.failure());
+        assertEquals(1L, lowered.uniforms().stream()
+                        .filter(member -> member.name().equals("resource")).count(),
+                lowered.uniforms().toString());
+        assertTrue(lowered.uniforms().stream()
+                        .noneMatch(member -> member.name().contains("facet_resv_")),
+                lowered.uniforms().toString());
+        assertTrue(lowered.vertex().contains("facet_r_resource"), lowered.vertex());
+        assertFalse(lowered.vertex().contains("facet_resv_"), lowered.vertex());
+        assertFalse(lowered.fragment().contains("facet_resv_"), lowered.fragment());
+    }
+
+    @Test
+    void hoistedLinkedProgramReportsReservedSamplerAndImageAsGlNames() {
+        String vertex = """
+                #version 330 core
+                uniform sampler2D resource;
+                out vec2 uv;
+                void main() {
+                    uv = vec2(0.0);
+                    gl_Position = vec4(texture(resource, uv).r);
+                }
+                """;
+        String fragment = """
+                #version 330 core
+                uniform sampler2D resource;
+                in vec2 uv;
+                layout(rgba8) uniform image2D destination;
+                out vec4 fragColor;
+                void main() {
+                    fragColor = vec4(texture(resource, uv).r) + imageLoad(destination, ivec2(0, 0));
+                }
+                """;
+        Map<PatchShaderType, String> patched = TransformPatcher.patchComposite(vertex, null, fragment);
+        assertNotNull(patched);
+        String vsh = patched.get(PatchShaderType.VERTEX);
+        String fsh = patched.get(PatchShaderType.FRAGMENT);
+        assertNotNull(vsh);
+        assertNotNull(fsh);
+        assertTrue(fsh.contains("#version 420"), fsh);
+        assertTrue(fsh.contains("facet_resv_resource"), fsh);
+
+        ModGlslTranslator.Result lowered = ModGlslTranslator.translatePack(vsh, fsh);
+        assertTrue(lowered.ok(), () -> "lowering refused: " + lowered.failure());
+        assertEquals(List.of("resource"), lowered.samplers().stream()
+                .map(ModGlslTranslator.SamplerBinding::name).toList());
+        assertEquals(List.of("destination"), lowered.images().stream()
+                .map(ModGlslTranslator.ImageBinding::name).toList());
+        assertFalse(lowered.vertex().contains("facet_resv_"), lowered.vertex());
+        assertFalse(lowered.fragment().contains("facet_resv_"), lowered.fragment());
+    }
+
+    @Test
+    void hoistedProgramReportsReservedImageNameAsGlName() {
+        String fragment = """
+                #version 330 core
+                layout(rgba8) uniform image2D resource;
+                out vec4 fragColor;
+                void main() {
+                    fragColor = imageLoad(resource, ivec2(0, 0));
+                }
+                """;
+        Map<PatchShaderType, String> patched = TransformPatcher.patchComposite(VERTEX, null, fragment);
+        assertNotNull(patched);
+        String fsh = patched.get(PatchShaderType.FRAGMENT);
+        assertNotNull(fsh);
+        assertTrue(fsh.contains("#version 420"), fsh);
+        assertTrue(fsh.contains("facet_resv_resource"), fsh);
+
+        ModGlslTranslator.Result lowered = ModGlslTranslator.translatePack(VERTEX, fsh);
+        assertTrue(lowered.ok(), () -> "lowering refused: " + lowered.failure());
+        assertEquals(List.of("resource"), lowered.images().stream()
+                .map(ModGlslTranslator.ImageBinding::name).toList());
     }
 
     @Test

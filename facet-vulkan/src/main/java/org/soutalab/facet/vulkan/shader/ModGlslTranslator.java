@@ -2757,6 +2757,8 @@ public final class ModGlslTranslator {
             "subroutine", "precise", "coherent", "restrict", "readonly", "writeonly", "smooth", "noperspective",
             "centroid", "flat", "layout", "superp", "in", "out");
     private static final String RENAMED = "facet_r_";
+    /** The escape {@code GlslTransformHelpers} leaves on a word reserved at the emitted version. */
+    private static final String TRANSFORM_RENAMED = "facet_resv_";
 
     /** {@return whether the source declares a {@code #version} of the modern dialect (300 or above)}. */
     private static boolean modernDialect(String source) {
@@ -2767,8 +2769,48 @@ public final class ModGlslTranslator {
         return m.find() && Integer.parseInt(m.group(1)) >= 300;
     }
 
+    /**
+     * Rewrites the {@code facet_resv_}-prefixed identifiers the shader transform leaves on
+     * words reserved at the emitted version into this lowerer's {@code facet_r_} spelling.
+     * Both prefixes are legal GLSL 450 identifiers, but the lowering's declaration parsing,
+     * qualifier runs and source-level rewrites key on {@code facet_r_}; folding the two
+     * spellings here also makes {@link #glName} report the source's GL name everywhere.
+     */
+    public static String normalizeReservedNames(String source) {
+        if (source == null || !source.contains(TRANSFORM_RENAMED)) {
+            return source;
+        }
+        StringBuilder out = null;
+        int copied = 0;
+        int at = 0;
+        int length = source.length();
+        while (at < length) {
+            if (!isAsciiWordChar(source.charAt(at))) {
+                at++;
+                continue;
+            }
+            int start = at;
+            while (at < length && isAsciiWordChar(source.charAt(at))) {
+                at++;
+            }
+            if (source.startsWith(TRANSFORM_RENAMED, start)) {
+                if (out == null) {
+                    out = new StringBuilder(length + 16);
+                }
+                out.append(source, copied, start).append(RENAMED)
+                        .append(source, start + TRANSFORM_RENAMED.length(), at);
+                copied = at;
+            }
+        }
+        if (out == null) {
+            return source;
+        }
+        return out.append(source, copied, length).toString();
+    }
+
     // Package-private pure seat so the contract test judges it without a shader.
     static String renameReserved(String source, boolean modernDialect) {
+        source = normalizeReservedNames(source);
         Matcher m = (modernDialect ? RESERVED_WORDS_MODERN_PATTERN : RESERVED_WORDS_PATTERN).matcher(source);
         if (!m.find()) {
             return source;
@@ -3083,11 +3125,23 @@ public final class ModGlslTranslator {
         return body;
     }
 
-    private static String glName(String glslName) {
-        return glslName.startsWith(RENAMED) ? glslName.substring(RENAMED.length()) : glslName;
+    /**
+     * {@return the GL name an escaped identifier stands for} - the inverse of both the
+     * shader transform's {@code facet_resv_} escape and this lowerer's {@code facet_r_}
+     * escape, so reporting, binding tables and supply lookups key on the source's name.
+     */
+    public static String glName(String glslName) {
+        if (glslName.startsWith(RENAMED)) {
+            return glslName.substring(RENAMED.length());
+        }
+        if (glslName.startsWith(TRANSFORM_RENAMED)) {
+            return glslName.substring(TRANSFORM_RENAMED.length());
+        }
+        return glslName;
     }
 
-    private static String glslName(String glName) {
+    /** {@return {@code glName} escaped out of the GLSL 450 reserved words, for re-emission}. */
+    public static String glslName(String glName) {
         return RESERVED_IN_450.contains(glName) ? RENAMED + glName : glName;
     }
 

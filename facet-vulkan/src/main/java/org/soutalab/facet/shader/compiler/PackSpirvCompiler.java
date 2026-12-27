@@ -473,12 +473,17 @@ public interface PackSpirvCompiler {
         return out.toString();
     }
 
-    /** The loose uniform declarations of a source, in source order (S1 / P2-1 unified harvest). */
+    /**
+     * The loose uniform declarations of a source, in source order (S1 / P2-1 unified harvest).
+     * Names are reported as the source's GL names: a reserved word the shader transform left
+     * escaped as {@code facet_resv_} (or this lowering's {@code facet_r_}) maps back before
+     * the harvest becomes a layout field.
+     */
     static List<LooseUniform> scanLooseUniforms(String glsl) {
         if (glsl == null || glsl.isEmpty()) {
             return List.of();
         }
-        String cleaned = stripGlslComments(glsl);
+        String cleaned = ModGlslTranslator.normalizeReservedNames(stripGlslComments(glsl));
         List<LooseUniform> found = new ArrayList<>();
         // The symbolic-size defines are only consulted for a declarator whose
         // array size is a name, so the two whole-source scans that collect
@@ -498,11 +503,12 @@ public interface PackSpirvCompiler {
                 if (arrayLength == null) {
                     continue;
                 }
+                String name = ModGlslTranslator.glName(declarator.name());
                 float[] defaultValue = declarator.initializer() == null
                         ? null
                         : ModGlslTranslator.tryEvaluateUniformInitializer(
-                                type, declarator.name(), arrayLength, declarator.initializer());
-                found.add(new LooseUniform(declarator.name(), type, arrayLength, defaultValue));
+                                type, name, arrayLength, declarator.initializer());
+                found.add(new LooseUniform(name, type, arrayLength, defaultValue));
             }
         }
         return List.copyOf(found);
@@ -1234,6 +1240,7 @@ public interface PackSpirvCompiler {
          */
         private static String lowerComputeSource(String glsl,
                                                  @Nullable PackUniformLayout layout) {
+            glsl = ModGlslTranslator.normalizeReservedNames(glsl);
             String shimmed = stripUnusedFogShim(glsl);
             if (shimmed != null) {
                 glsl = shimmed;
@@ -1288,7 +1295,7 @@ public interface PackSpirvCompiler {
             java.util.Map<String, String> spelled = new java.util.LinkedHashMap<>();
             for (LooseDecl decl : looseDecls) {
                 for (Declarator declarator : decl.declarators()) {
-                    spelled.putIfAbsent(declarator.name(), decl.type());
+                    spelled.putIfAbsent(ModGlslTranslator.glName(declarator.name()), decl.type());
                 }
             }
             return spelled;
@@ -1350,7 +1357,8 @@ public interface PackSpirvCompiler {
                 List<Declarator> folded = new ArrayList<>();
                 List<Declarator> kept = new ArrayList<>();
                 for (Declarator declarator : decl.declarators()) {
-                    (fieldNames.contains(declarator.name()) ? folded : kept).add(declarator);
+                    (fieldNames.contains(ModGlslTranslator.glName(declarator.name()))
+                            ? folded : kept).add(declarator);
                 }
                 if (folded.isEmpty()) {
                     continue;
@@ -1557,7 +1565,7 @@ public interface PackSpirvCompiler {
                     block.append(spelled != null && categoryOf(spelled) == field.type()
                                     ? spelled : glslTypeOf(field.type()))
                             .append(' ')
-                            .append(field.name());
+                            .append(ModGlslTranslator.glslName(field.name()));
                     if (field.arrayLength() > 0) {
                         block.append('[').append(field.arrayLength()).append(']');
                     }
@@ -1849,20 +1857,22 @@ public interface PackSpirvCompiler {
                 Integer explicitBinding = explicitBindingOf(matcher.group(0));
                 if (matcher.group(5) != null || matcher.group(6) != null) {
                     declared.add(new DeclaredName(
-                            matcher.group(6) != null ? matcher.group(6) : matcher.group(5),
+                            ModGlslTranslator.glName(matcher.group(6) != null
+                                    ? matcher.group(6) : matcher.group(5)),
                             DescriptorBindingPlan.Kind.STORAGE_BUFFER, false, null,
                             explicitBinding));
                     continue;
                 }
                 if (matcher.group(3) != null || matcher.group(4) != null) {
                     declared.add(new DeclaredName(
-                            matcher.group(4) != null ? matcher.group(4) : matcher.group(3),
+                            ModGlslTranslator.glName(matcher.group(4) != null
+                                    ? matcher.group(4) : matcher.group(3)),
                             DescriptorBindingPlan.Kind.UNIFORM_BUFFER, false, null,
                             explicitBinding));
                     continue;
                 }
                 String type = matcher.group(1);
-                String name = matcher.group(2);
+                String name = ModGlslTranslator.glName(matcher.group(2));
                 // The integer spellings (usampler*, uimage*, ...) carry their
                 // family after the component prefix: without stripping it a
                 // compute uimage declaration was not harvested at all, so its

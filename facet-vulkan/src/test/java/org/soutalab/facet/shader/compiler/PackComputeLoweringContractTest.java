@@ -4,14 +4,24 @@
 package org.soutalab.facet.shader.compiler;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.frame.FrameContext;
 import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
+import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import org.soutalab.facet.shader.shaderpack.texture.TextureStage;
+import org.soutalab.facet.shader.transform.PatchShaderType;
+import org.soutalab.facet.shader.transform.TransformPatcher;
 import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.shader.uniforms.Std140UniformPacker;
+import org.soutalab.facet.shader.uniforms.custom.CustomUniforms;
 import org.soutalab.facet.vulkan.pack.SpirvReflection;
+import org.soutalab.facet.vulkan.shader.ModGlslTranslator;
 
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -417,6 +427,95 @@ class PackComputeLoweringContractTest {
                     info.memberOffset(ubo.pointeeTypeId(), index),
                     name + " sits at the layout offset in the folded block");
         }
+    }
+
+    @Test
+    void hoistedLinkedProgramHarvestsReservedUniformAsGlNameForCustomSupply() {
+        PackCompilerCapabilities previous = PackCompilerCapabilities.active();
+        PackCompilerCapabilities.setActive(PackCompilerCapabilities.DEFAULT_VULKAN_13);
+        try {
+            String vertex = """
+                    #version 330 core
+                    uniform float resource;
+                    void main() {
+                        gl_Position = vec4(resource, 0.0, 0.0, 1.0);
+                    }
+                    """;
+            String fragment = """
+                    #version 330 core
+                    layout(rgba8) uniform image2D img;
+                    uniform float resource;
+                    out vec4 fragColor;
+                    void main() {
+                        fragColor = vec4(resource) + imageLoad(img, ivec2(0, 0));
+                    }
+                    """;
+            Map<PatchShaderType, String> patched = TransformPatcher.patchComposite(vertex, null, fragment);
+            String vsh = patched.get(PatchShaderType.VERTEX);
+            String fsh = patched.get(PatchShaderType.FRAGMENT);
+            assertTrue(vsh.contains("facet_resv_resource"), vsh);
+            assertTrue(fsh.contains("facet_resv_resource"), fsh);
+
+            List<PackSpirvCompiler.LooseUniform> harvested = new ArrayList<>();
+            harvested.addAll(PackSpirvCompiler.scanLooseUniforms(vsh));
+            harvested.addAll(PackSpirvCompiler.scanLooseUniforms(fsh));
+            assertEquals(2L, harvested.stream().filter(u -> u.name().equals("resource")).count(),
+                    harvested.toString());
+            assertTrue(harvested.stream().noneMatch(u -> u.name().contains("facet_resv_")),
+                    harvested.toString());
+
+            CustomUniforms.Builder custom = new CustomUniforms.Builder();
+            custom.addVariable("float", "resource", "0.25", true);
+            List<Std140UniformPacker.ExtraUniform> extras = harvested.stream()
+                    .map(u -> new Std140UniformPacker.ExtraUniform(
+                            u.name(), PackUniformLayout.UniformType.FLOAT, 4, 4, 0, u.defaultValue()))
+                    .distinct()
+                    .toList();
+            ShaderFrameState state = new ShaderFrameState();
+            Std140UniformPacker packer = Std140UniformPacker.buildStandard(custom, state, extras);
+            assertEquals(1L, packer.layout().fields().stream()
+                    .filter(field -> field.name().equals("resource")).count());
+            assertTrue(packer.unsuppliedUniforms().stream().noneMatch("resource"::equals),
+                    "custom-supplied resource must not be zero-written: " + packer.unsuppliedUniforms());
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment ubo = arena.allocate(packer.layout().blockSizeBytes());
+                packer.writeFrame(ubo, new FrameContext(1L, 1, 0.5f), state);
+                int offset = packer.layout().fieldNamed("resource").orElseThrow().offsetBytes();
+                assertEquals(0.25f, ubo.get(ValueLayout.JAVA_FLOAT_UNALIGNED, offset), 1e-6f);
+            }
+
+            ModGlslTranslator.Result lowered = ModGlslTranslator.translatePack(vsh, fsh, packer.layout());
+            assertTrue(lowered.ok(), () -> "lowering refused: " + lowered.failure());
+            assertTrue(lowered.uniforms().stream().anyMatch(member -> member.name().equals("resource")),
+                    lowered.uniforms().toString());
+            assertTrue(lowered.vertex().contains("facet_r_resource"), lowered.vertex());
+        } finally {
+            PackCompilerCapabilities.setActive(previous);
+        }
+    }
+
+    @Test
+    void computeLoweringMapsReservedWordIdentifiersToGlNames() {
+        PackUniformLayout layout = layoutWith(new Std140UniformPacker.ExtraUniform(
+                "resource", PackUniformLayout.UniformType.FLOAT, 4, 4, 0, null));
+        String glsl = """
+                #version 450
+                layout(local_size_x = 1, local_size_y = 1) in;
+                uniform float facet_resv_resource;
+                uniform sampler2D facet_resv_filter;
+                layout(set = 0, binding = 0) writeonly buffer Out { float v; } outBuf;
+                void main() {
+                    outBuf.v = facet_resv_resource + texture(facet_resv_filter, vec2(0.0)).r;
+                }
+                """;
+        PackSpirvCompiler.CompiledProgram compiled =
+                PackSpirvCompiler.SHADERC.compileCompute("reserved-names", glsl, layout);
+        assertNotNull(compiled);
+        Map<String, NamedDescriptorBinding> named = byName(compiled);
+        assertTrue(named.containsKey("filter"), named.keySet().toString());
+        assertTrue(named.keySet().stream()
+                        .noneMatch(name -> name.contains("facet_resv_") || name.contains("facet_r_")),
+                named.keySet().toString());
     }
 
     @Test
