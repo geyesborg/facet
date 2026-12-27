@@ -37,6 +37,8 @@ import static org.soutalab.facet.glcompat.GLStateManager.postVanillaBlendChangeI
 import static org.soutalab.facet.glcompat.GLStateManager.snapshotVanillaBlendFunc;
 import static org.soutalab.facet.glcompat.GLStateManager.tryBlendFuncSeparate;
 import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
+import static org.soutalab.facet.glcompat.backend.DirectGlStateTracker.isBlendEquation;
+import static org.soutalab.facet.glcompat.backend.DirectGlStateTracker.isBlendFactor;
 import static org.soutalab.facet.glcompat.GLStateManager.postVanillaBlendChange;
 
 public final class GLSMBlend {
@@ -82,6 +84,10 @@ public final class GLSMBlend {
         if (compileOnly(() -> DisplayListManager.recordBlendFunc(srcFactor, dstFactor, srcFactor, dstFactor))) {
             return;
         }
+        if (!isBlendFactor(srcFactor) || !isBlendFactor(dstFactor)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         final boolean snapshotted = snapshotVanillaBlendFunc();
         final DeferredBlendHandler bh = GLSMHooks.blendHandler;
         if (bh != null && bh.isBlendLocked()) {
@@ -114,8 +120,8 @@ public final class GLSMBlend {
         applyBlendEquation(modeRGB, modeAlpha, true, false);
     }
 
-    private static void applyBlendEquation(int modeRGB, int modeAlpha, boolean separate,
-                                           boolean bufferZeroOnly) {
+    private static boolean applyBlendEquation(int modeRGB, int modeAlpha, boolean separate,
+                                              boolean bufferZeroOnly) {
         rejectExitCapture();
         // The bufferZeroOnly caller (glBlendEquationSeparatei for buffer 0) runs
         // only when not recording - and since the indexed form records at its own
@@ -123,8 +129,12 @@ public final class GLSMBlend {
         // The unindexed forms record through compileOnly here.
         if (DisplayListManager.isRecording() && !bufferZeroOnly) {
             if (compileOnly(() -> DisplayListManager.recordBlendEquation(modeRGB, modeAlpha))) {
-                return;
+                return true;
             }
+        }
+        if (!isBlendEquation(modeRGB) || !isBlendEquation(modeAlpha)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return false;
         }
         final boolean caching = isCachingEnabled();
         // A buffer-0-only write does not broadcast, so it neither needs nor consumes the
@@ -149,6 +159,7 @@ public final class GLSMBlend {
                 EXECUTOR.blendEquation(modeRGB);
             }
         }
+        return true;
     }
 
     public static void glBlendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
@@ -312,6 +323,11 @@ public final class GLSMBlend {
         if (compileOnly(() -> DisplayListManager.recordBlendFuncSeparatei(buf, srcRGB, dstRGB, srcAlpha, dstAlpha))) {
             return;
         }
+        if (!isBlendFactor(srcRGB) || !isBlendFactor(dstRGB)
+                || !isBlendFactor(srcAlpha) || !isBlendFactor(dstAlpha)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         // Buffer 0 takes the unindexed path for the cache/deferred seats but must not
         // broadcast over the other buffers' recorded factors (as glColorMaski(0, ...) does):
         // the cache and glGet answer for buffer 0, and the unknown marking stays so the
@@ -336,14 +352,19 @@ public final class GLSMBlend {
         if (compileOnly(() -> DisplayListManager.recordBlendEquationSeparatei(buf, modeRGB, modeAlpha))) {
             return;
         }
+        if (!isBlendEquation(modeRGB) || !isBlendEquation(modeAlpha)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         // The batch does not record the equation per draw (see applyBlendEquation); draining
         // here also moves the batch generation, so a popAttrib that re-broadcasts the restored
         // equations over this write drains the draws made under it first.
         if (buf == 0 && !DisplayListManager.isRecording()) {
             // As in glBlendFuncSeparatei(0, ...): cache/deferred seats via the unindexed
             // path, no broadcast over buffers above 0, unknown marking kept for them.
-            applyBlendEquation(modeRGB, modeAlpha, true, true);
-            ctx().blendState.setEquationUnknownState(ctx().attribDepth);
+            if (applyBlendEquation(modeRGB, modeAlpha, true, true)) {
+                ctx().blendState.setEquationUnknownState(ctx().attribDepth);
+            }
             return;
         }
         beforeUncapturedStateChange();
@@ -421,6 +442,11 @@ public final class GLSMBlend {
         final GLContextState glCtx = ctx();
         glCtx.exitCapture.writeBlend();
         if (compileOnly(() -> DisplayListManager.recordBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha))) {
+            return;
+        }
+        if (!isBlendFactor(srcRgb) || !isBlendFactor(dstRgb)
+                || !isBlendFactor(srcAlpha) || !isBlendFactor(dstAlpha)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
             return;
         }
         final boolean snapshotted = snapshotVanillaBlendFunc();

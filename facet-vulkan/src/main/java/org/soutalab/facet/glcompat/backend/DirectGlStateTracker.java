@@ -1165,7 +1165,7 @@ public final class DirectGlStateTracker {
         setBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
     }
 
-    private static boolean isBlendFactor(int factor) {
+    public static boolean isBlendFactor(int factor) {
         // The fifteen classic factors plus the four SRC1 dual-source
         // factors only; anything else is GL_INVALID_ENUM and leaves
         // every recorded factor unchanged.
@@ -1258,7 +1258,7 @@ public final class DirectGlStateTracker {
         setBlendEquationSeparate(modeRGB, modeAlpha);
     }
 
-    private static boolean isBlendEquation(int mode) {
+    public static boolean isBlendEquation(int mode) {
         // GL_FUNC_ADD/GL_FUNC_SUBTRACT/GL_FUNC_REVERSE_SUBTRACT/
         // GL_MIN/GL_MAX only; anything else is GL_INVALID_ENUM and
         // leaves every recorded equation unchanged.
