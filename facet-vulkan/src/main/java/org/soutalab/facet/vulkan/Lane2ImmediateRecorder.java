@@ -24079,6 +24079,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // glClear(0) clears nothing: no marker is worth a queue entry, a latch, or a submission.
             return;
         }
+        long resolved = drawFbo <= 0 ? Long.MIN_VALUE
+                : this.targetRegistry.identityForFramebufferName(drawFbo);
+        long identity = resolved;
+        if (identity == Long.MIN_VALUE && drawFbo > 0) {
+            // Raw-GL framebuffer: no object identity was ever reported, so resolve through the colour texture its
+            // attach call recorded, then the identity that texture was reported under.
+            int colorTexture = FramebufferAttachmentTable.current().colorTexture(drawFbo);
+            if (colorTexture != 0) {
+                identity = facet$framebufferIdentityForColorTexture(colorTexture);
+            }
+        }
+        if (identity == Long.MIN_VALUE) {
+            identity = this.targetRegistry.currentIdentity();
+        }
+        if (identity == 0L || identity == this.targetRegistry.mainIdentity()) {
+            // The window/main framebuffer's clear route is the frame path (the latch's main branch and the frame's
+            // own clear machinery), not the pair queue.
+            return;
+        }
         float[] rgba = new float[4];
         FramebufferClearState.current().clearColor(rgba);
         double depth = FramebufferClearState.current().depth();
@@ -24091,8 +24110,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // owner both the main-route refusal (facet$queueCanCarryMainClear) and the group scissor
         // capture read - so the "applies" predicate here is theirs, not a second opinion.
         QueuedClear issued = QueuedClear.issued(mask, rgba, depth, channelMask, this.rasterState);
-        long resolved = drawFbo <= 0 ? Long.MIN_VALUE
-                : this.targetRegistry.identityForFramebufferName(drawFbo);
         boolean fixtureClear = resolved != Long.MIN_VALUE && resolved != 0L
                 && resolved != this.targetRegistry.mainIdentity() && mask == 0x4100;
         if ((fixtureClear || drawFbo != 0 && resolved != this.targetRegistry.mainIdentity())
@@ -24114,24 +24131,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     + " windowBusy=" + this.immediateWindowBusy
                     + " currentIdentity=0x" + Long.toHexString(this.targetRegistry.currentIdentity())
                     + callers(stack));
-        }
-        long identity = drawFbo <= 0 ? Long.MIN_VALUE
-                : this.targetRegistry.identityForFramebufferName(drawFbo);
-        if (identity == Long.MIN_VALUE && drawFbo > 0) {
-            // Raw-GL framebuffer: no object identity was ever reported, so resolve through the colour texture its
-            // attach call recorded, then the identity that texture was reported under.
-            int colorTexture = FramebufferAttachmentTable.current().colorTexture(drawFbo);
-            if (colorTexture != 0) {
-                identity = facet$framebufferIdentityForColorTexture(colorTexture);
-            }
-        }
-        if (identity == Long.MIN_VALUE) {
-            identity = this.targetRegistry.currentIdentity();
-        }
-        if (identity == 0L || identity == this.targetRegistry.mainIdentity()) {
-            // The window/main framebuffer's clear route is the frame path (the latch's main branch and the frame's
-            // own clear machinery), not the pair queue.
-            return;
         }
         // Close the batch still being filled first: the clear's queue position is "after everything offered so far",
         // and an open group has no place in the queue to carry the marker yet.
