@@ -15,6 +15,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -161,6 +162,156 @@ class ShaderPackOptionPendingRecompileContractTest {
             assertTrue(runtime.appliedOptionOverrides().isEmpty(),
                     "a pack switch loads the new pack's persisted overrides");
             assertFalse(runtime.appliedOptionValues().getBooleanValueOrDefault("PACK_OPTION"));
+        } finally {
+            runtime.deactivate();
+            ShaderPackAccess.clearTestSeats();
+            FacetTerrainDriver.setPackVertexRequirements(null);
+        }
+    }
+
+    @Test
+    void readOnlyConfigApplyFailureKeepsRetryEnabledAndPendingEdits(@TempDir Path tempDir)
+            throws IOException {
+        Path packsRoot = tempDir.resolve("shaderpacks");
+        writeFolderPack(packsRoot, "retry-pack", Map.of());
+        FacetConfig config = FacetConfig.load(tempDir.resolve("facet-options.json"));
+        config.shaders.shaderPack = "retry-pack";
+        config.setReadOnly();
+        ShaderPackRuntime runtime = new ShaderPackRuntime(packsRoot);
+        ShaderPackAccess.installForTest(runtime, config);
+        try {
+            assertTrue(ShaderPackAccess.syncSelection(), "the selected pack compiles");
+            assertFalse(ShaderPackAccess.canApplyPendingOptions(),
+                    "no pending edit and no failed save leaves Apply disabled");
+            runtime.pendingOptionValues().put("PACK_OPTION", "true");
+            assertTrue(ShaderPackAccess.canApplyPendingOptions(),
+                    "a pending edit enables Apply");
+
+            assertFalse(ShaderPackAccess.applyPendingOptions(),
+                    "the compile runs but the read-only config refuses the save");
+            assertTrue(runtime.appliedOptionValues().getBooleanValueOrDefault("PACK_OPTION"),
+                    "the option compile still installed the pending value");
+            assertTrue(ShaderPackAccess.hasPendingOptionPersistFailure(),
+                    "compile success followed by a failed save is recorded");
+            assertTrue(ShaderPackAccess.canApplyPendingOptions(),
+                    "Apply stays enabled for retry even though pending now equals applied");
+            assertEquals("true", runtime.pendingOptionValues().get("PACK_OPTION"),
+                    "the pending edit survives the failed save");
+            assertTrue(ShaderPackAccess.lastSaveFailure().contains("read-only"),
+                    ShaderPackAccess.lastSaveFailure());
+            assertTrue(config.shaders.shaderPackOptionOverrides
+                            .getOrDefault("retry-pack", Map.of()).isEmpty(),
+                    "the rejected overrides never entered the config");
+
+            assertFalse(ShaderPackAccess.applyPendingOptions(),
+                    "retrying while still read-only reports the save failure again");
+            assertTrue(ShaderPackAccess.hasPendingOptionPersistFailure(),
+                    "the retryable failure stays recorded");
+            assertTrue(ShaderPackAccess.canApplyPendingOptions(),
+                    "Apply remains available for another retry");
+            assertEquals("true", runtime.pendingOptionValues().get("PACK_OPTION"),
+                    "the pending edit still survives the retry failure");
+        } finally {
+            runtime.deactivate();
+            ShaderPackAccess.clearTestSeats();
+            FacetTerrainDriver.setPackVertexRequirements(null);
+        }
+    }
+
+    @Test
+    void saveFailureRetryPersistsWithoutRecompilingAndClearsRetryState(@TempDir Path tempDir)
+            throws IOException {
+        Path packsRoot = tempDir.resolve("shaderpacks");
+        Path configPath = tempDir.resolve("facet-options.json");
+        writeFolderPack(packsRoot, "retry-pack", Map.of());
+        FacetConfig config = FacetConfig.load(configPath);
+        config.shaders.shaderPack = "retry-pack";
+        ShaderPackRuntime runtime = new ShaderPackRuntime(packsRoot);
+        ShaderPackAccess.installForTest(runtime, config);
+        try {
+            assertTrue(ShaderPackAccess.syncSelection());
+            runtime.pendingOptionValues().put("PACK_OPTION", "true");
+
+            // Make the final config move fail: a non-empty directory stands at the file path.
+            Files.deleteIfExists(configPath);
+            Files.createDirectories(configPath);
+            Files.writeString(configPath.resolve("keep"), "x");
+            assertFalse(ShaderPackAccess.applyPendingOptions(),
+                    "the compile succeeds but cannot save");
+            assertTrue(ShaderPackAccess.hasPendingOptionPersistFailure());
+            assertTrue(ShaderPackAccess.canApplyPendingOptions(),
+                    "Apply stays enabled for the save retry");
+            long activationsAfterCompile = runtime.activationMachine().activations();
+
+            Files.delete(configPath.resolve("keep"));
+            Files.delete(configPath);
+            assertTrue(ShaderPackAccess.applyPendingOptions(),
+                    "the retry saves the already compiled pending values");
+            assertEquals(activationsAfterCompile, runtime.activationMachine().activations(),
+                    "the save retry reuses the applied compile instead of recompiling");
+            assertFalse(ShaderPackAccess.hasPendingOptionPersistFailure(),
+                    "a successful save clears the retry state");
+            assertFalse(ShaderPackAccess.canApplyPendingOptions(),
+                    "nothing remains to apply after the successful save");
+            assertNull(ShaderPackAccess.lastSaveFailure());
+            assertEquals(Map.of("PACK_OPTION", "true"),
+                    FacetConfig.load(configPath).shaders.shaderPackOptionOverrides
+                            .getOrDefault("retry-pack", Map.of()),
+                    "the retried save reached disk");
+        } finally {
+            runtime.deactivate();
+            ShaderPackAccess.clearTestSeats();
+            FacetTerrainDriver.setPackVertexRequirements(null);
+        }
+    }
+
+    @Test
+    void failedRecompileKeepsApplyEnabledAndRetriesPendingEdit(@TempDir Path tempDir)
+            throws IOException {
+        Path packsRoot = tempDir.resolve("shaderpacks");
+        Path shaders = writeFolderPack(packsRoot, "retry-pack", Map.of());
+        FacetConfig config = FacetConfig.load(tempDir.resolve("facet-options.json"));
+        config.shaders.shaderPack = "retry-pack";
+        ShaderPackRuntime runtime = new ShaderPackRuntime(packsRoot);
+        ShaderPackAccess.installForTest(runtime, config);
+        try {
+            assertTrue(ShaderPackAccess.syncSelection());
+            runtime.pendingOptionValues().put("PACK_OPTION", "true");
+            assertTrue(ShaderPackAccess.canApplyPendingOptions());
+
+            Files.writeString(shaders.resolve("gbuffers_terrain.fsh"),
+                    "this is not glsl at all {{{", StandardCharsets.UTF_8);
+            assertFalse(ShaderPackAccess.applyPendingOptions(),
+                    "the option recompile fails on the broken pack");
+            assertFalse(runtime.packActive(), "a failed recompile deactivates the pack");
+            assertNull(runtime.activePackName());
+            assertNull(runtime.compiledPack());
+            assertEquals(PackActivationMachine.State.COMPILE_FAILED,
+                    runtime.activationMachine().state());
+            assertEquals("retry-pack", runtime.activationMachine().selectedName(),
+                    "the selection is retained so Apply can retry it");
+            assertFalse(ShaderPackAccess.hasPendingOptionPersistFailure(),
+                    "a failed compile never reached the save seat");
+            assertTrue(ShaderPackAccess.canApplyPendingOptions(),
+                    "the pending edit keeps Apply enabled after the failed recompile");
+            assertEquals("true", runtime.pendingOptionValues().get("PACK_OPTION"),
+                    "the pending edit survives the failed recompile");
+            assertTrue(config.shaders.shaderPackOptionOverrides
+                            .getOrDefault("retry-pack", Map.of()).isEmpty(),
+                    "a failed compile persists nothing");
+
+            Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH,
+                    StandardCharsets.UTF_8);
+            assertTrue(ShaderPackAccess.applyPendingOptions(),
+                    "Apply retries the selected pack with the pending edit");
+            assertTrue(runtime.packActive());
+            assertTrue(runtime.appliedOptionValues().getBooleanValueOrDefault("PACK_OPTION"),
+                    "the retried compile installed the pending edit");
+            assertEquals(Map.of("PACK_OPTION", "true"),
+                    config.shaders.shaderPackOptionOverrides.getOrDefault("retry-pack", Map.of()),
+                    "the successful retry persisted the edit");
+            assertFalse(ShaderPackAccess.canApplyPendingOptions(),
+                    "after the successful apply there is nothing left to retry");
         } finally {
             runtime.deactivate();
             ShaderPackAccess.clearTestSeats();

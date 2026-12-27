@@ -57,6 +57,15 @@ public final class ShaderPackAccess {
      */
     private static String lastSaveFailure;
     /**
+     * Whether the last Apply recompiled the pending option values successfully
+     * but could not save them. While true the compile already ran with the
+     * pending values, so a retry persists them without requiring a
+     * pending-vs-applied diff (which is empty after the successful compile) and
+     * Apply stays enabled even when the failed compile left no active pack.
+     * Cleared on a successful save, a pack switch or Off.
+     */
+    private static boolean pendingOptionPersistFailed;
+    /**
      * The on-disk fingerprint of the selection whose compile failed (T1-5g): while
      * the fingerprint is unchanged the synced marker keeps its meaning and no retry
      * happens; when the pack's files change on disk the marker is invalidated for
@@ -81,6 +90,7 @@ public final class ShaderPackAccess {
         // Start past the one-second fingerprint throttle so the first retry check runs.
         failedFingerprintLastCheckNanos = System.nanoTime() - 2_000_000_000L;
         lastSaveFailure = null;
+        pendingOptionPersistFailed = false;
     }
 
     /** Restores the static runtime/config test seats; terrain supply seats are cleared by the test owning them. */
@@ -91,6 +101,7 @@ public final class ShaderPackAccess {
         failedSelectionFingerprint = null;
         failedFingerprintLastCheckNanos = 0L;
         lastSaveFailure = null;
+        pendingOptionPersistFailed = false;
         FacetTerrainDriver.setPackBlockSettings(null);
     }
 
@@ -219,6 +230,36 @@ public final class ShaderPackAccess {
         return lastSaveFailure;
     }
 
+    /** Whether an Apply compiled the pending options but could not save them. */
+    static synchronized boolean hasPendingOptionPersistFailure() {
+        return pendingOptionPersistFailed;
+    }
+
+    /**
+     * Whether the shader pack screen's Apply button must be enabled: a pack is
+     * selected (even when a failed recompile left no active compiled pack), and
+     * either the pending option values differ from the applied/persisted
+     * baseline or an earlier Apply compiled them and failed to save them.
+     */
+    static synchronized boolean canApplyPendingOptions() {
+        ShaderPackRuntime rt = runtime();
+        if (rt.activationMachine().selectedName() == null) {
+            return false;
+        }
+        if (pendingOptionPersistFailed) {
+            return true;
+        }
+        java.util.Map<String, String> pending = rt.pendingOptionValues();
+        if (rt.compiledPack() != null && rt.appliedOptionValues() != null) {
+            return new org.soutalab.facet.shader.shaderpack.option.values.PendingOptionValues(
+                    rt.appliedOptionValues(), pending).hasChanges();
+        }
+        // A failed compile deactivated the pack, so there is no compiled option
+        // view to diff against: the runtime's applied/persisted baseline and the
+        // pending map still tell whether an edit waits for Apply.
+        return !rt.appliedOptionOverrides().equals(pending);
+    }
+
     /**
      * Persists {@code wanted} as the selected pack. A save that throws - a read-only
      * config quarantined at startup, or one that became unwritable mid-session - puts
@@ -282,19 +323,28 @@ public final class ShaderPackAccess {
     public static synchronized boolean applyPendingOptions() {
         lastSaveFailure = null;
         ShaderPackRuntime rt = runtime();
-        boolean applied = rt.applyPendingOptions();
-        if (applied && rt.compiledPack() != null) {
-            // The recompile produced a fresh settings instance (T1-2f seat refresh).
-            FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
-            FacetTerrainDriver.setPackVertexRequirements(
-                    rt.compiledPack().terrainPrograms().vertexRequirements());
-        } else {
-            // BH13-1: a failed recompile deactivated the pack inside the runtime
-            // (activate() deactivates first and only installs a pack on success),
-            // so no pack is active - the terrain build contract must fall back
-            // to the no-pack form instead of keeping the dead pack's settings
-            // in force indefinitely.
-            clearTerrainPackSeats();
+        // A previous Apply compiled these pending values and only the save
+        // failed: retry the save directly instead of recompiling the same set.
+        boolean compiledAlready = pendingOptionPersistFailed
+                && rt.compiledPack() != null
+                && rt.appliedOptionValues() != null
+                && !new org.soutalab.facet.shader.shaderpack.option.values.PendingOptionValues(
+                        rt.appliedOptionValues(), rt.pendingOptionValues()).hasChanges();
+        boolean applied = compiledAlready || rt.applyPendingOptions();
+        if (!compiledAlready) {
+            if (applied && rt.compiledPack() != null) {
+                // The recompile produced a fresh settings instance (T1-2f seat refresh).
+                FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+                FacetTerrainDriver.setPackVertexRequirements(
+                        rt.compiledPack().terrainPrograms().vertexRequirements());
+            } else {
+                // BH13-1: a failed recompile deactivated the pack inside the runtime
+                // (activate() deactivates first and only installs a pack on success),
+                // so no pack is active - the terrain build contract must fall back
+                // to the no-pack form instead of keeping the dead pack's settings
+                // in force indefinitely.
+                clearTerrainPackSeats();
+            }
         }
         if (applied) {
             // Persist the pending values under the pack they were made for, and
@@ -313,14 +363,17 @@ public final class ShaderPackAccess {
                     ? rt.pendingOptionValues()
                     : new org.soutalab.facet.shader.shaderpack.option.values.PendingOptionValues(
                             appliedValues, rt.pendingOptionValues()).prunedOverrides();
-            if (packName != null && !packName.isEmpty()
-                    && !persistOptionOverrides(config(), packName, toPersist)) {
-                // The recompile already happened and the runtime runs the new
-                // values, but they could not be saved: the previous saved
-                // overrides stay in force, the pending values stay pending for
-                // a retry, and the failure shows in the status line instead of
-                // crashing out of the Apply click.
-                return false;
+            if (packName != null && !packName.isEmpty()) {
+                if (!persistOptionOverrides(config(), packName, toPersist)) {
+                    // The recompile already happened and the runtime runs the new
+                    // values, but they could not be saved: the previous saved
+                    // overrides stay in force, the pending values stay pending for
+                    // a retry, and the failure shows in the status line instead of
+                    // crashing out of the Apply click.
+                    pendingOptionPersistFailed = true;
+                    return false;
+                }
+                pendingOptionPersistFailed = false;
             }
         }
         return applied;
@@ -366,6 +419,7 @@ public final class ShaderPackAccess {
         syncedSelection = wanted;
         ShaderPackRuntime rt = runtime();
         if (wanted.isEmpty()) {
+            pendingOptionPersistFailed = false;
             rt.deactivate();
             rt.resetOptionValues(java.util.Map.of());
             // T1-2f: no pack - the face table's mc_Entity column returns to raw ids.
@@ -380,6 +434,7 @@ public final class ShaderPackAccess {
             // compile from and the pending menu overlay. The file-change retry
             // keeps both: pending edits stay pending instead of being dropped,
             // and the retry compiles only the applied/persisted set.
+            pendingOptionPersistFailed = false;
             rt.resetOptionValues(
                     cfg.shaders.shaderPackOptionOverrides.getOrDefault(wanted, java.util.Map.of()));
         }

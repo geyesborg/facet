@@ -203,6 +203,9 @@ public class FacetShaderPackScreen extends GuiScreen {
             stateLine += " - " + saveFailure;
             failed = true;
         }
+        if (ShaderPackAccess.hasPendingOptionPersistFailure()) {
+            failed = true;
+        }
         drawString(fontRenderer, stateLine, px + 12, top + 24, failed ? TEXT_ERROR : TEXT_MUTED);
 
         rows.clear();
@@ -244,17 +247,10 @@ public class FacetShaderPackScreen extends GuiScreen {
 
         // The active pack's option menu.
         OptionMenuContainer menu = syncScreenStack();
-        boolean dirty = false;
         if (menu != null) {
             y += 6;
             OptionMenuElementScreen screen = screenStack.isEmpty() ? menu.mainScreen : screenStack.peek();
             Map<String, String> pending = runtime().pendingOptionValues();
-            // Apply follows the real diff against the applied values: pending
-            // is seeded with the saved overrides, so a non-empty pending map
-            // is not an edit, and Apply with zero edits used to pay a full
-            // pack recompile.
-            OptionValues applied = runtime().appliedOptionValues();
-            dirty = applied != null && new PendingOptionValues(applied, pending).hasChanges();
             for (OptionMenuElement element : screen.elements) {
                 y = addElementRow(px, pw, y, contentBottom, mouseX, mouseY, element, menu, pending);
             }
@@ -271,7 +267,11 @@ public class FacetShaderPackScreen extends GuiScreen {
         int doneX = px + pw - 12 - buttonW;
         drawButton(doneX, footerY, buttonW, I18n.format("gui.done"), mouseX, mouseY, true);
         int applyX = doneX - 8 - buttonW;
-        boolean canApply = active != null && dirty;
+        // Apply eligibility follows the selected pack and the pending/applied
+        // diff, not the active compiled pack: a failed recompile deactivates
+        // the pack, and a failed save leaves pending equal to applied, yet both
+        // states must keep Apply enabled so the pending edits can be retried.
+        boolean canApply = ShaderPackAccess.canApplyPendingOptions();
         drawButton(applyX, footerY, buttonW, I18n.format("facet.options.shaders.apply"), mouseX, mouseY, canApply);
         if (!screenStack.isEmpty()) {
             drawButton(px + 12, footerY, buttonW, I18n.format("facet.options.shaders.back"), mouseX, mouseY, true);
