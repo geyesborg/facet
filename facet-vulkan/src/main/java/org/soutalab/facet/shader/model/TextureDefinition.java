@@ -49,6 +49,46 @@ public abstract class TextureDefinition {
 			if (sizeZ < 0) {
 				throw new IllegalArgumentException("sizeZ must not be negative: " + sizeZ);
 			}
+			// The parser also matches the target to the arity it stored:
+			// 1D carries sizeY/sizeZ 0/0, 2D/RECTANGLE a positive sizeY
+			// and sizeZ 0, 3D all three positive, and drops any other
+			// pairing. Direct construction froze the mismatch instead,
+			// and ShaderPack then built the RawData form the target
+			// names from sizes that form cannot use (a 2D with sizeY 0,
+			// a 1D whose sizeY is silently ignored). Refuse the desync
+			// here too, naming the field.
+			switch (target) {
+				case TEXTURE_1D -> {
+					if (sizeY != 0) {
+						throw new IllegalArgumentException(
+								"sizeY must be 0 for TEXTURE_1D: " + sizeY);
+					}
+					if (sizeZ != 0) {
+						throw new IllegalArgumentException(
+								"sizeZ must be 0 for TEXTURE_1D: " + sizeZ);
+					}
+				}
+				case TEXTURE_2D, TEXTURE_RECTANGLE -> {
+					if (sizeY == 0) {
+						throw new IllegalArgumentException(
+								"sizeY must be positive for " + target + ": " + sizeY);
+					}
+					if (sizeZ != 0) {
+						throw new IllegalArgumentException(
+								"sizeZ must be 0 for " + target + ": " + sizeZ);
+					}
+				}
+				case TEXTURE_3D -> {
+					if (sizeY == 0) {
+						throw new IllegalArgumentException(
+								"sizeY must be positive for TEXTURE_3D: " + sizeY);
+					}
+					if (sizeZ == 0) {
+						throw new IllegalArgumentException(
+								"sizeZ must be positive for TEXTURE_3D: " + sizeZ);
+					}
+				}
+			}
 			this.sizeX = sizeX;
 			this.sizeY = sizeY;
 			this.sizeZ = sizeZ;
