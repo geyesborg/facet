@@ -4,13 +4,20 @@ import com.google.common.collect.ImmutableList;
 import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.shaderpack.loading.ProgramArrayId;
 import org.soutalab.facet.shader.shaderpack.loading.ProgramId;
+import org.soutalab.facet.shader.uniforms.ProviderUniforms;
 
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * Enumerates the possible program source file names to
@@ -80,7 +87,116 @@ public class ShaderPackSourceNames {
 			anyFound = true;
 		}
 
+		// Census of program files with no render pass (#3845): dh/clrwl/vx
+		// programs belong to rendering mods that do not exist on MC 1.12.2, and
+		// an unknown stem matches no program Facet seats. Either way the pack
+		// author gets one load-time line per directory naming what is not
+		// loaded, instead of silence indistinguishable from a seated program.
+		Map<String, List<String>> unseated = unseatedProgramStems(found, candidates);
+		if (!unseated.isEmpty()) {
+			// The listing only proves names exist: a folder named like a
+			// program source is not a program file, so reclassify over the
+			// regular files only before naming anything.
+			List<String> regularFiles = new ArrayList<>();
+			for (String name : found) {
+				if (programStem(name) != null && Files.isRegularFile(directoryPath.resolve(name))) {
+					regularFiles.add(name);
+				}
+			}
+			unseated = unseatedProgramStems(regularFiles, candidates);
+			if (!unseated.isEmpty()) {
+				ShaderLogger.LOGGER.info(
+						"FACET_PACK_UNSEATED_PROGRAMS in {}: {} - no render pass on MC 1.12.2; these programs are not loaded",
+						directoryPath, formatUnseatedPrograms(unseated));
+			}
+		}
+
 		return anyFound;
+	}
+
+	/**
+	 * Program stems among {@code fileNames} that have no render pass,
+	 * grouped by provider ({@code DistantHorizons}/{@code Colorwheel}/
+	 * {@code Voxy} via {@link ProviderUniforms}, everything else
+	 * {@code unknown}), stems sorted and deduplicated across stage
+	 * extensions. A stem is seated when it appears among
+	 * {@code candidates} — except provider stems: {@code dh_*} names are
+	 * enumeration candidates today (their directives are scanned) but no
+	 * compile/plan/execute seat exists, so they are listed exactly once
+	 * like the other providers. Only program-shaped names count
+	 * ({@code .vsh/.fsh/.gsh/.tcs/.tes/.csh}, extension case-insensitive,
+	 * stem exact); includes, properties and textures are not programs.
+	 */
+	public static Map<String, List<String>> unseatedProgramStems(Collection<String> fileNames,
+																	 Collection<String> candidates) {
+		Set<String> seatedStems = new HashSet<>();
+		for (String candidate : candidates) {
+			String stem = programStem(candidate);
+			if (stem != null && ProviderUniforms.providerOf(stem) == null) {
+				seatedStems.add(stem);
+			}
+		}
+
+		Map<String, TreeSet<String>> grouped = new LinkedHashMap<>();
+		for (String fileName : fileNames) {
+			String stem = programStem(fileName);
+			if (stem == null) {
+				continue;
+			}
+			String provider = ProviderUniforms.providerOf(stem);
+			if (provider == null) {
+				if (seatedStems.contains(stem)) {
+					continue;
+				}
+				provider = "unknown";
+			}
+			grouped.computeIfAbsent(provider, key -> new TreeSet<>()).add(stem);
+		}
+
+		Map<String, List<String>> unseated = new LinkedHashMap<>();
+		for (String provider : new String[] {"DistantHorizons", "Colorwheel", "Voxy", "unknown"}) {
+			TreeSet<String> stems = grouped.get(provider);
+			if (stems != null) {
+				unseated.put(provider, new ArrayList<>(stems));
+			}
+		}
+		return unseated;
+	}
+
+	/** One-line census form: {@code DistantHorizons [dh_terrain]; unknown [foo]}. */
+	public static String formatUnseatedPrograms(Map<String, List<String>> unseated) {
+		StringBuilder line = new StringBuilder();
+		for (Map.Entry<String, List<String>> entry : unseated.entrySet()) {
+			if (line.length() > 0) {
+				line.append("; ");
+			}
+			line.append(entry.getKey()).append(" [")
+					.append(String.join(", ", entry.getValue())).append(']');
+		}
+		return line.toString();
+	}
+
+	/**
+	 * The stem of a program-shaped file name, or {@code null} when the
+	 * name is not a program source: no stem, or an extension outside
+	 * {@code vsh/fsh/gsh/tcs/tes/csh} (ASCII case-insensitive, matching
+	 * the extension-spelling rule enumeration already uses).
+	 */
+	private static String programStem(String fileName) {
+		int dot = fileName.lastIndexOf('.');
+		if (dot <= 0 || fileName.length() - dot != 4) {
+			return null;
+		}
+		char a = lowerAscii(fileName.charAt(dot + 1));
+		char b = lowerAscii(fileName.charAt(dot + 2));
+		char c = lowerAscii(fileName.charAt(dot + 3));
+		boolean programExtension = (c == 'h' && b == 's' && (a == 'v' || a == 'f' || a == 'g' || a == 'c'))
+				|| (a == 't' && c == 's' && (b == 'c' || b == 'e'));
+		return programExtension ? fileName.substring(0, dot) : null;
+	}
+
+	private static char lowerAscii(char c) {
+		return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
 	}
 
 	/**
