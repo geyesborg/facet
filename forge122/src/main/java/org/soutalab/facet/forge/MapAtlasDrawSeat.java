@@ -89,10 +89,27 @@ public final class MapAtlasDrawSeat {
 
     /** Drops the atlas texture (resource reload): the next draw recreates it. */
     public static synchronized void reset() {
-        if (atlasTexture != null) {
-            atlasTexture.deleteGlTexture();
-            atlasTexture = null;
-            atlasEdge = -1;
+        DynamicTexture stale = atlasTexture;
+        // Drop the references before the GL delete so a failed delete cannot
+        // leave a half-dead texture cached for the next draw to reuse.
+        atlasTexture = null;
+        atlasEdge = -1;
+        if (stale != null) {
+            stale.deleteGlTexture();
         }
+    }
+
+    /**
+     * Resource reload (#6655): drops every map registration, slot, queued
+     * upload, batch state and the shared atlas texture. Called from
+     * {@code Minecraft.refreshResources} at RETURN on the client thread,
+     * after {@code MapItemRenderer}'s reload listener has deleted the
+     * per-map dynamic textures: the next map draw re-registers fresh
+     * textures and recreates the atlas from empty tiles. Synchronized on
+     * the seat so no map draw can observe the reset half-applied.
+     */
+    public static synchronized void resetForResourceReload() {
+        MapAtlasWiring.shared().clear();
+        reset();
     }
 }
