@@ -126,9 +126,23 @@ public final class GlslTransformHelpers {
     );
 
     private static final String RESERVED_PREFIX = "facet_resv_";
-    private static final Set<String> RESERVED_WORDS = Set.of(
-            "sample", "subroutine", "common", "partition", "active", "filter", "resource", "patch"
+    // The first GLSL version that reserves each word. common/partition/active/filter
+    // are reserved across the transform's emitted range (from 130); GLSL 4.00
+    // promoted sample/subroutine/patch from identifiers to keywords; resource stayed
+    // a legal identifier at 330/400/410 and became a keyword at 420. A word is
+    // restored only below its own minimum version, so the emitted shader never
+    // carries a keyword where its own #version forbids it.
+    private static final Map<String, Integer> RESERVED_WORD_MIN_VERSION = Map.ofEntries(
+            Map.entry("sample", 400),
+            Map.entry("subroutine", 400),
+            Map.entry("patch", 400),
+            Map.entry("resource", 420),
+            Map.entry("common", 130),
+            Map.entry("partition", 130),
+            Map.entry("active", 130),
+            Map.entry("filter", 130)
     );
+    private static final Set<String> RESERVED_WORDS = RESERVED_WORD_MIN_VERSION.keySet();
 
     private GlslTransformHelpers() {
     }
@@ -240,7 +254,13 @@ public final class GlslTransformHelpers {
         return false;
     }
 
-    public static void restoreReservedWordsInTree(ParseTree node) {
+    /**
+     * Restores renamed reserved words in place so the tree prints the original
+     * identifiers. A word the target version reserves keeps its
+     * {@code facet_resv_} prefix: restoring it would put a keyword where the
+     * emitted #version forbids it.
+     */
+    public static void restoreReservedWordsInTree(ParseTree node, int targetVersion) {
         if (node == null) {
             return;
         }
@@ -249,14 +269,22 @@ public final class GlslTransformHelpers {
             if (token instanceof CommonToken ct) {
                 String text = ct.getText();
                 if (text != null && text.startsWith(RESERVED_PREFIX)) {
-                    ct.setText(text.substring(RESERVED_PREFIX.length()));
+                    String original = text.substring(RESERVED_PREFIX.length());
+                    if (!isReservedWordAtVersion(original, targetVersion)) {
+                        ct.setText(original);
+                    }
                 }
             }
             return;
         }
         for (int i = 0; i < node.getChildCount(); i++) {
-            restoreReservedWordsInTree(node.getChild(i));
+            restoreReservedWordsInTree(node.getChild(i), targetVersion);
         }
+    }
+
+    private static boolean isReservedWordAtVersion(String word, int glslVersion) {
+        Integer minVersion = RESERVED_WORD_MIN_VERSION.get(word);
+        return minVersion != null && glslVersion >= minVersion;
     }
 
     public static String getFormattedShader(ParseTree tree, String header) {

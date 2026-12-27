@@ -242,6 +242,7 @@ public class ShaderTransformer {
             throw new RuntimeException("Compute shader version negotiation failed: " + negotiation.error());
         }
         versionInt = negotiation.targetVersion();
+        int restoreVersion = versionInt;
         String profileString = "#version " + versionInt + " core\n";
 
         String input = GlslTransformHelpers.replaceTexture(compute);
@@ -263,7 +264,7 @@ public class ShaderTransformer {
         StringBuilder formattedShaderBuilder = new StringBuilder();
 
         transformer.mutateTree(tree -> {
-            GlslTransformHelpers.restoreReservedWordsInTree(tree);
+            GlslTransformHelpers.restoreReservedWordsInTree(tree, restoreVersion);
             formattedShaderBuilder.append(GlslTransformHelpers.getFormattedShader(tree, finalHeader));
         });
 
@@ -280,6 +281,7 @@ public class ShaderTransformer {
         EnumMap<PatchShaderType, String> result = new EnumMap<>(PatchShaderType.class);
         EnumMap<PatchShaderType, Transformer> types = new EnumMap<>(PatchShaderType.class);
         EnumMap<PatchShaderType, String> prepatched = new EnumMap<>(PatchShaderType.class);
+        EnumMap<PatchShaderType, Integer> versions = new EnumMap<>(PatchShaderType.class);
 
         Stopwatch watch = Stopwatch.createStarted();
 
@@ -320,6 +322,7 @@ public class ShaderTransformer {
             }
 
             String profileString = "#version " + versionInt + " core\n";
+            versions.put(type, versionInt);
 
             input = GlslTransformHelpers.replaceTexture(input);
             input = GlslTransformHelpers.renameReservedWords(input, versionInt);
@@ -345,6 +348,16 @@ public class ShaderTransformer {
             prepatched.put(type, profileString + (extensions.isEmpty() ? "" : "\n" + extensions));
         }
 
+        // Linked stages share one identifier namespace, so reserved words are
+        // restored against one program-wide version: the highest version any
+        // stage emits. Restoring each stage at its own version would let a
+        // higher stage keep facet_resv_sample while a lower stage restores
+        // sample, breaking varying/uniform linkage across the program.
+        int restoreVersion = versions.values().stream()
+                .mapToInt(Integer::intValue)
+                .max()
+                .orElse(130);
+
         CompatibilityTransformer.transformGrouped(types, parameters);
         // Fold sampler alias spellings into their canonical names across the whole
         // program group (diagnosis T0-5b/5d): until this call existed the
@@ -363,7 +376,7 @@ public class ShaderTransformer {
             if (isFacetTerrainVertex) {
                 String baseHeader = header;
                 transformer.mutateTree(tree -> {
-                    GlslTransformHelpers.restoreReservedWordsInTree(tree);
+                    GlslTransformHelpers.restoreReservedWordsInTree(tree, restoreVersion);
                     String bodyOnly = GlslTransformHelpers.getFormattedShader(tree, "");
                     FacetTerrainFetch.FetchUsage usage = FacetTerrainFetch.detectUsage(
                             bodyOnly, FacetTerrainTransformer.shadowPass(parameters));
@@ -374,7 +387,7 @@ public class ShaderTransformer {
             } else {
                 String finalHeader = header;
                 transformer.mutateTree(tree -> {
-                    GlslTransformHelpers.restoreReservedWordsInTree(tree);
+                    GlslTransformHelpers.restoreReservedWordsInTree(tree, restoreVersion);
                     formattedShaderBuilder.append(GlslTransformHelpers.getFormattedShader(tree, finalHeader));
                 });
             }
