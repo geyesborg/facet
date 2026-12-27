@@ -1641,7 +1641,7 @@ public final class SectionMesher {
         if (count == 0) {
             return;
         }
-        int layer = data.layer(state);
+        int stateLayer = data.layer(state);
         boolean liquid = data.isLiquid(state);
         int firstQuad = 0;
         int[] variants = dynamic ? null : data.generalVariants(state);
@@ -1656,6 +1656,7 @@ public final class SectionMesher {
                     snapshot.sectionY() * 16 + y - 1, snapshot.sectionZ() * 16 + z - 1, cellOffset);
         }
         for (int q = firstQuad; q < firstQuad + count; q++) {
+            int layer = dynamic ? snapshot.dynamicRenderLayer(i, q, stateLayer) : stateLayer;
             quadView.layerFace = -1;
             if (dynamic) {
                 snapshot.readDynamicQuad(i, q, quadView);
