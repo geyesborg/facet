@@ -170,6 +170,20 @@ final class DirectGlProgramStore {
     // -- shaders / programs / uniforms --------------------------------------------------------------
 
     public int createShader(int type) {
+        // GL defines exactly six shader types; any other type is
+        // GL_INVALID_ENUM, creates no object and returns 0. Recording it
+        // anyway handed back a live id whose GL_SHADER_TYPE query answered
+        // the refused type back, and only failed much later at link as an
+        // unsupported stage. Tessellation types stay creatable here (their
+        // link-time unsupported answer is unchanged); only undefined types
+        // are refused, before an id is allocated.
+        switch (type) {
+            case GL_VERTEX_SHADER, GL_FRAGMENT_SHADER, GL_GEOMETRY_SHADER, GL_COMPUTE_SHADER,
+                    0x8E88, 0x8E87 -> { } // GL_TESS_CONTROL_SHADER, GL_TESS_EVALUATION_SHADER
+            default -> {
+                return 0;
+            }
+        }
         int id = this.nextObject++;
         DirectGlRecords.Shader rec = new DirectGlRecords.Shader();
         rec.type = type;

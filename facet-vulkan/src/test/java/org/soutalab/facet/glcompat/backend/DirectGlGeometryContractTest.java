@@ -42,7 +42,7 @@ class DirectGlGeometryContractTest {
     private static final int GL_VERTEX_SHADER = 0x8B31;
     private static final int GL_FRAGMENT_SHADER = 0x8B30;
     private static final int GL_GEOMETRY_SHADER = 0x8DD9;
-    private static final int GL_COMPUTE_SHADER = 0x8B35;
+    private static final int GL_COMPUTE_SHADER = 0x91B9;
     private static final int GL_LINK_STATUS = 0x8B82;
 
     private static final String PASSTHROUGH_VSH = """
