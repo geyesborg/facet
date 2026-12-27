@@ -31,9 +31,9 @@ import org.soutalab.facet.core.shader.PackVertexRepack;
  * reference is carried as-is: the legacy capture constructs the same small object
  * at the seat and hands it over, so carrying it is not a new allocation shape.
  *
- * <p>Render-thread only, like the session it backs. {@link #close()} frees the
- * native store; the owner (the frame coordinator) keeps one ring for its whole
- * lifetime and resets it per capture.
+ * <p>The producer fills one ring per frame slot. After sealing, the pack worker
+ * can read that slot while the producer fills another. The coordinator waits for
+ * recording before reuse or {@link #close()}.
  */
 public final class PackCaptureRing {
 

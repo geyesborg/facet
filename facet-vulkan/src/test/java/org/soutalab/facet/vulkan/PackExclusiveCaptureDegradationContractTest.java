@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan;
 
+import org.soutalab.facet.core.shader.Lane2CaptureLedger;
+import org.soutalab.facet.vulkan.pack.Lane2CaptureSession;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -132,5 +134,39 @@ class PackExclusiveCaptureDegradationContractTest {
         assertFalse(coordinator.exclusiveCaptureDegraded(),
                 "a successful exclusive settle never raises the latch");
         assertEquals(1L, coordinator.exclusiveCaptureSettleFailures());
+    }
+
+    private static long capture(Lane2CaptureSession session, int marker) {
+        float[] transform = new float[16];
+        transform[0] = marker;
+        return session.captureExclusive(Lane2CaptureLedger.InputKind.ENTITY, false, true,
+                0, false, Lane2CaptureLedger.SkySubStage.NONE,
+                0L, 0, 1, 7, transform, transform, marker, marker + 1,
+                marker, 0, null, false, 0);
+    }
+
+    @Test
+    void deferredReaderKeepsItsDrawAfterTheNextFrameReusesTheInputId() {
+        FrameCoordinator coordinator = new FrameCoordinator(null, null);
+        org.junit.jupiter.api.Assumptions.assumeTrue(FrameCoordinator.FRAME_SLOTS >= 2);
+        coordinator.frameId = 41L;
+        coordinator.frameSlot = 0;
+        var first = coordinator.beginCapture(41L);
+        long id = capture(first, 101);
+        first.seal();
+        coordinator.settleCapture(41L, true);
+
+        coordinator.frameId = 42L;
+        coordinator.frameSlot = 1;
+        var second = coordinator.beginCapture(42L);
+        assertEquals(id, capture(second, 202));
+        second.seal();
+
+        // Read only after the second capture to exercise lazy payload access.
+        assertEquals(101L, first.payload(id).textureView());
+        assertEquals(102L, first.payload(id).textureSampler());
+        assertEquals(101f, first.inputModelViewElement(id, 0));
+        assertEquals(202L, second.payload(id).textureView());
+        coordinator.settleCapture(42L, true);
     }
 }
