@@ -31,6 +31,7 @@ import static org.soutalab.facet.glcompat.GLStateManager.getFogMode;
 import static org.soutalab.facet.glcompat.GLStateManager.isCachingEnabled;
 import static org.soutalab.facet.glcompat.GLStateManager.mod;
 import static org.soutalab.facet.glcompat.GLStateManager.BYPASS_CACHE;
+import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 
 public final class GLSMFog {
 
@@ -51,14 +52,20 @@ public final class GLSMFog {
         // them.
         if (pname == GL11.GL_FOG_COLOR) {
             if (param.remaining() < 4) {
+                recordRefusal(GL11.GL_INVALID_VALUE);
                 return;
             }
             final int base = param.position();
             if (!ImmediateFogState.validColor(
                     param.get(base), param.get(base + 1), param.get(base + 2), param.get(base + 3))) {
+                recordRefusal(GL11.GL_INVALID_VALUE);
                 return;
             }
-        } else if (param.remaining() < 1 || !validScalar(pname, param.get(param.position()))) {
+        } else if (param.remaining() < 1) {
+            recordRefusal(GL11.GL_INVALID_VALUE);
+            return;
+        } else if (!validScalar(pname, param.get(param.position()))) {
+            recordRefusal(scalarRefusalError(pname))));
             return;
         }
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -95,6 +102,7 @@ public final class GLSMFog {
         // An empty buffer has no scalar to hand glFogi; the colour form
         // is refused by the float form when short of four components.
         if (param.remaining() < 1) {
+            recordRefusal(GL11.GL_INVALID_VALUE);
             return;
         }
         if (HAS_MULTIPLE_SET.contains(pname)) {
@@ -127,9 +135,41 @@ public final class GLSMFog {
         };
     }
 
+    /**
+     * The GL error a refused scalar fog call records: an undefined pname
+     * or an unknown fog mode is GL_INVALID_ENUM, a negative or non-finite
+     * density is GL_INVALID_VALUE. GL_FOG_INDEX and the NV fog-distance
+     * pname are defined fog pnames this seat does not store, so refusing
+     * them records no error rather than claiming they are undefined.
+     */
+    private static int scalarRefusalError(int pname) {
+        return switch (pname) {
+            case GL11.GL_FOG_DENSITY -> GL11.GL_INVALID_VALUE;
+            case GL11.GL_FOG_INDEX, 0x855A -> GL11.GL_NO_ERROR;
+            default -> GL11.GL_INVALID_ENUM;
+        };
+    }
+
+    /**
+     * Records a refusal's GL error before returning, except while merely
+     * compiling a display list: a refused call is dropped unrecorded
+     * there and never executes, so it must not error at compile time
+     * either. The guards sit before display-list recording, the cache
+     * and the executor, so no state moves in either cache mode and
+     * replay cannot install the refused value. Returning silently made
+     * glGetError report GL_NO_ERROR for calls GL errors on.
+     */
+    private static void recordRefusal(int error) {
+        if (error != GL11.GL_NO_ERROR
+                && DisplayListManager.getRecordMode() != RecordMode.COMPILE) {
+            EXECUTOR.recordError(error);
+        }
+    }
+
     public static void glFogf(int pname, float param) {
         rejectExitCapture();
         if (!validScalar(pname, param)) {
+            recordRefusal(scalarRefusalError(pname));
             return;
         }
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -181,6 +221,7 @@ public final class GLSMFog {
         // the integer converted to float; only the mode used to land, so
         // glFogi(GL_FOG_DENSITY, 2) was silently dropped.
         if (!validScalar(pname, param)) {
+            recordRefusal(scalarRefusalError(pname));
             return;
         }
         final RecordMode mode = DisplayListManager.getRecordMode();

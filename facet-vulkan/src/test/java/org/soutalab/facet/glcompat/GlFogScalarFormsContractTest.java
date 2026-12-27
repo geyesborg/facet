@@ -7,6 +7,7 @@ import java.nio.IntBuffer;
 
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 /**
  * Scalar glFog form contract: glFogi accepts the same scalar pnames as
@@ -73,6 +74,8 @@ final class GlFogScalarFormsContractTest {
             splash.setBoolean(null, true);
             body.run();
         } finally {
+            // Refused fog calls record a GL error; drain it so it cannot leak.
+            DirectGlExecutor.EXECUTOR.getError();
             fog.setDensity(density);
             fog.setStart(start);
             fog.setEnd(end);
