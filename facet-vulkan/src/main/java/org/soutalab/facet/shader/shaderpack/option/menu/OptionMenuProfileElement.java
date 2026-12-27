@@ -60,8 +60,16 @@ public class OptionMenuProfileElement extends OptionMenuElement {
 	/**
 	 * Applies a profile to the pending values with replacement semantics
 	 * scoped to this element's own profile set: every option any profile in
-	 * the set constrains first returns to its default (its pending entry is
-	 * dropped), then the chosen profile's own values are put in.
+	 * the set constrains first returns to its default, then the chosen
+	 * profile's own values are put in.
+	 *
+	 * <p>An option whose applied value is not its default has the default
+	 * written into pending rather than only dropping the pending entry: the
+	 * pending view falls back to the applied values, so dropping would keep
+	 * the old applied profile's value (for example SHADOWS=false after
+	 * switching from NoShadows to a profile that only sets QUALITY). When
+	 * the applied value already is the default the entry is dropped, so the
+	 * pending map does not gain redundant defaults.
 	 *
 	 * <p>Merging the profile's values into whatever pending already held
 	 * left the previous profile's values in place for every option the new
@@ -76,7 +84,25 @@ public class OptionMenuProfileElement extends OptionMenuElement {
 	 */
 	public void applyProfile(Profile profile, java.util.Map<String, String> pendingValues) {
 		for (String name : profiles.constrainedOptionNames()) {
-			pendingValues.remove(name);
+			if (options.getBooleanOptions().containsKey(name)) {
+				boolean defaultValue = options.getBooleanOptions().get(name).getOption().getDefaultValue();
+				boolean appliedValue = packAppliedValues.getBooleanValue(name).orElse(defaultValue);
+				if (appliedValue != defaultValue) {
+					pendingValues.put(name, Boolean.toString(defaultValue));
+				} else {
+					pendingValues.remove(name);
+				}
+			} else if (options.getStringOptions().containsKey(name)) {
+				String defaultValue = options.getStringOptions().get(name).getOption().getDefaultValue();
+				String appliedValue = packAppliedValues.getStringValue(name).orElse(defaultValue);
+				if (!defaultValue.equals(appliedValue)) {
+					pendingValues.put(name, defaultValue);
+				} else {
+					pendingValues.remove(name);
+				}
+			} else {
+				pendingValues.remove(name);
+			}
 		}
 
 		profile.optionValues.forEach((name, value) -> {
