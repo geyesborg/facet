@@ -28,6 +28,9 @@ public final class NativeTexGen {
     public static final int Q = 3;
     public static final int GL_EYE_LINEAR = 0x2400;
     public static final int GL_OBJECT_LINEAR = 0x2401;
+    public static final int GL_SPHERE_MAP = 0x2402;
+    public static final int GL_NORMAL_MAP = 0x8511;
+    public static final int GL_REFLECTION_MAP = 0x8512;
     public static final int GL_OBJECT_PLANE = 0x2501;
     public static final int GL_EYE_PLANE = 0x2502;
 
@@ -56,7 +59,15 @@ public final class NativeTexGen {
     }
 
     public void setMode(int coord, int glMode) {
-        this.mode[coord] = glMode;
+        // GL defines five generation modes; any other GL_TEXTURE_GEN_MODE value is GL_INVALID_ENUM
+        // and leaves the recorded mode unchanged. Recording a refused value here would drop a
+        // coordinate out of eyeLinearST() even though GL kept generating it eye-linear.
+        switch (glMode) {
+            case GL_EYE_LINEAR, GL_OBJECT_LINEAR, GL_SPHERE_MAP, GL_NORMAL_MAP, GL_REFLECTION_MAP ->
+                    this.mode[coord] = glMode;
+            default -> {
+            }
+        }
     }
 
     /**
