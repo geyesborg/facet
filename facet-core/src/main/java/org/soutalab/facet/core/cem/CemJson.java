@@ -194,6 +194,25 @@ public sealed interface CemJson
 
         private String parseString() {
             pos++; // '"'
+            // Plain strings are the common case in .jem/.jpm files
+            // (every key, most values): scan for the closing quote in
+            // place and cut the value out with one substring, instead
+            // of building a StringBuilder, appending char by char, and
+            // copying again in toString. An escape, a raw control
+            // character, or a missing closing quote falls through to
+            // the original loop below untouched, so decoded values and
+            // every refusal (message and offset) are exactly as before.
+            int start = pos;
+            for (int i = start; i < len; i++) {
+                char c = src.charAt(i);
+                if (c == '"') {
+                    pos = i + 1;
+                    return src.substring(start, i);
+                }
+                if (c == '\\' || c < 0x20) {
+                    break;
+                }
+            }
             StringBuilder sb = new StringBuilder();
             while (pos < len) {
                 char c = src.charAt(pos++);

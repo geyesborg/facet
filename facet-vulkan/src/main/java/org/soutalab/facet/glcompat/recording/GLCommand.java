@@ -127,6 +127,10 @@ public final class GLCommand {
     public static final int TEX_IMAGE_2D_OFFSET = 146;  // [cmd:4][target:4][level:4][internalformat:4][width:4][height:4][border:4][format:4][type:4][offsetHi:4][offsetLo:4] = 44 bytes
     public static final int TEX_SUB_IMAGE_2D_OFFSET = 147; // [cmd:4][target:4][level:4][xoffset:4][yoffset:4][width:4][height:4][format:4][type:4][offsetHi:4][offsetLo:4] = 44 bytes
     public static final int BLEND_EQUATION_SEPARATE_I = 138; // [cmd:4][buf:4][modeRgb:4][modeAlpha:4]
+    public static final int ENABLE_I = 148;             // [cmd:4][cap:4][index:4]
+    public static final int DISABLE_I = 149;            // [cmd:4][cap:4][index:4]
+    public static final int COLOR_MASK_I = 150;         // [cmd:4][index:4][r:4][g:4][b:4][a:4] (0 or 1 each)
+    public static final int BLEND_FUNC_SEPARATE_I = 151; // [cmd:4][buf:4][srcRgb:4][dstRgb:4][srcAlpha:4][dstAlpha:4]
     public static final int PIXEL_STORE_I = 139;        // [cmd:4][pname:4][param:4]
     public static final int BIND_MULTI_TEXTURE_EXT = 140; // [cmd:4][texunit:4][target:4][texture:4]
 
@@ -207,6 +211,10 @@ public final class GLCommand {
             case DRAW_BUFFERS -> "DRAW_BUFFERS";
             case READ_BUFFER -> "READ_BUFFER";
             case BLEND_EQUATION_SEPARATE_I -> "BLEND_EQUATION_SEPARATE_I";
+            case ENABLE_I -> "ENABLE_I";
+            case DISABLE_I -> "DISABLE_I";
+            case COLOR_MASK_I -> "COLOR_MASK_I";
+            case BLEND_FUNC_SEPARATE_I -> "BLEND_FUNC_SEPARATE_I";
             case COMPLEX_REF -> "COMPLEX_REF";
             case PIXEL_STORE_I -> "PIXEL_STORE_I";
             case BIND_MULTI_TEXTURE_EXT -> "BIND_MULTI_TEXTURE_EXT";
@@ -252,7 +260,7 @@ public final class GLCommand {
                  GLCommand.HINT, GLCommand.POLYGON_OFFSET, GLCommand.ALPHA_FUNC, GLCommand.FOGF,
                  GLCommand.LIGHT_MODELF, GLCommand.LIGHT_MODELI, GLCommand.BLEND_EQUATION,
                  GLCommand.SAMPLE_COVERAGE, GLCommand.PATCH_PARAMETERI, GLCommand.CLAMP_COLOR,
-                 GLCommand.PIXEL_STORE_I -> 12;
+                 GLCommand.PIXEL_STORE_I, GLCommand.ENABLE_I, GLCommand.DISABLE_I -> 12;
 
             case GLCommand.STENCIL_FUNC, GLCommand.STENCIL_OP, GLCommand.TEX_PARAMETERI,
                  GLCommand.LIGHTF, GLCommand.LIGHTI,
@@ -280,6 +288,8 @@ public final class GLCommand {
                  GLCommand.STENCIL_FUNC_SEPARATE, GLCommand.STENCIL_OP_SEPARATE,
                  GLCommand.SCISSOR,
                  GLCommand.COLOR, GLCommand.CLEAR_COLOR, GLCommand.BLEND_COLOR -> 20;
+
+            case GLCommand.COLOR_MASK_I, GLCommand.BLEND_FUNC_SEPARATE_I -> 24;
 
             case GLCommand.DRAW_RANGE_RESTORE -> 28;
 

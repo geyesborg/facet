@@ -241,6 +241,17 @@ public final class TextureUploadService {
          */
         long FRAME_RIDING = -1L;
 
+        /**
+         * Records and submits one batch. Throwing means the batch was not accepted and
+         * leaves every request queued with its source snapshot intact for a retry. The
+         * service returns every slice still RESERVED to free; a submitter that records a
+         * batch incrementally must therefore hold any slice it has already referenced in
+         * recorded work (for example by marking it {@code FRAME_RIDING} and registering it
+         * with the submission that carries the recorded commands) before throwing, so the
+         * service does not return GPU-referenced bytes to FREE for the retry to overwrite.
+         *
+         * @return the frame timeline value the batch completes at, or {@link #FRAME_RIDING}
+         */
         long submit(java.util.List<ResolvedUpload> batch);
     }
 
@@ -517,7 +528,21 @@ public final class TextureUploadService {
                 }
                 break;
             }
-            long stamp = submitter.submit(java.util.Collections.unmodifiableList(batch));
+            long stamp;
+            try {
+                stamp = submitter.submit(java.util.Collections.unmodifiableList(batch));
+            } catch (RuntimeException | Error failure) {
+                // The batch was not accepted: give back every slice still RESERVED for it and
+                // leave the queue (and the requests' source snapshots) untouched for a retry.
+                // A submitter that recorded commands incrementally holds the slices it already
+                // referenced (no longer RESERVED), so those stay out of the free runs.
+                for (ResolvedUpload resolved : batch) {
+                    if (this.pool.isReserved(resolved.stagingOffset)) {
+                        this.pool.releaseReserved(resolved.stagingOffset);
+                    }
+                }
+                throw failure;
+            }
             for (ResolvedUpload resolved : batch) {
                 if (stamp == BatchSubmitter.FRAME_RIDING) {
                     this.pool.markSubmittedFrameRiding(resolved.stagingOffset);

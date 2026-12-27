@@ -727,7 +727,8 @@ public final class ModGlslTranslator {
             throw new IllegalArgumentException("a stage has no source");
         }
         computeSource = withoutNulTerminator(computeSource, "compute");
-        String body = renameReserved(strip(computeSource), modernDialect(computeSource));
+        String computeScan = commentBlanked(computeSource);
+        String body = renameReserved(stripDirectives(computeScan), modernDialect(computeScan));
         body = renameBuiltinCollidingFunctions(body);
         // The compute entry is a direct route, so struct definitions are extracted and
         // hoisted exactly as on the direct pair route (see extractStructDefinitions).
@@ -767,7 +768,7 @@ public final class ModGlslTranslator {
         }
         Map<String, String> uniformBlockRenames = new LinkedHashMap<>();
         for (Declaration d : uniforms.values()) {
-            if (isSamplerType(d.type) || d.type.toLowerCase(java.util.Locale.ROOT).contains("image")
+            if (isSamplerType(d.type) || containsImageWord(d.type)
                     || !ioNames.contains(d.name)) {
                 continue;
             }
@@ -789,7 +790,7 @@ public final class ModGlslTranslator {
                 samplers.add(new SamplerBinding(glName(d.name), d.type, samplers.size(), Math.max(0, d.explicitBinding)));
                 continue;
             }
-            if (d.type.toLowerCase(java.util.Locale.ROOT).contains("image")) {
+            if (containsImageWord(d.type)) {
                 if (!isStorageImageType(d.type)) {
                     throw new IllegalArgumentException("image uniform " + d.name + " has unsupported image type "
                             + d.type);
@@ -952,10 +953,13 @@ public final class ModGlslTranslator {
         vertexSource = withoutNulTerminator(vertexSource, "vertex");
         fragmentSource = withoutNulTerminator(fragmentSource, "fragment");
         geometrySource = withoutNulTerminator(geometrySource, "geometry");
-        String vertex = renameReserved(strip(vertexSource), modernDialect(vertexSource));
-        String fragment = renameReserved(strip(fragmentSource), modernDialect(fragmentSource));
+        String vertexScan = commentBlanked(vertexSource);
+        String fragmentScan = commentBlanked(fragmentSource);
+        String geometryScan = geometrySource == null ? null : commentBlanked(geometrySource);
+        String vertex = renameReserved(stripDirectives(vertexScan), modernDialect(vertexScan));
+        String fragment = renameReserved(stripDirectives(fragmentScan), modernDialect(fragmentScan));
         String geometry = geometrySource == null ? null
-                : renameReserved(strip(geometrySource), modernDialect(geometrySource));
+                : renameReserved(stripDirectives(geometryScan), modernDialect(geometryScan));
         vertex = renameBuiltinCollidingFunctions(vertex);
         fragment = renameBuiltinCollidingFunctions(fragment);
         if (geometry != null) {
@@ -1038,7 +1042,7 @@ public final class ModGlslTranslator {
         // Keyed by the member's GL name; the value is the name the block and the declaring stages use.
         Map<String, String> uniformBlockRenames = new LinkedHashMap<>();
         for (Declaration d : uniforms.values()) {
-            if (isSamplerType(d.type) || d.type.toLowerCase(java.util.Locale.ROOT).contains("image")
+            if (isSamplerType(d.type) || containsImageWord(d.type)
                     || !ioNames.contains(d.name)) {
                 continue;
             }
@@ -1071,7 +1075,7 @@ public final class ModGlslTranslator {
                 samplers.add(new SamplerBinding(glName(d.name), d.type, samplers.size(), Math.max(0, d.explicitBinding)));
                 continue;
             }
-            if (d.type.toLowerCase(java.util.Locale.ROOT).contains("image")) {
+            if (containsImageWord(d.type)) {
                 if (!isImageType(d.type)) {
                     // The rectangle family is the one image shape with no Vulkan
                     // counterpart at all; anything else outside the family is a
@@ -2697,15 +2701,95 @@ public final class ModGlslTranslator {
      * instead of seating the declaration at 8/9.
      */
     static int layoutQualifierValue(String token) {
-        String digits = token.endsWith("u") || token.endsWith("U")
-                ? token.substring(0, token.length() - 1) : token;
-        if (digits.startsWith("0x") || digits.startsWith("0X")) {
-            return Integer.parseInt(digits.substring(2), 16);
+        // Perf seat 485 under #1822: the token is read from bounds in place
+        // instead of copying the digits out (and, for hex, copying them
+        // again past the prefix) just to parse them. Decimal spellings use
+        // the bounds parseInt; hex/octal scan their digits in place, which
+        // measured faster than the bounds parseInt at those radices. Every
+        // spelling and refusal is unchanged, including the signed hex form
+        // (0x+10), invalid octal (08), overflow, and the non-ASCII digits
+        // Integer.parseInt accepts, which fall back to it below.
+        int end = token.length();
+        if (end > 0 && (token.charAt(end - 1) == 'u' || token.charAt(end - 1) == 'U')) {
+            end--;
         }
-        if (digits.length() > 1 && digits.startsWith("0")) {
-            return Integer.parseInt(digits, 8);
+        if (end >= 2 && token.charAt(0) == '0'
+                && (token.charAt(1) == 'x' || token.charAt(1) == 'X')) {
+            return scanRadixDigits(token, 2, end, 16);
         }
-        return Integer.parseInt(digits);
+        if (end > 1 && token.charAt(0) == '0') {
+            return scanRadixDigits(token, 0, end, 8);
+        }
+        return parseIntBounds(token, 0, end, 10);
+    }
+
+    /**
+     * {@code Integer.parseInt} over {@code text[start, end)} at {@code radix},
+     * with the refusal message naming only that span, exactly as parsing the
+     * copied substring named it (the bounds form names the whole string).
+     * The copy is made only on the refusal path.
+     */
+    private static int parseIntBounds(String text, int start, int end, int radix) {
+        try {
+            return Integer.parseInt(text, start, end, radix);
+        } catch (NumberFormatException refusal) {
+            String message = "For input string: \"" + text.substring(start, end) + "\""
+                    + (radix == 10 ? "" : " under radix " + radix);
+            if (message.equals(refusal.getMessage())) {
+                throw refusal;
+            }
+            throw new NumberFormatException(message);
+        }
+    }
+
+    /**
+     * The value of the ASCII digits in {@code text[start, end)} at
+     * {@code radix}, ruling exactly as {@code Integer.parseInt} on that span:
+     * an optional sign, at least one digit, no digit at or past the radix,
+     * and the same overflow refusal. A non-ASCII character hands the whole
+     * span back to {@link #parseIntBounds}, so the Unicode digits parseInt
+     * accepts keep their value and every other spelling its refusal.
+     */
+    private static int scanRadixDigits(String text, int start, int end, int radix) {
+        int i = start;
+        boolean negative = false;
+        if (i < end && (text.charAt(i) == '+' || text.charAt(i) == '-')) {
+            negative = text.charAt(i) == '-';
+            i++;
+        }
+        if (i >= end) {
+            throw radixRefusal(text, start, end, radix);
+        }
+        int limit = negative ? Integer.MIN_VALUE : -Integer.MAX_VALUE;
+        int multiplyLimit = limit / radix;
+        int result = 0;
+        while (i < end) {
+            char c = text.charAt(i++);
+            if (c > 0x7F) {
+                return parseIntBounds(text, start, end, radix);
+            }
+            int digit = c - '0';
+            if (digit > 9) {
+                digit = (c | 32) - 'a' + 10;
+                if (digit < 10 || digit > 35) {
+                    digit = -1;
+                }
+            }
+            if (digit < 0 || digit >= radix || result < multiplyLimit) {
+                throw radixRefusal(text, start, end, radix);
+            }
+            result *= radix;
+            if (result < limit + digit) {
+                throw radixRefusal(text, start, end, radix);
+            }
+            result -= digit;
+        }
+        return negative ? result : -result;
+    }
+
+    private static NumberFormatException radixRefusal(String text, int start, int end, int radix) {
+        return new NumberFormatException("For input string: \"" + text.substring(start, end)
+                + "\" under radix " + radix);
     }
 
     /**
@@ -2757,18 +2841,65 @@ public final class ModGlslTranslator {
             "subroutine", "precise", "coherent", "restrict", "readonly", "writeonly", "smooth", "noperspective",
             "centroid", "flat", "layout", "superp", "in", "out");
     private static final String RENAMED = "facet_r_";
+    /** The escape {@code GlslTransformHelpers} leaves on a word reserved at the emitted version. */
+    private static final String TRANSFORM_RENAMED = "facet_resv_";
 
-    /** {@return whether the source declares a {@code #version} of the modern dialect (300 or above)}. */
-    private static boolean modernDialect(String source) {
-        if (source == null) {
+    /**
+     * {@return whether the comment-blanked source declares a {@code #version} of the modern dialect
+     * (300 or above)}. Scanning the comment-blanked text keeps a {@code #version} mentioned inside a
+     * line or block comment from selecting the modern reserved-word set for a legacy program, which
+     * would then leave names such as {@code texture} unrenamed for GLSL 450 to refuse.
+     */
+    private static boolean modernDialect(String commentBlanked) {
+        if (commentBlanked == null) {
             return false;
         }
-        Matcher m = VERSION_NUMBER.matcher(source);
+        Matcher m = VERSION_NUMBER.matcher(commentBlanked);
         return m.find() && Integer.parseInt(m.group(1)) >= 300;
+    }
+
+    /**
+     * Rewrites the {@code facet_resv_}-prefixed identifiers the shader transform leaves on
+     * words reserved at the emitted version into this lowerer's {@code facet_r_} spelling.
+     * Both prefixes are legal GLSL 450 identifiers, but the lowering's declaration parsing,
+     * qualifier runs and source-level rewrites key on {@code facet_r_}; folding the two
+     * spellings here also makes {@link #glName} report the source's GL name everywhere.
+     */
+    public static String normalizeReservedNames(String source) {
+        if (source == null || !source.contains(TRANSFORM_RENAMED)) {
+            return source;
+        }
+        StringBuilder out = null;
+        int copied = 0;
+        int at = 0;
+        int length = source.length();
+        while (at < length) {
+            if (!isAsciiWordChar(source.charAt(at))) {
+                at++;
+                continue;
+            }
+            int start = at;
+            while (at < length && isAsciiWordChar(source.charAt(at))) {
+                at++;
+            }
+            if (source.startsWith(TRANSFORM_RENAMED, start)) {
+                if (out == null) {
+                    out = new StringBuilder(length + 16);
+                }
+                out.append(source, copied, start).append(RENAMED)
+                        .append(source, start + TRANSFORM_RENAMED.length(), at);
+                copied = at;
+            }
+        }
+        if (out == null) {
+            return source;
+        }
+        return out.append(source, copied, length).toString();
     }
 
     // Package-private pure seat so the contract test judges it without a shader.
     static String renameReserved(String source, boolean modernDialect) {
+        source = normalizeReservedNames(source);
         Matcher m = (modernDialect ? RESERVED_WORDS_MODERN_PATTERN : RESERVED_WORDS_PATTERN).matcher(source);
         if (!m.find()) {
             return source;
@@ -3083,11 +3214,23 @@ public final class ModGlslTranslator {
         return body;
     }
 
-    private static String glName(String glslName) {
-        return glslName.startsWith(RENAMED) ? glslName.substring(RENAMED.length()) : glslName;
+    /**
+     * {@return the GL name an escaped identifier stands for} - the inverse of both the
+     * shader transform's {@code facet_resv_} escape and this lowerer's {@code facet_r_}
+     * escape, so reporting, binding tables and supply lookups key on the source's name.
+     */
+    public static String glName(String glslName) {
+        if (glslName.startsWith(RENAMED)) {
+            return glslName.substring(RENAMED.length());
+        }
+        if (glslName.startsWith(TRANSFORM_RENAMED)) {
+            return glslName.substring(TRANSFORM_RENAMED.length());
+        }
+        return glslName;
     }
 
-    private static String glslName(String glName) {
+    /** {@return {@code glName} escaped out of the GLSL 450 reserved words, for re-emission}. */
+    public static String glslName(String glName) {
         return RESERVED_IN_450.contains(glName) ? RENAMED + glName : glName;
     }
 
@@ -3110,7 +3253,7 @@ public final class ModGlslTranslator {
         if (source == null) {
             return "";
         }
-        String cleaned = VERSION.matcher(stripComments(source.replace("\r\n", "\n"))).replaceAll("");
+        String cleaned = VERSION.matcher(commentBlanked(source)).replaceAll("");
         byte[] activity = conditionalActivity(cleaned, true);
         java.util.Map<String, String> inForce = new java.util.LinkedHashMap<>();
         java.util.regex.Matcher matcher = EXTENSION_DECLARATION.matcher(cleaned);
@@ -3148,11 +3291,23 @@ public final class ModGlslTranslator {
 
     /** Public for the converter program machine's fallback stage heuristic, which reads the same cleaned text. */
     public static String strip(String source) {
-        if (source == null) {
+        return stripDirectives(commentBlanked(source));
+    }
+
+    /**
+     * {@return the source with comments blanked and CRLF normalised}, the text every scan pass reads.
+     * A null source stays null so {@link #stripDirectives} keeps {@link #strip}'s refusal.
+     */
+    private static String commentBlanked(String source) {
+        return source == null ? null : stripComments(source.replace("\r\n", "\n"));
+    }
+
+    /** {@return the comment-blanked text with {@code #version} and {@code #extension} lines removed}. */
+    private static String stripDirectives(String commentBlanked) {
+        if (commentBlanked == null) {
             throw new IllegalArgumentException("a stage has no source");
         }
-        String s = stripComments(source.replace("\r\n", "\n"));
-        s = VERSION.matcher(s).replaceAll("");
+        String s = VERSION.matcher(commentBlanked).replaceAll("");
         return EXTENSION.matcher(s).replaceAll("");
     }
 
@@ -4971,6 +5126,35 @@ public final class ModGlslTranslator {
     }
 
     /**
+     * Whether a type name carries the word {@code image} in any ASCII
+     * case, read in place: the {@code toLowerCase(Locale.ROOT)} copy this
+     * replaces allocated a lowered twin of every uniform's type name on
+     * every program translation, only to search it for those five
+     * letters. The rulings are the copy's: a type token is a word
+     * character run, and no non-ASCII character lowers onto
+     * {@code i}, {@code m}, {@code a}, {@code g} or {@code e}, so the
+     * ASCII fold finds exactly the spellings the lowered copy did -
+     * {@code image2D} and {@code IMAGE2D} alike, both then judged by
+     * the exact image-type patterns beside this check.
+     */
+    private static boolean containsImageWord(String type) {
+        for (int i = 0; i + 5 <= type.length(); i++) {
+            if (asciiLower(type.charAt(i)) == 'i'
+                    && asciiLower(type.charAt(i + 1)) == 'm'
+                    && asciiLower(type.charAt(i + 2)) == 'a'
+                    && asciiLower(type.charAt(i + 3)) == 'g'
+                    && asciiLower(type.charAt(i + 4)) == 'e') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
+    }
+
+    /**
      * The storage-image types with a Vulkan counterpart: the full GLSL family
      * (an optional {@code i}/{@code u} prefix over every dimensionality), not
      * only the 2D trio this lowering first carried. The rectangle types are
@@ -5899,16 +6083,24 @@ public final class ModGlslTranslator {
 
     /** {@return the column count of a matrix type} ({@code matCxR} has C columns; {@code matN} is N). */
     private static int matrixColumns(String type) {
-        String body = type.startsWith("dmat") ? type.substring(4) : type.substring(3);
-        int x = body.indexOf('x');
-        return Integer.parseInt(x < 0 ? body : body.substring(0, x));
+        // Perf seat 485 under #1822: read the dimension from bounds in the
+        // type name instead of copying the body (and the column run) out.
+        int start = type.startsWith("dmat") ? 4 : 3;
+        if (start > type.length()) {
+            return type.substring(start).length();
+        }
+        int x = type.indexOf('x', start);
+        return parseIntBounds(type, start, x < 0 ? type.length() : x, 10);
     }
 
     /** {@return the row count of a matrix type} ({@code matCxR} has R rows; {@code matN} is N). */
     private static int matrixRows(String type) {
-        String body = type.startsWith("dmat") ? type.substring(4) : type.substring(3);
-        int x = body.indexOf('x');
-        return Integer.parseInt(x < 0 ? body : body.substring(x + 1));
+        int start = type.startsWith("dmat") ? 4 : 3;
+        if (start > type.length()) {
+            return type.substring(start).length();
+        }
+        int x = type.indexOf('x', start);
+        return parseIntBounds(type, x < 0 ? start : x + 1, type.length(), 10);
     }
 
     /**
@@ -5946,7 +6138,12 @@ public final class ModGlslTranslator {
         };
     }
 
-    /** {@return {alignment, size}} of a std140 member. Arrays round every element up to 16 bytes. Public for the pack-state layout walk. */
+    /**
+     * {@return {alignment, size}} of a std140 member. An array's base alignment is its
+     * element's base alignment rounded up to 16 (the vec4 base alignment), and its size
+     * is its stride, the element size rounded up to that alignment, times the length.
+     * Public for the pack-state layout walk.
+     */
     public static int[] std140(String type, int arrayLength) {
         return std140(type, arrayLength, Map.of());
     }
@@ -5967,42 +6164,43 @@ public final class ModGlslTranslator {
             StructLayout layout = structLayout(type, structs, visiting);
             if (arrayLength > 0) {
                 int stride = align(Math.max(layout.size(), 16), 16);
-                return new int[] {16, stride * arrayLength};
+                return new int[] {layout.align(), stride * arrayLength};
             }
             return new int[] {layout.align(), layout.size()};
         }
-        int align;
+        int baseAlign;
         int size;
         switch (type) {
-            case "float", "int", "uint", "bool" -> { align = 4; size = 4; }
-            case "vec2", "ivec2", "uvec2", "bvec2" -> { align = 8; size = 8; }
-            case "vec3", "ivec3", "uvec3", "bvec3" -> { align = 16; size = 12; }
-            case "vec4", "ivec4", "uvec4", "bvec4" -> { align = 16; size = 16; }
-            case "mat2", "mat2x2" -> { align = 16; size = 32; }
-            case "mat3", "mat3x3" -> { align = 16; size = 48; }
-            case "mat4", "mat4x4" -> { align = 16; size = 64; }
-            case "double" -> { align = 8; size = 8; }
-            case "dvec2" -> { align = 16; size = 16; }
-            case "dvec3" -> { align = 32; size = 24; }
-            case "dvec4" -> { align = 32; size = 32; }
-            case "mat2x3", "mat2x4" -> { align = 16; size = 32; }
-            case "mat3x2", "mat3x4" -> { align = 16; size = 48; }
-            case "mat4x2", "mat4x3" -> { align = 16; size = 64; }
-            case "dmat2", "dmat2x2" -> { align = 16; size = 32; }
-            case "dmat3", "dmat3x3" -> { align = 32; size = 96; }
-            case "dmat4", "dmat4x4" -> { align = 32; size = 128; }
-            case "dmat2x3", "dmat2x4" -> { align = 32; size = 64; }
-            case "dmat3x2" -> { align = 16; size = 48; }
-            case "dmat3x4" -> { align = 32; size = 96; }
-            case "dmat4x2" -> { align = 16; size = 64; }
-            case "dmat4x3" -> { align = 32; size = 128; }
+            case "float", "int", "uint", "bool" -> { baseAlign = 4; size = 4; }
+            case "vec2", "ivec2", "uvec2", "bvec2" -> { baseAlign = 8; size = 8; }
+            case "vec3", "ivec3", "uvec3", "bvec3" -> { baseAlign = 16; size = 12; }
+            case "vec4", "ivec4", "uvec4", "bvec4" -> { baseAlign = 16; size = 16; }
+            case "mat2", "mat2x2" -> { baseAlign = 16; size = 32; }
+            case "mat3", "mat3x3" -> { baseAlign = 16; size = 48; }
+            case "mat4", "mat4x4" -> { baseAlign = 16; size = 64; }
+            case "double" -> { baseAlign = 8; size = 8; }
+            case "dvec2" -> { baseAlign = 16; size = 16; }
+            case "dvec3" -> { baseAlign = 32; size = 24; }
+            case "dvec4" -> { baseAlign = 32; size = 32; }
+            case "mat2x3", "mat2x4" -> { baseAlign = 16; size = 32; }
+            case "mat3x2", "mat3x4" -> { baseAlign = 16; size = 48; }
+            case "mat4x2", "mat4x3" -> { baseAlign = 16; size = 64; }
+            case "dmat2", "dmat2x2" -> { baseAlign = 16; size = 32; }
+            case "dmat3", "dmat3x3" -> { baseAlign = 32; size = 96; }
+            case "dmat4", "dmat4x4" -> { baseAlign = 32; size = 128; }
+            case "dmat2x3", "dmat2x4" -> { baseAlign = 32; size = 64; }
+            case "dmat3x2" -> { baseAlign = 16; size = 48; }
+            case "dmat3x4" -> { baseAlign = 32; size = 96; }
+            case "dmat4x2" -> { baseAlign = 16; size = 64; }
+            case "dmat4x3" -> { baseAlign = 32; size = 128; }
             default -> throw new IllegalArgumentException("uniform type " + type + " is not lowered");
         }
         if (arrayLength > 0) {
-            int stride = align(Math.max(size, 16), 16);
-            return new int[] {16, stride * arrayLength};
+            int arrayAlign = Math.max(baseAlign, 16);
+            int stride = align(size, arrayAlign);
+            return new int[] {arrayAlign, stride * arrayLength};
         }
-        return new int[] {align, size};
+        return new int[] {baseAlign, size};
     }
 
     private static int align(int value, int alignment) {

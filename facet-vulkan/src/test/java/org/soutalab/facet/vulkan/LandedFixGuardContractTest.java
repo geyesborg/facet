@@ -93,7 +93,8 @@ class LandedFixGuardContractTest {
     /**
      * 6e051a437: the flush/drain device-lost exits drop the device's retirements and pipeline
      * cache entry like the other exits do. {@code VulkanRetireQueueTest} pins dropFor itself;
-     * this pins that the exits call it (five call sites on the fixed tree, three before the fix).
+     * this pins that the exits call it (five device-lost/unconfirmed-exit call sites on the
+     * fixed tree, three before the fix).
      */
     @Test
     void theDeviceLostExitsDropTheRetirements() throws IOException {

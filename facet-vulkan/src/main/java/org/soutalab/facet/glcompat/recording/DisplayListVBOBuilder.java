@@ -57,7 +57,24 @@ public final class DisplayListVBOBuilder {
 
     public DisplayListVBOBuilder addDraws(List<AccumulatedDraw> draws) {
         for (AccumulatedDraw draw : draws) {
-            addDraw(draw.format, draw.drawMode, draw.drawBuffers);
+            if (draw.drawModes.size() != draw.drawBuffers.size()) {
+                throw new IllegalArgumentException(
+                        "accumulated draw carries " + draw.drawBuffers.size()
+                                + " buffers but " + draw.drawModes.size() + " draw modes");
+            }
+            // One compiled draw per maximal same-mode run: a merged draw that
+            // spans a mode change must replay each run under its own mode
+            // (quad conversion, quad-strip and polygon lowering all key off
+            // it), while a same-mode merge stays the single draw it was.
+            int runStart = 0;
+            for (int i = 1; i <= draw.drawBuffers.size(); i++) {
+                if (i == draw.drawBuffers.size()
+                        || !draw.drawModes.get(i).equals(draw.drawModes.get(runStart))) {
+                    addDraw(draw.format, draw.drawModes.get(runStart),
+                            new ArrayList<>(draw.drawBuffers.subList(runStart, i)));
+                    runStart = i;
+                }
+            }
         }
         return this;
     }

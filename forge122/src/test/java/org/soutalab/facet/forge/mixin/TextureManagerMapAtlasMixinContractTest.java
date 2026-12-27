@@ -1,7 +1,12 @@
 package org.soutalab.facet.forge.mixin;
 
 import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.util.ResourceLocation;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.frame.MapAtlasWiring;
+import org.soutalab.facet.forge.MapAtlasDrawSeat;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.lang.reflect.Method;
@@ -41,6 +46,11 @@ class TextureManagerMapAtlasMixinContractTest {
                 false, TextureManagerMapAtlasMixinContractTest.class.getClassLoader());
     }
 
+    @AfterEach
+    void clearLifecycleState() {
+        MapAtlasDrawSeat.resetAll();
+    }
+
     @Test
     void handlerMatchesTheVanillaDescriptorExactly() throws Exception {
         Method handler;
@@ -59,6 +69,20 @@ class TextureManagerMapAtlasMixinContractTest {
         assertTrue(Modifier.isPrivate(handler.getModifiers()),
                 "the injector handler is a member the mixin introduces and must be private");
         assertEquals(void.class, handler.getReturnType());
+
+        Method deleteHandler;
+        try {
+            deleteHandler = mixinClass().getDeclaredMethod("facet$unregisterDeletedMapTexture",
+                    ResourceLocation.class, CallbackInfo.class);
+        } catch (NoSuchMethodException wrongDescriptor) {
+            fail("facet$unregisterDeletedMapTexture must declare (ResourceLocation, "
+                    + "CallbackInfo) — the exact descriptor of "
+                    + "TextureManager.deleteTexture / func_147645_c");
+            return;
+        }
+        assertTrue(Modifier.isPrivate(deleteHandler.getModifiers()),
+                "the deleteTexture handler is a member the mixin introduces and must be private");
+        assertEquals(void.class, deleteHandler.getReturnType());
     }
 
     @Test
@@ -99,5 +123,74 @@ class TextureManagerMapAtlasMixinContractTest {
                 "a mixed ASCII/non-ASCII digit id is not canonical either");
         assertEquals(-1, parseMapId.invoke(null, "map_ 42"));
         assertEquals(-1, parseMapId.invoke(null, "map_42 "));
+        // Production MapItemRenderer names: "map/" + mapData.mapName, where
+        // mapData.mapName is "map_<id>". The same canonical digit rules apply.
+        assertEquals(0, parseMapId.invoke(null, "map/map_0"));
+        assertEquals(42, parseMapId.invoke(null, "map/map_42"));
+        assertEquals(7, parseMapId.invoke(null, "map/map_007"),
+                "leading zeros stay read as written for production names too");
+        assertEquals(Integer.MAX_VALUE, parseMapId.invoke(null, "map/map_2147483647"));
+        assertEquals(-1, parseMapId.invoke(null, "map/map_-1"));
+        assertEquals(-1, parseMapId.invoke(null, "map/map_"));
+        assertEquals(-1, parseMapId.invoke(null, "map/map_x"));
+        assertEquals(-1, parseMapId.invoke(null, "map/map_2147483648"));
+        assertEquals(-1, parseMapId.invoke(null, "map/map_+42"));
+        assertEquals(-1, parseMapId.invoke(null, "map/map_-0"));
+        assertEquals(-1, parseMapId.invoke(null, "map/map_\u0664\u0662"));
+        assertEquals(-1, parseMapId.invoke(null, "map/map_4\u0662"));
+        assertEquals(-1, parseMapId.invoke(null, "map/map/map_42"));
+        assertEquals(-1, parseMapId.invoke(null, "map/lightMap"));
+        assertEquals(-1, parseMapId.invoke(null, "map/map_ 42"));
+        assertEquals(-1, parseMapId.invoke(null, "map/map_42 "));
+    }
+
+    @Test
+    void productionNamingAndDeletionHelpersDriveTheAtlasWiring() throws Exception {
+        Method register = mixinClass().getDeclaredMethod(
+                "facet$registerNamedMapTexture", String.class, int.class);
+        assertTrue(Modifier.isPrivate(register.getModifiers()),
+                "facet$registerNamedMapTexture is introduced by the mixin and must be private");
+        assertTrue(Modifier.isStatic(register.getModifiers()));
+        register.setAccessible(true);
+
+        Method unregister = mixinClass().getDeclaredMethod(
+                "facet$unregisterDeletedTextureId", int.class);
+        assertTrue(Modifier.isPrivate(unregister.getModifiers()),
+                "facet$unregisterDeletedTextureId is introduced by the mixin and must be private");
+        assertTrue(Modifier.isStatic(unregister.getModifiers()));
+        unregister.setAccessible(true);
+
+        MapAtlasWiring wiring = MapAtlasWiring.shared();
+        wiring.clear();
+        int[] tile = new int[128 * 128];
+
+        // The hook's naming adapter takes the production "map/map_<id>" form.
+        register.invoke(null, "map/map_7", 41);
+        assertEquals(7, wiring.mapOfTexture(41));
+        assertEquals(0, wiring.onMapPixels(41, tile, 128, 128));
+        assertEquals(0, wiring.slotForTexture(41));
+
+        register.invoke(null, "lightMap", 99);
+        assertEquals(-1, wiring.mapOfTexture(99),
+                "another dynamic texture keeps the vanilla path");
+
+        // Deleting a non-map texture leaves the map atlas alone.
+        unregister.invoke(null, 99);
+        assertEquals(7, wiring.mapOfTexture(41));
+
+        // Deleting the map texture drops its registration, slot and dirty tile.
+        unregister.invoke(null, 41);
+        assertEquals(-1, wiring.mapOfTexture(41));
+        assertEquals(-1, wiring.slotForTexture(41));
+        assertEquals(-1, wiring.atlas().slotOf(7));
+        assertTrue(wiring.drainUploads().isEmpty(),
+                "a deleted map's pending tile upload must not survive");
+
+        // A re-created map texture re-registers fresh and takes a slot on first pixels.
+        register.invoke(null, "map/map_7", 42);
+        assertEquals(7, wiring.mapOfTexture(42));
+        assertEquals(-1, wiring.slotForTexture(42));
+        assertEquals(0, wiring.onMapPixels(42, tile, 128, 128));
+        assertEquals(0, wiring.slotForTexture(42));
     }
 }

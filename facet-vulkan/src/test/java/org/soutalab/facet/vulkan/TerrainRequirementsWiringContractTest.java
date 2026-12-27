@@ -143,13 +143,13 @@ class TerrainRequirementsWiringContractTest {
     @Test
     void packAccessPushesTheCompiledRequirementsAtEverySupplySeat() throws IOException {
         String access = read(PACK_ACCESS);
-        assertEquals(3, occurrences(access, "terrainPrograms().vertexRequirements()"),
-                "activation, option recompile and dimension re-supply each push the compiled union");
-        assertEquals(4, occurrences(access, "FacetTerrainDriver.setPackVertexRequirements("),
-                "the three pushes plus the one clear inside clearTerrainPackSeats");
+        assertEquals(4, occurrences(access, "terrainPrograms().vertexRequirements()"),
+                "activation, option recompile, dimension re-supply and failed-dimension recovery each push the compiled union");
+        assertEquals(5, occurrences(access, "FacetTerrainDriver.setPackVertexRequirements("),
+                "the four pushes plus the one clear inside clearTerrainPackSeats");
         assertEquals(1, occurrences(access, "FacetTerrainDriver.setPackVertexRequirements(null);"),
                 "the clear hands null (the no-pack form) to the driver seat");
-        assertEquals(4, occurrences(access, "clearTerrainPackSeats();"),
+        assertEquals(5, occurrences(access, "clearTerrainPackSeats();"),
                 "every path that leaves the runtime with no active pack clears the seats");
     }
 

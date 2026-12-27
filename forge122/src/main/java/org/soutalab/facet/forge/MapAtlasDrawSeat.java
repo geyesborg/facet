@@ -87,12 +87,34 @@ public final class MapAtlasDrawSeat {
         }
     }
 
-    /** Drops the atlas texture (resource reload): the next draw recreates it. */
+    /** Drops the atlas texture (all loaded maps cleared): the next draw recreates it. */
     public static synchronized void reset() {
-        if (atlasTexture != null) {
-            atlasTexture.deleteGlTexture();
-            atlasTexture = null;
-            atlasEdge = -1;
+        DynamicTexture stale = atlasTexture;
+        // Drop the references before the GL delete so a failed delete cannot
+        // leave a half-dead texture cached for the next draw to reuse.
+        atlasTexture = null;
+        atlasEdge = -1;
+        if (stale != null) {
+            stale.deleteGlTexture();
         }
+    }
+
+    /**
+     * World unload (#6655): drops every map registration, slot, queued
+     * upload, scheduler/draw-consumer state and the shared atlas texture.
+     * Called from {@code MapItemRenderer.clearLoadedMaps} at RETURN, after
+     * that method has deleted every loaded map's dynamic texture through
+     * {@code TextureManager.deleteTexture} (whose hook drops each map's
+     * identity and slot); the next map draw re-registers fresh textures and
+     * recreates the atlas from empty tiles. Resource reload does not call
+     * this: {@code TextureManager.onResourceManagerReload} only invokes
+     * {@code DynamicTexture.loadTexture}, which is empty, so live map
+     * textures and their atlas slots stay valid across a reload.
+     * Synchronized on the seat so no map draw can observe the reset
+     * half-applied.
+     */
+    public static synchronized void resetAll() {
+        MapAtlasWiring.shared().clear();
+        reset();
     }
 }

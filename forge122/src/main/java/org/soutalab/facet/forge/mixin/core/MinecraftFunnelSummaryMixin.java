@@ -6,19 +6,23 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.soutalab.facet.forge.FacetWorldCaches;
 import org.soutalab.facet.impl.FacetLightCache;
 
 /**
- * Prints the combined-light funnel's final summary when a world is exited.
+ * Runs the world-exit funnel summary and the world-boundary cache reset when a client
+ * world is loaded or unloaded.
  * <p>
  * Both {@code loadWorld} overloads are hooked at their head, in the same shape as
- * {@link MinecraftWorldAssignedWatchMixin}, and only a {@code null} world acts: assigning a
- * world is not an exit, while disconnect and the game's own shutdown sequence both hand
- * {@code null} in. The print has to happen from inside the game like this - the funnel's
- * counters used to be printed only by a JVM shutdown hook, and in the validation harness the
- * captured console is already torn down by hook time, so the final values a leg reads
- * (item 430's {@code funnelRaised} among them) never arrived. See
- * {@link FacetLightCache#printFunnelSummaryOnWorldExit()} for the once-per-world guard.
+ * {@link MinecraftWorldAssignedWatchMixin}. On a {@code null} world the combined-light
+ * funnel's final summary is printed (see
+ * {@link FacetLightCache#printFunnelSummaryOnWorldExit()} for the once-per-world guard);
+ * this exit print is the in-game outlet that replaced the JVM shutdown hook, whose output
+ * never reached the validation harness's captured console (item 430's
+ * {@code funnelRaised} among them). Every load - a switch to a non-null world and the
+ * null exit alike - also resets the process-wide world caches, so no old
+ * {@code WorldClient} is retained and no old-world answer survives into the next world
+ * even if the RenderGlobal boundary seat did not run.
  */
 @Mixin(Minecraft.class)
 public abstract class MinecraftFunnelSummaryMixin {
@@ -28,6 +32,7 @@ public abstract class MinecraftFunnelSummaryMixin {
         if (world == null) {
             FacetLightCache.printFunnelSummaryOnWorldExit();
         }
+        FacetWorldCaches.resetWorldState();
     }
 
     @Inject(method = "func_71353_a", at = @At("HEAD"), require = 0)
@@ -35,5 +40,6 @@ public abstract class MinecraftFunnelSummaryMixin {
         if (world == null) {
             FacetLightCache.printFunnelSummaryOnWorldExit();
         }
+        FacetWorldCaches.resetWorldState();
     }
 }

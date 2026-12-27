@@ -3,6 +3,7 @@ package org.soutalab.facet.forge.terrain;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.lang.foreign.Arena;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -13,6 +14,9 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -84,6 +88,53 @@ class FreshnessSupplementContractTest {
                         + " frame's draws see the indices the drain registered");
         assertEquals(2, occurrences(driver, "pushTextureCellTableIfGrown();"),
                 "the push has exactly two call sites: ensureBuildSide and post-drain");
+    }
+
+    /**
+     * Issue #6827: cancellation completes the future immediately, but the build's
+     * snapshot release must wait for the worker to stop reading it. Block the mesher
+     * after preMesh, cancel while it is entered, and prove the release hook has not
+     * run and the snapshot cannot be acquired by the next build; after the latch opens
+     * the hook runs exactly once and the snapshot is back in the pool.
+     */
+    @Test
+    void cancelledBuildReleasesSnapshotOnlyAfterTheWorkerStopsUsingIt() throws Exception {
+        LatchData data = new LatchData();
+        WorldSectionSnapshot snapshot = data.snapshot();
+        try (TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2)) {
+            java.util.concurrent.atomic.AtomicInteger preMeshRuns =
+                    new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicInteger releases =
+                    new java.util.concurrent.atomic.AtomicInteger();
+            CountDownLatch released = new CountDownLatch(1);
+            CompletableFuture<MeshBuffers> inFlight = scheduler.build(
+                    snapshot, data, MesherOptions.PACK_OFF,
+                    () -> preMeshRuns.incrementAndGet(),
+                    () -> {
+                        releases.incrementAndGet();
+                        scheduler.releaseSnapshot(snapshot);
+                        released.countDown();
+                    });
+            assertTrue(data.entered.await(30, TimeUnit.SECONDS),
+                    "the mesher was entered after preMesh");
+            assertEquals(1, preMeshRuns.get(), "preMesh ran before the mesher blocked");
+            assertTrue(inFlight.cancel(false), "the running build accepts the cancel");
+            assertFalse(released.await(100, TimeUnit.MILLISECONDS),
+                    "cancellation completed the future but must not run the release hook");
+            assertEquals(0, releases.get(), "no release while the worker is still meshing");
+            WorldSectionSnapshot probe = scheduler.acquireSnapshot();
+            assertNotSame(snapshot, probe,
+                    "the in-flight snapshot is not handed to a new build before the worker releases it");
+            data.release.countDown();
+            assertTrue(released.await(30, TimeUnit.SECONDS),
+                    "the worker's finally releases the snapshot once it finishes");
+            awaitIdle(scheduler);
+            assertEquals(1, releases.get(), "the release hook ran exactly once");
+            assertSame(snapshot, scheduler.acquireSnapshot(),
+                    "the released snapshot is reusable from the pool");
+            scheduler.releaseSnapshot(snapshot);
+            scheduler.releaseSnapshot(probe);
+        }
     }
 
     /** F-7: a build cancelled while its supplier is meshing returns its buffers. */
@@ -207,6 +258,138 @@ class FreshnessSupplementContractTest {
             assertSame(pooled, again,
                     "the running build's buffers came back when its completion was refused");
             scheduler.releaseBuffers(again);
+        }
+    }
+
+    @Test
+    void staleBuildDoesNotStageIntoNewBackendAfterBackendChange() throws Exception {
+        try (Arena arena = Arena.ofConfined()) {
+            org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool poolA = stagingPool(arena, 0xA1L);
+            org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool poolB = stagingPool(arena, 0xB2L);
+            org.soutalab.facet.vulkan.FacetBackend backendA = new StagingBackend(poolA);
+            org.soutalab.facet.vulkan.FacetBackend backendB = new StagingBackend(poolB);
+            org.soutalab.facet.vulkan.FacetBackend previous =
+                    org.soutalab.facet.vulkan.FacetBackends.current();
+            org.soutalab.facet.vulkan.FacetBackends.install(backendA);
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            FacetTerrainDriver driver = new FacetTerrainDriver();
+            try (TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2)) {
+                java.util.function.Consumer<MeshBuffers> stager =
+                        driver.stagingConsumerForIssue(backendA, 0, 0);
+                CompletableFuture<MeshBuffers> build = scheduler.build(
+                        stoneSnapshot(), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                        () -> {
+                            entered.countDown();
+                            try {
+                                release.await(30, TimeUnit.SECONDS);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        },
+                        null, stager);
+                assertTrue(entered.await(30, TimeUnit.SECONDS));
+                org.soutalab.facet.vulkan.FacetBackends.install(backendB);
+                release.countDown();
+                MeshBuffers out = build.get(30, TimeUnit.SECONDS);
+                assertNull(out.stagedUpload(),
+                        "a build issued for backend A must not stage into backend B");
+                assertEquals(0L, poolA.acquireCount(), "backend A's pool is untouched after the switch");
+                assertEquals(0L, poolB.acquireCount(), "backend B's pool never sees the stale build");
+                scheduler.releaseBuffers(out);
+            } finally {
+                release.countDown();
+                org.soutalab.facet.vulkan.FacetBackends.install(previous);
+                poolA.close();
+                poolB.close();
+            }
+        }
+    }
+
+    @Test
+    void staleBuildDoesNotStageAfterGeometryEpochAdvancesOnSameBackend() throws Exception {
+        try (Arena arena = Arena.ofConfined()) {
+            org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool pool = stagingPool(arena, 0xC3L);
+            org.soutalab.facet.vulkan.FacetBackend backend = new StagingBackend(pool);
+            org.soutalab.facet.vulkan.FacetBackend previous =
+                    org.soutalab.facet.vulkan.FacetBackends.current();
+            org.soutalab.facet.vulkan.FacetBackends.install(backend);
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            FacetTerrainDriver driver = new FacetTerrainDriver();
+            try (TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2)) {
+                java.util.function.Consumer<MeshBuffers> stager =
+                        driver.stagingConsumerForIssue(backend, 0, 0);
+                CompletableFuture<MeshBuffers> build = scheduler.build(
+                        stoneSnapshot(), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                        () -> {
+                            entered.countDown();
+                            try {
+                                release.await(30, TimeUnit.SECONDS);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        },
+                        null, stager);
+                assertTrue(entered.await(30, TimeUnit.SECONDS));
+                driver.reload();
+                release.countDown();
+                MeshBuffers out = build.get(30, TimeUnit.SECONDS);
+                assertNull(out.stagedUpload(),
+                        "a build issued before reload must not stage after the geometry epoch moves");
+                assertEquals(0L, pool.acquireCount(), "the reloaded epoch rejects the stale build");
+                scheduler.releaseBuffers(out);
+            } finally {
+                release.countDown();
+                org.soutalab.facet.vulkan.FacetBackends.install(previous);
+                pool.close();
+            }
+        }
+    }
+
+    private static org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool stagingPool(
+            Arena arena, long bufferHandle) {
+        return org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool.overMemory(
+                bufferHandle, arena.allocate(2L * 65536L, 8L), 65536L, 2, () -> {
+                });
+    }
+
+    private static WorldSectionSnapshot stoneSnapshot() {
+        WorldSectionSnapshot snap = new WorldSectionSnapshot();
+        snap.fill(0, 0, 0);
+        java.util.Arrays.fill(snap.skyLight(), (byte) 15);
+        snap.states()[WorldSectionSnapshot.index(8, 8, 8)] = 1;
+        return snap;
+    }
+
+    private static final class StagingBackend implements org.soutalab.facet.vulkan.FacetBackend {
+        private final org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool pool;
+
+        StagingBackend(org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool pool) {
+            this.pool = pool;
+        }
+
+        @Override
+        public String getName() {
+            return "staging-contract-test";
+        }
+
+        @Override
+        public void updateTimings() {
+        }
+
+        @Override
+        public String getTransferQueueDebugString() {
+            return "";
+        }
+
+        @Override
+        public void delete() {
+        }
+
+        @Override
+        public org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool facet$lane1StagingPool() {
+            return pool;
         }
     }
 

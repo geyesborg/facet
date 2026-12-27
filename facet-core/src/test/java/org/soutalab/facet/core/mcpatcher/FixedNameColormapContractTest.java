@@ -115,8 +115,12 @@ class FixedNameColormapContractTest {
 
         McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
 
+        // redstone.png is a known fixed-name colormap without a
+        // consumer (#5683) and is named as such; only the nested
+        // orphan stays in the unreferenced bucket.
         assertEquals(List.of(
-                "unreferenced colormap PNGs (assets/minecraft/optifine/colormap/) x2"),
+                "fixed-name colormap redstone.png (assets/minecraft/optifine/colormap/) x1",
+                "unreferenced colormap PNGs (assets/minecraft/optifine/colormap/) x1"),
                 r.unsupported());
         assertEquals("assets/minecraft/optifine/colormap/grass.png",
                 r.index().customColors().fixedNamePalettePath(CustomColors.Channel.GRASS),
@@ -145,9 +149,10 @@ class FixedNameColormapContractTest {
                 "the canonical lowercase spelling wins when both ship");
         // The consumed/shadowed fixed names are not warned about,
         // including the uppercase-stem FOLIAGE.PNG shadowed by the
-        // canonical spelling; only the orphan is reported.
+        // canonical spelling; redstone.PNG is named as a fixed-name
+        // colormap without a consumer (#5683).
         assertEquals(List.of(
-                "unreferenced colormap PNGs (assets/minecraft/optifine/colormap/) x1"),
+                "fixed-name colormap redstone.png (assets/minecraft/optifine/colormap/) x1"),
                 r.unsupported());
     }
 

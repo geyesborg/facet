@@ -76,6 +76,20 @@ public final class CommandBuffer {
         writeInt(cap);
     }
 
+    public void writeEnablei(int cap, int index) {
+        ensureCapacity(12);
+        writeInt(GLCommand.ENABLE_I);
+        writeInt(cap);
+        writeInt(index);
+    }
+
+    public void writeDisablei(int cap, int index) {
+        ensureCapacity(12);
+        writeInt(GLCommand.DISABLE_I);
+        writeInt(cap);
+        writeInt(index);
+    }
+
     public void writeClear(int mask) {
         ensureCapacity(8);
         writeInt(GLCommand.CLEAR);
@@ -275,6 +289,16 @@ public final class CommandBuffer {
         writeInt(dstAlpha);
     }
 
+    public void writeBlendFuncSeparatei(int buf, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        ensureCapacity(24);
+        writeInt(GLCommand.BLEND_FUNC_SEPARATE_I);
+        writeInt(buf);
+        writeInt(srcRgb);
+        writeInt(dstRgb);
+        writeInt(srcAlpha);
+        writeInt(dstAlpha);
+    }
+
     public void writePixelStorei(int pname, int param) {
         ensureCapacity(12);
         writeInt(GLCommand.PIXEL_STORE_I);
@@ -300,6 +324,16 @@ public final class CommandBuffer {
     public void writeColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
         ensureCapacity(20);
         writeInt(GLCommand.COLOR_MASK);
+        writeInt(red ? 1 : 0);
+        writeInt(green ? 1 : 0);
+        writeInt(blue ? 1 : 0);
+        writeInt(alpha ? 1 : 0);
+    }
+
+    public void writeColorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
+        ensureCapacity(24);
+        writeInt(GLCommand.COLOR_MASK_I);
+        writeInt(index);
         writeInt(red ? 1 : 0);
         writeInt(green ? 1 : 0);
         writeInt(blue ? 1 : 0);
@@ -811,7 +845,7 @@ public final class CommandBuffer {
     public void writeDrawBuffers(int count, int buffer) {
         ensureCapacity(DRAW_BUFFERS_SIZE);
         writeInt(GLCommand.DRAW_BUFFERS);
-        writeInt(count);
+        writeInt(Math.max(0, Math.min(count, MAX_DRAW_BUFFERS)));
         writeInt(buffer);
         for (int i = 1; i < MAX_DRAW_BUFFERS; i++) {
             writeInt(0);
@@ -821,12 +855,14 @@ public final class CommandBuffer {
     public void writeDrawBuffers(int count, IntBuffer bufs) {
         ensureCapacity(DRAW_BUFFERS_SIZE);
         writeInt(GLCommand.DRAW_BUFFERS);
-        writeInt(count);
+        final int clamped = Math.max(0, Math.min(count, MAX_DRAW_BUFFERS));
+        final int written = Math.min(clamped, bufs.remaining());
+        writeInt(clamped);
         final int pos = bufs.position();
-        for (int i = 0; i < count && i < MAX_DRAW_BUFFERS; i++) {
+        for (int i = 0; i < written; i++) {
             writeInt(bufs.get(pos + i));
         }
-        for (int i = count; i < MAX_DRAW_BUFFERS; i++) {
+        for (int i = written; i < MAX_DRAW_BUFFERS; i++) {
             writeInt(0);
         }
     }

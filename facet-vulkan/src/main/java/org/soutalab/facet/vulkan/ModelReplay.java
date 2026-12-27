@@ -270,6 +270,11 @@ final class ModelReplay {
                 return true;
             }
             int[] state = b.facet$captureState();
+            if (state == null) {
+                // The live blend state cannot be expressed by the immediate pipeline; refuse this draw instead of
+                // replaying it with a substituted factor.
+                return facet$refuseUnsupportedBlendState(listId);
+            }
             long key = b.facet$stateKey(VulkanImmediateFormats.ITEM, state);
             // The guard may have proved the versions and skipped the state, the colour and the affine: the tuple this
             // replay is about to record must still carry *this* replay's bytes. The version it stores was read before
@@ -355,6 +360,22 @@ final class ModelReplay {
             // attacking, or whether its drawn packet is all the frame pays for.
             if (b.BATCH_TIMINGS) b.modelStats.noteEnqueue(System.nanoTime() - modelEnqueueStart);
         }
+    }
+
+    /**
+     * Counts and names one model replay refused because its live blend state cannot be expressed.
+     * <p>
+     * Package-private so the refusal's counter and message can be exercised without a device; the capture that
+     * returned {@code null} has already left {@link Lane2ImmediateRecorder#facet$stateRefusalReason()} naming the
+     * unsupported input.
+     *
+     * @return always false, so the caller can return the refusal directly
+     */
+    boolean facet$refuseUnsupportedBlendState(int listId) {
+        b.modelDrawRefusals++;
+        b.modelLastRefusal = "unsupported GL blend state for list " + listId + " ("
+                + b.facet$stateRefusalReason() + ")";
+        return false;
     }
 
     /**
@@ -1250,12 +1271,22 @@ final class ModelReplay {
             if (kept > 0) {
                 out.append(" <- ");
             }
-            String simple = owner.substring(owner.lastIndexOf('.') + 1);
-            out.append(simple).append('.').append(frame.getMethodName());
+            appendSimpleClassName(out, owner);
+            out.append('.').append(frame.getMethodName());
             if (++kept == 10) {
                 break;
             }
         }
         return kept == 0 ? "[none]" : out.toString();
+    }
+
+    /**
+     * Appends {@code className}'s simple name (everything after its last dot, the whole
+     * name when it has none) to {@code out} from bounds, instead of copying it with
+     * {@code substring} first: {@link #facet$gameCaller()} does this for up to ten frames
+     * of each bounded missing-list line, and the line's builder is already there.
+     */
+    static void appendSimpleClassName(StringBuilder out, String className) {
+        out.append(className, className.lastIndexOf('.') + 1, className.length());
     }
 }

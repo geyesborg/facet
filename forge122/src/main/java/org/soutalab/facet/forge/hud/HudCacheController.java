@@ -424,6 +424,16 @@ public final class HudCacheController {
     private final HudBarOffsets barOffsets = new HudBarOffsets();
     private final VanillaHudFingerprint fingerprint = new VanillaHudFingerprint();
     private final VanillaHudFingerprint.Fields fields = new VanillaHudFingerprint.Fields();
+    /** Controller-owned potion scratch, reused across frames; render-thread only. */
+    private int[] potionIdsScratch = new int[VanillaHudFingerprint.POTION_SLOTS];
+    private int[] potionAmpsScratch = new int[VanillaHudFingerprint.POTION_SLOTS];
+    /** Cached {@link ScaledResolution}, rebuilt only when its inputs change; render-thread only. */
+    private ScaledResolution cachedResolution;
+    private Minecraft cachedResolutionMc;
+    private int cachedResolutionDisplayWidth = -1;
+    private int cachedResolutionDisplayHeight = -1;
+    private int cachedResolutionGuiScale = Integer.MIN_VALUE;
+    private boolean cachedResolutionUnicode;
 
     private boolean active;
     /** A later listener cancelled Pre(ALL): Forge skipped the whole overlay this frame. */
@@ -1037,6 +1047,17 @@ public final class HudCacheController {
         }
     }
 
+    /**
+     * Releases the client world reference held for structural-change detection.
+     * Called at every client world boundary and when a frame observes no world, so
+     * leaving a world (disconnect, dimension switch, shutdown) cannot pin the old
+     * {@code WorldClient} (or keep its dimension bit) until the next join.
+     */
+    public void resetWorldState() {
+        this.lastWorld = null;
+        this.lastDimension = Integer.MIN_VALUE;
+    }
+
     /** Frame head, called from GuiIngameMixin at the head of func_175180_a. */
     public void frameHead() {
         this.active = false;
@@ -1064,6 +1085,11 @@ public final class HudCacheController {
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
+        if (mc == null || mc.world == null) {
+            // No client world on this frame: record the unload so the retired
+            // WorldClient cannot stay pinned behind a bypass return.
+            resetWorldState();
+        }
         if (mc == null || mc.player == null || mc.world == null || mc.ingameGUI == null) {
             return;
         }
@@ -1085,7 +1111,7 @@ public final class HudCacheController {
         HudCacheRuntime.noteNotRiding();
         this.active = true;
         beginHotbarTransitionFrame();
-        ScaledResolution resolution = new ScaledResolution(mc);
+        ScaledResolution resolution = scaledResolution(mc);
         int width = resolution.getScaledWidth();
         int height = resolution.getScaledHeight();
         int fbWidth = mc.displayWidth > 0 ? mc.displayWidth : width;
@@ -1135,6 +1161,31 @@ public final class HudCacheController {
         }
 
         HudCacheRuntime.onFrameHead(fbWidth, fbHeight, CAPTURE_SLOT_COUNT);
+    }
+
+    /**
+     * The frame's {@link ScaledResolution}, rebuilt only when one of the inputs the
+     * vanilla constructor reads changes: the Minecraft instance, display dimensions,
+     * GUI scale, or Unicode font state. Render-thread only; a cached instance is never
+     * reused across Minecraft instances.
+     */
+    private ScaledResolution scaledResolution(Minecraft mc) {
+        int guiScale = mc.gameSettings.guiScale;
+        boolean unicode = mc.isUnicode();
+        if (this.cachedResolution == null
+                || this.cachedResolutionMc != mc
+                || this.cachedResolutionDisplayWidth != mc.displayWidth
+                || this.cachedResolutionDisplayHeight != mc.displayHeight
+                || this.cachedResolutionGuiScale != guiScale
+                || this.cachedResolutionUnicode != unicode) {
+            this.cachedResolution = new ScaledResolution(mc);
+            this.cachedResolutionMc = mc;
+            this.cachedResolutionDisplayWidth = mc.displayWidth;
+            this.cachedResolutionDisplayHeight = mc.displayHeight;
+            this.cachedResolutionGuiScale = guiScale;
+            this.cachedResolutionUnicode = unicode;
+        }
+        return this.cachedResolution;
     }
 
     /** Frame tail, called from GuiIngameMixin at the return of func_175180_a. */
@@ -1211,31 +1262,8 @@ public final class HudCacheController {
                 f.slotGlint[slot] = glint;
             }
         }
-        java.util.Arrays.fill(f.potionId, 0);
-        java.util.Arrays.fill(f.potionAmplifier, 0);
-        Collection<PotionEffect> effects = player.getActivePotionEffects();
-        int[] ids = new int[effects.size()];
-        int[] amps = new int[effects.size()];
-        int n = 0;
-        for (PotionEffect effect : effects) {
-            ids[n] = net.minecraft.potion.Potion.getIdFromPotion(effect.getPotion());
-            amps[n] = effect.getAmplifier();
-            n++;
-        }
-        // Order-independent: sort by id so the same set in another iteration order reads unchanged.
-        for (int i = 0; i < n; i++) {
-            for (int j = i + 1; j < n; j++) {
-                if (ids[j] < ids[i]) {
-                    int t = ids[i]; ids[i] = ids[j]; ids[j] = t;
-                    t = amps[i]; amps[i] = amps[j]; amps[j] = t;
-                }
-            }
-        }
-        for (int i = 0; i < Math.min(n, VanillaHudFingerprint.POTION_SLOTS); i++) {
-            f.potionId[i] = ids[i];
-            f.potionAmplifier[i] = amps[i];
-        }
-        f.scoreboardSignature = scoreboardSignature(mc);
+        fillPotionSignature(player.getActivePotionEffects());
+        f.scoreboardSignature = scoreboardSignature(mc.world.getScoreboard());
         net.minecraft.entity.Entity riding = player.getRidingEntity();
         f.mountHealthTimes100 = riding instanceof net.minecraft.entity.EntityLivingBase living
                 ? Math.round(living.getHealth() * 100.0f) : -1;
@@ -1253,8 +1281,73 @@ public final class HudCacheController {
         f.modeBits = mode;
     }
 
-    private static int scoreboardSignature(Minecraft mc) {
-        Scoreboard board = mc.world.getScoreboard();
+    /**
+     * Fills the potion signature from the controller-owned scratch arrays, cleared
+     * and copied prefix-first into {@link #fields}. Render-thread only; steady-state
+     * frames allocate nothing, while a larger effect set grows the scratch once.
+     */
+    void fillPotionSignature(Collection<PotionEffect> effects) {
+        VanillaHudFingerprint.Fields f = this.fields;
+        java.util.Arrays.fill(f.potionId, 0);
+        java.util.Arrays.fill(f.potionAmplifier, 0);
+        ensurePotionScratch(effects.size());
+        int[] ids = this.potionIdsScratch;
+        int[] amps = this.potionAmpsScratch;
+        int n = 0;
+        for (PotionEffect effect : effects) {
+            if (n == ids.length) {
+                ensurePotionScratch(n + 1);
+                ids = this.potionIdsScratch;
+                amps = this.potionAmpsScratch;
+            }
+            ids[n] = net.minecraft.potion.Potion.getIdFromPotion(effect.getPotion());
+            amps[n] = effect.getAmplifier();
+            n++;
+        }
+        // Order-independent: sort by id so the same set in another iteration order reads unchanged.
+        for (int i = 0; i < n; i++) {
+            for (int j = i + 1; j < n; j++) {
+                if (ids[j] < ids[i]) {
+                    int t = ids[i]; ids[i] = ids[j]; ids[j] = t;
+                    t = amps[i]; amps[i] = amps[j]; amps[j] = t;
+                }
+            }
+        }
+        int copy = Math.min(n, VanillaHudFingerprint.POTION_SLOTS);
+        for (int i = 0; i < copy; i++) {
+            f.potionId[i] = ids[i];
+            f.potionAmplifier[i] = amps[i];
+        }
+    }
+
+    /**
+     * Grows the controller-owned potion scratch to at least {@code needed} pairs,
+     * copying the existing prefix so a mid-iteration grow keeps entries already
+     * written. It never shrinks, keeping steady-state frames allocation-free.
+     * Render-thread only.
+     */
+    private void ensurePotionScratch(int needed) {
+        if (needed <= this.potionIdsScratch.length) {
+            return;
+        }
+        int capacity = this.potionIdsScratch.length;
+        while (capacity < needed) {
+            capacity = capacity < 8 ? 8 : capacity << 1;
+        }
+        int[] ids = new int[capacity];
+        int[] amps = new int[capacity];
+        System.arraycopy(this.potionIdsScratch, 0, ids, 0, this.potionIdsScratch.length);
+        System.arraycopy(this.potionAmpsScratch, 0, amps, 0, this.potionAmpsScratch.length);
+        this.potionIdsScratch = ids;
+        this.potionAmpsScratch = amps;
+    }
+
+    /**
+     * Folds the sidebar scoreboard into its signature in one pass, without the
+     * per-frame value/entry arrays. Order, objective identity, score values, and
+     * null-name handling match {@link VanillaHudFingerprint#foldScoreboard}.
+     */
+    static int scoreboardSignature(Scoreboard board) {
         if (board == null) {
             return 0;
         }
@@ -1263,14 +1356,14 @@ public final class HudCacheController {
             return 0;
         }
         Collection<Score> scores = board.getSortedScores(sidebar);
-        int[] values = new int[scores.size()];
-        int[] entries = new int[scores.size()];
-        int i = 0;
+        int folded = VanillaHudFingerprint.foldScoreboardStart(
+                System.identityHashCode(sidebar.getName()), scores.size());
         for (Score score : scores) {
-            values[i] = score.getScorePoints();
-            entries[i] = score.getPlayerName() == null ? 0 : score.getPlayerName().hashCode();
-            i++;
+            String playerName = score.getPlayerName();
+            int entry = playerName == null ? 0 : playerName.hashCode();
+            folded = VanillaHudFingerprint.foldScoreboardEntry(folded,
+                    score.getScorePoints(), entry);
         }
-        return VanillaHudFingerprint.foldScoreboard(System.identityHashCode(sidebar.getName()), values, entries);
+        return folded;
     }
 }

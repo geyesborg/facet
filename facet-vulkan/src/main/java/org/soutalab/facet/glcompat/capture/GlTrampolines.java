@@ -312,7 +312,20 @@ public final class GlTrampolines {
         if (doubles) {
             return GlTrampolineDoubleI.class;
         }
+        if (intFloatSignature(args)) {
+            // The mixed int-then-float row needs the SAM whose parameters say so: the FFM upcall
+            // builds its FunctionDescriptor from the SAM's Java parameter types, so the all-float
+            // shape read the float reference from the first GP slot and the GL enum from an SSE slot.
+            return GlTrampolineIntFloatI.class;
+        }
         return floats ? GlTrampolineFloatI.class : GlTrampolineI.class;
+    }
+
+    /** Whether the row is the mixed (int, float) shape: glAlphaFunc, glFogf and glPixelStoref. */
+    private static boolean intFloatSignature(byte[] args) {
+        return args.length == 2
+                && args[0] == GlFunctionTable.A_INT
+                && args[1] == GlFunctionTable.A_FLOAT;
     }
 
     /** The signature's call interface itself, so the FFM binder can see the CIF the Callback descriptor wraps. */
@@ -402,6 +415,30 @@ public final class GlTrampolines {
         return descriptor;
     }
 
+    private static volatile Callback.Descriptor intFloatDescriptor;
+
+    /** The mixed int-then-float shape's descriptor, built on first use like {@link #uniformDescriptor()}. */
+    static Callback.Descriptor intFloatDescriptor() {
+        Callback.Descriptor descriptor = intFloatDescriptor;
+        if (descriptor == null) {
+            synchronized (GlTrampolines.class) {
+                descriptor = intFloatDescriptor;
+                if (descriptor == null) {
+                    descriptor = CallbackDescriptors.create(
+                            GlTrampolineIntFloatI.class,
+                            java.lang.invoke.MethodHandles.lookup(),
+                            apiCreateCIF(ffi_type_pointer, new FFIType[] {
+                                    ffi_type_sint32, ffi_type_float,
+                                    ffi_type_pointer, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer,
+                                    ffi_type_pointer, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer,
+                                    ffi_type_pointer, ffi_type_pointer }));
+                    intFloatDescriptor = descriptor;
+                }
+            }
+        }
+        return descriptor;
+    }
+
     private static volatile Callback.Descriptor double1Descriptor;
 
     /** The double shape's descriptor, built on first use like {@link #uniformDescriptor()}. */
@@ -436,6 +473,27 @@ public final class GlTrampolines {
         @Override
         default Callback.Descriptor getDescriptor() {
             return float4Descriptor();
+        }
+    }
+
+    /**
+     * The mixed upcall for a row whose first argument is an int and second a float: an x86-64 caller
+     * passes the int in a general-purpose register and the float in an SSE register, in that order.
+     * The FFM backend builds its upcall descriptor from this SAM's Java parameter types, so the order
+     * and types here must match the C signature; the libffi CIF carries the same int-then-float shape.
+     */
+    @FunctionalInterface
+    public interface GlTrampolineIntFloatI extends org.lwjgl.system.CallbackI {
+        long invoke(int a0, float a1, long a2, long a3, long a4, long a5, long a6, long a7,
+                long a8, long a9, long a10, long a11);
+
+        @Override
+        default void callback(long result, long args) {
+        }
+
+        @Override
+        default Callback.Descriptor getDescriptor() {
+            return intFloatDescriptor();
         }
     }
 
@@ -512,12 +570,12 @@ public final class GlTrampolines {
      * <p>
      * LWJGL 3.4.3's {@code Callback} casts the instance to the type its descriptor names, so one object has to satisfy
      * whichever interface the signature's descriptor was built with - the uniform long upcall for pointers and
-     * integers, and the float and double upcalls for the signatures whose arguments a caller passes in the SSE
-     * registers. The float and double entries convert to raw bits and hand them to the same dispatch, which is what
-     * the uniform upcall received before the descriptor carried a type at all.
+     * integers, the float, double and mixed int-then-float upcalls for the signatures whose arguments a caller passes
+     * in the SSE registers. The floating entries convert to raw bits and hand them to the same dispatch, which is
+     * what the uniform upcall received before the descriptor carried a type at all.
      */
     private static final class FacetGlTrampoline extends Callback
-            implements GlTrampolineI, GlTrampolineFloatI, GlTrampolineDoubleI {
+            implements GlTrampolineI, GlTrampolineFloatI, GlTrampolineDoubleI, GlTrampolineIntFloatI {
         private final int functionId;
         private final Dispatch dispatch;
         private final LegacyDispatch legacyDispatch;
@@ -561,6 +619,18 @@ public final class GlTrampolines {
                     Float.floatToRawIntBits(a0) & 0xFFFFFFFFL, Float.floatToRawIntBits(a1) & 0xFFFFFFFFL,
                     Float.floatToRawIntBits(a2) & 0xFFFFFFFFL, Float.floatToRawIntBits(a3) & 0xFFFFFFFFL,
                     a4, a5, a6, a7, 0L, 0L, 0L, 0L);
+        }
+
+        /** The mixed int/float entry: the int passes through slot 0, the float converts to raw bits in slot 1. */
+        @Override
+        public long invoke(int a0, float a1, long a2, long a3, long a4, long a5, long a6, long a7,
+                long a8, long a9, long a10, long a11) {
+            if (ENTRY_LOGGED.compareAndSet(false, true)) {
+                System.out.println("[Facet] GLSTUB entry=ffm (the int/float-argument upcall)");
+            }
+            return this.dispatch.invoke(this.functionId, a0,
+                    Float.floatToRawIntBits(a1) & 0xFFFFFFFFL,
+                    a2, a3, a4, a5, a6, a7, a8, a9, a10, a11);
         }
 
         /** The double-argument entry: one double, converted to raw bits for the uniform dispatch. */

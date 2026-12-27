@@ -1,6 +1,7 @@
 package org.soutalab.facet.forge.mcpatcher;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +49,13 @@ public final class CemRenderRuntime {
     // ModelRenderer strongly as a WeakHashMap value would pin the ModelBase key forever. Wrapping
     // each ModelRenderer in a WeakReference breaks the reference cycle while keeping live parts cached.
     private static final Map<ModelBase, Map<String, WeakReference<ModelRenderer>>> PART_CACHE = new WeakHashMap<>();
+    /**
+     * Bind location per loaded program, resolved once from the program's root sheet and
+     * dropped on every reload ({@link #invalidateAll()}). Weakly keyed by the immutable
+     * program instance: values are {@link ResourceLocation}s and never reference the
+     * program, so a program no longer held anywhere cannot be pinned by this cache.
+     */
+    private static final Map<CemProgram, ResourceLocation> SHEET_CACHE = new WeakHashMap<>();
 
     /** Bit per pose field written by CEM, in the order the fields are restored below. */
     private static final int MASK_ROTATION_POINT = 0b000000111;
@@ -69,6 +77,20 @@ public final class CemRenderRuntime {
 
     /** The program last applied to each model instance, for partial-coverage restoration. */
     private static final Map<ModelBase, CemProgram> MODEL_PROGRAM = new WeakHashMap<>();
+
+    /**
+     * One reusable render-context builder per active {@link #applyLocked} nesting depth, so a
+     * nested same-thread render (a model/entity getter re-entering the seat, or a render
+     * callback) never overwrites the context an outer evaluation is still using. Guarded by
+     * this class monitor, like {@link #applyLocked}; the frames hold only primitive values and
+     * the default random supplier, never an entity, model, or program.
+     */
+    private static final ArrayList<ContextFrame> CONTEXT_FRAMES = new ArrayList<>();
+    private static int contextDepth;
+
+    private static final class ContextFrame {
+        final CemRenderContext.Builder builder = CemRenderContext.builder();
+    }
 
     private record Baseline(
             float rotationPointX, float rotationPointY, float rotationPointZ,
@@ -116,8 +138,40 @@ public final class CemRenderRuntime {
         MODEL_PROGRAM.clear();
         STATES.clear();
         PART_CACHE.clear();
+        SHEET_CACHE.clear();
+        // Context frames cache no entity/model/program state; drop them only while no apply
+        // is active so a reentrant invalidateAll from a render callback cannot remove a frame
+        // its outer evaluation still owns.
+        if (contextDepth == 0) {
+            CONTEXT_FRAMES.clear();
+        }
         CemAdditiveGeometry.invalidateAll();
         CemAdapterRegistry.clearSharedAdapters();
+    }
+
+    private static ContextFrame acquireContextFrame() {
+        int depth = contextDepth;
+        ContextFrame frame;
+        if (depth == CONTEXT_FRAMES.size()) {
+            frame = new ContextFrame();
+            CONTEXT_FRAMES.add(frame);
+        } else {
+            frame = CONTEXT_FRAMES.get(depth);
+        }
+        contextDepth = depth + 1;
+        return frame;
+    }
+
+    private static void releaseContextFrame() {
+        contextDepth--;
+    }
+
+    /**
+     * Test seam: number of reusable context frames held for active render nesting depths.
+     * Repeated top-level renders keep one frame; nested renders add one frame per depth.
+     */
+    static synchronized int reusableContextFrameCount() {
+        return CONTEXT_FRAMES.size();
     }
 
     private static void snapshotBaseline(ModelRenderer renderer, int writtenMask) {
@@ -220,13 +274,35 @@ public final class CemRenderRuntime {
             return base;
         }
         CemProgram program = FacetCem.program(modelName);
-        String sheet = program == null ? null : program.resolvedTexturePath();
+        ResourceLocation sheet = sheetLocation(program);
+        return sheet == null ? base : sheet;
+    }
+
+    /**
+     * The bind location for {@code program}'s root sheet, or {@code null} when the program
+     * has no usable sheet or the resolved sheet is not an {@code assets/<domain>/<path>}
+     * shape. This runs per entity at {@code bindEntityTexture}, so the steady-state hit is
+     * a get-first probe that allocates nothing; the substrings and the
+     * {@link ResourceLocation} are built once per loaded program instance. Synchronized on
+     * this class, the same monitor {@link #invalidateAll()} clears the cache under.
+     */
+    static synchronized ResourceLocation sheetLocation(CemProgram program) {
+        if (program == null) {
+            return null;
+        }
+        ResourceLocation cached = SHEET_CACHE.get(program);
+        if (cached != null) {
+            return cached;
+        }
+        String sheet = program.resolvedTexturePath();
         int slash = sheetSlash(sheet);
         if (slash < 0) {
-            return base;
+            return null;
         }
-        return new ResourceLocation(sheet.substring("assets/".length(), slash),
+        ResourceLocation location = new ResourceLocation(sheet.substring("assets/".length(), slash),
                 sheet.substring(slash + 1));
+        SHEET_CACHE.put(program, location);
+        return location;
     }
 
     /**
@@ -350,43 +426,49 @@ public final class CemRenderRuntime {
             partialTicks = minecraft == null ? 0.0f : minecraft.getRenderPartialTicks();
         }
 
-        CemRenderContext ctx = CemRenderContext.builder()
-                .limbSwing(limbSwing)
-                .limbSpeed(limbSwingAmount)
-                .age(ageInTicks)
-                .headYaw(netHeadYaw)
-                .headPitch(headPitch)
-                .scale(scaleFactor)
-                .health(entity.getHealth())
-                .maxHealth(entity.getMaxHealth())
-                .hurtTime(entity.hurtTime)
-                .idleTime(entity.getIdleTime())
-                .moveForward(entity.moveForward)
-                .moveStrafing(entity.moveStrafing)
-                .partialTicks(partialTicks)
-                .revengeTime(entity.getRevengeTimer())
-                .swingProgress(entity.getSwingProgress(partialTicks))
-                .posX((float) entity.posX)
-                .posY((float) entity.posY)
-                .posZ((float) entity.posZ)
-                .isAlive(entity.isEntityAlive())
-                .isBurning(entity.isBurning())
-                .isChild(entity.isChild())
-                .isGlowing(entity.isGlowing())
-                .isHurt(entity.hurtTime > 0)
-                .isInLava(entity.isInLava())
-                .isInWater(entity.isInWater())
-                .isInvisible(entity.isInvisible())
-                .isOnGround(entity.onGround)
-                .isRidden(entity.isBeingRidden())
-                .isRiding(entity.isRiding())
-                .isSneaking(entity.isSneaking())
-                .isSprinting(entity.isSprinting())
-                .isWet(entity.isWet())
-                .totalWorldTime(entity.world == null ? 0L : entity.world.getTotalWorldTime())
-                .nowSeconds(System.nanoTime() / 1.0e9d)
-                .build();
-        program.updateAll(entry.state(), ctx);
+        ContextFrame frame = acquireContextFrame();
+        CemRenderContext ctx;
+        try {
+            CemRenderContext.Builder builder = frame.builder.reset();
+            builder.limbSwing(limbSwing)
+                    .limbSpeed(limbSwingAmount)
+                    .age(ageInTicks)
+                    .headYaw(netHeadYaw)
+                    .headPitch(headPitch)
+                    .scale(scaleFactor)
+                    .health(entity.getHealth())
+                    .maxHealth(entity.getMaxHealth())
+                    .hurtTime(entity.hurtTime)
+                    .idleTime(entity.getIdleTime())
+                    .moveForward(entity.moveForward)
+                    .moveStrafing(entity.moveStrafing)
+                    .partialTicks(partialTicks)
+                    .revengeTime(entity.getRevengeTimer())
+                    .swingProgress(entity.getSwingProgress(partialTicks))
+                    .posX((float) entity.posX)
+                    .posY((float) entity.posY)
+                    .posZ((float) entity.posZ)
+                    .isAlive(entity.isEntityAlive())
+                    .isBurning(entity.isBurning())
+                    .isChild(entity.isChild())
+                    .isGlowing(entity.isGlowing())
+                    .isHurt(entity.hurtTime > 0)
+                    .isInLava(entity.isInLava())
+                    .isInWater(entity.isInWater())
+                    .isInvisible(entity.isInvisible())
+                    .isOnGround(entity.onGround)
+                    .isRidden(entity.isBeingRidden())
+                    .isRiding(entity.isRiding())
+                    .isSneaking(entity.isSneaking())
+                    .isSprinting(entity.isSprinting())
+                    .isWet(entity.isWet())
+                    .totalWorldTime(entity.world == null ? 0L : entity.world.getTotalWorldTime())
+                    .nowSeconds(System.nanoTime() / 1.0e9d);
+            ctx = builder.buildReusable();
+            program.updateAll(entry.state(), ctx);
+        } finally {
+            releaseContextFrame();
+        }
 
         // Get-first instead of computeIfAbsent: this runs per CEM entity per frame and the
         // steady state is always a hit, so the capturing mapping lambda would allocate on

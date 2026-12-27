@@ -89,6 +89,13 @@ public final class PresentEngine {
     private final List<BorrowedImage> liveHandles = new ArrayList<BorrowedImage>();
     /** The result of the most recent {@link #acquireNextImage} call, successful or not. */
     private volatile int lastAcquireResult = VK_SUCCESS;
+    /**
+     * The VkResult of the most recent {@link #tryAcquireNextImageNonBlocking} attempt, successful or
+     * not, before its image-index validation. Kept separate from {@link #lastAcquireResult} because
+     * the speculative acquire runs on the present worker and must never overwrite the synchronous
+     * borrow's verdict.
+     */
+    private volatile int lastTryAcquireResult = VK_SUCCESS;
 
     public PresentEngine(VkQueue queue) {
         this(null, queue);
@@ -361,6 +368,16 @@ public final class PresentEngine {
     }
 
     /**
+     * {@return the VkResult of the most recent {@link #tryAcquireNextImageNonBlocking} attempt},
+     * before its image-index validation: a successful acquire whose index the engine rejected still
+     * reads as that success here, while a failed attempt keeps its raw error code. Never changes
+     * {@link #lastAcquireResult()}.
+     */
+    public int lastTryAcquireResult() {
+        return this.lastTryAcquireResult;
+    }
+
+    /**
      * Acquires the next image of the owned swapchain and lends it to the caller as a {@link BorrowedImage}.
      * The borrow lasts until {@link #present(BorrowedImage, long)} (or a swapchain recreation) ends it; the
      * caller records the frame's draws into the borrowed image and presents the same handle.
@@ -405,12 +422,14 @@ public final class PresentEngine {
 
     /**
      * Non-blocking ({@code timeout = 0}) speculative acquire for async pre-acquire on the present
-     * worker thread. Never blocks on WSI and never overwrites {@link #lastAcquireResult}.
+     * worker thread. Never blocks on WSI and never overwrites {@link #lastAcquireResult}; the
+     * attempt's own raw result is recorded in {@link #lastTryAcquireResult()}.
      *
      * @return the borrowed image when one is immediately available, or {@code null} otherwise
      */
     public BorrowedImage tryAcquireNextImageNonBlocking(long acquireSemaphore, int frameSlot) {
         if (this.device == null || this.swapchain == VK_NULL_HANDLE) {
+            this.lastTryAcquireResult = VK_ERROR_OUT_OF_DATE_KHR;
             return null;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -418,10 +437,12 @@ public final class PresentEngine {
             this.swapchainAccess.lock();
             try {
                 if (this.device == null || this.swapchain == VK_NULL_HANDLE) {
+                    this.lastTryAcquireResult = VK_ERROR_OUT_OF_DATE_KHR;
                     return null;
                 }
                 int result = vkAcquireNextImageKHR(this.device, this.swapchain,
                         0L, acquireSemaphore, VK_NULL_HANDLE, index);
+                this.lastTryAcquireResult = result;
                 if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
                     return null;
                 }

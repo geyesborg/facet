@@ -10,8 +10,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Transformer-routed indexed blend calls at index 0 must write both blend seats,
  * exactly as the capture route's unindexed cases do: the GLSM seat (executor) and
  * the native raster seat (queries/snapshot). Writing only the native seat left
- * the executor on stale blend state (q-1171). Index &gt; 0 stays a no-op: this
- * renderer has one target.
+ * the executor on stale blend state (q-1171). Index &gt; 0 is recorded per buffer
+ * in the executor but leaves the scalar buffer-0 seats (native raster and GLSM
+ * cache) alone: this renderer has one scalar target.
  */
 class FacetGllessHintIndexedBlendSeatTest {
 

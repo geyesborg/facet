@@ -675,7 +675,13 @@ public final class PackFrameExecutor implements AutoCloseable {
     private long u2StampMisses;
     /** Cumulative bindSet calls outside the U-2 cacheable path (read-only telemetry). */
     private long u2StampUncacheable;
-    private String activePackIdentity;
+    /**
+     * Active pack's name, installed by the runtime's shared per-frame setup before a
+     * Stage 1 worker submit and read during shadow-reuse evaluation/recording. Volatile so
+     * the pack worker observes the identity written on the main thread through the SPSC
+     * hand-off.
+     */
+    private volatile String activePackIdentity;
     private final org.joml.Matrix4f savedShadowModelView = new org.joml.Matrix4f();
     private final org.joml.Matrix4f savedShadowModelViewInverse = new org.joml.Matrix4f();
     private final org.joml.Matrix4f savedShadowProjection = new org.joml.Matrix4f();
@@ -1010,7 +1016,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 Map<Integer, String> names = namesByBinding(named);
                 Map<Integer, String> types = typesByBinding(named);
                 info.shadowByBinding.putAll(shadowByBinding(named));
-                pass.program().ifPresent(bundle -> {
+                var bundle = pass.programOrNull();
+                if (bundle != null) {
                     info.fragmentHasDiscard = fragmentHasDiscard(bundle.fragmentWords());
                     info.fragmentOutputMask = fragmentOutputLocationMask(bundle.fragmentWords());
                     Map<Integer, SpirvReflection.DescriptorVariable> varByBinding = new LinkedHashMap<>();
@@ -1034,7 +1041,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                                 1, names.getOrDefault(bindingNum, variable.name()),
                                 types.get(bindingNum));
                     }
-                });
+                }
                 programs.put(key, info);
                 descriptors.registerProgram(key, info.layoutBindings);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass) {
@@ -1361,7 +1368,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     static Map<String, List<String>> buildMipmappedInputsMap(PackExecutionPlan plan) {
         Map<String, List<String>> map = new HashMap<>();
         for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
-            if (pass.program().isPresent()) {
+            if (pass.programOrNull() != null) {
                 map.put(passKey(pass.name()), pass.mipmappedInputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass) {
                 map.put(computeKey(pass.name()), pass.mipmappedInputs());
@@ -1376,13 +1383,13 @@ public final class PackFrameExecutor implements AutoCloseable {
         List<String> prunedLog = new ArrayList<>();
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
             List<String> declared = pass.mipmappedInputs();
-            if (pass.program().isPresent()) {
+            var bundle = pass.programOrNull();
+            if (bundle != null) {
                 String key = passKey(pass.name());
                 if (declared.isEmpty()) {
                     map.put(key, declared);
                     continue;
                 }
-                var bundle = pass.program().get();
                 ProgramInfo info = programs.get(key);
                 List<String> kept = pruneUnusedMipTargets(
                         pass.name(), declared, info, bundle.vertexWords(), bundle.fragmentWords(), null, prunedLog);
@@ -2171,21 +2178,21 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (int passIdx2 = 0; passIdx2 < prewarmPasses.size(); passIdx2++) {
             var pass = prewarmPasses.get(passIdx2);
             if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
-                prewarmFullscreenPipeline(passKey(begin.name()), begin.program().orElse(null),
+                prewarmFullscreenPipeline(passKey(begin.name()), begin.programOrNull(),
                         begin.outputTargets(), null);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
-                prewarmFullscreenPipeline(passKey(shadowcomp.name()), shadowcomp.program().orElse(null),
+                prewarmFullscreenPipeline(passKey(shadowcomp.name()), shadowcomp.programOrNull(),
                         shadowcomp.outputTargets(), null);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
-                prewarmFullscreenPipeline(passKey(prepare.name()), prepare.program().orElse(null),
+                prewarmFullscreenPipeline(passKey(prepare.name()), prepare.programOrNull(),
                         prepare.outputTargets(), prepare.blendSpec());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred
                     && !shouldRunHalfRes(deferred.halfResPlan(), deferred.outputTargets())) {
-                prewarmFullscreenPipeline(passKey(deferred.name()), deferred.program().orElse(null),
+                prewarmFullscreenPipeline(passKey(deferred.name()), deferred.programOrNull(),
                         deferred.outputTargets(), deferred.blendSpec());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite
                     && !shouldRunHalfRes(composite.halfResPlan(), composite.outputTargets())) {
-                prewarmFullscreenPipeline(passKey(composite.name()), composite.program().orElse(null),
+                prewarmFullscreenPipeline(passKey(composite.name()), composite.programOrNull(),
                         composite.outputTargets(), composite.blendSpec());
             }
         }
@@ -2306,17 +2313,17 @@ public final class PackFrameExecutor implements AutoCloseable {
                     statsShadowRecorded[slot] = true;
                 }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
-                runFullscreenPass(cmd, passKey(begin.name()), begin.program().orElse(null),
+                runFullscreenPass(cmd, passKey(begin.name()), begin.programOrNull(),
                         begin.inputTargets(), begin.outputTargets(), begin.barrier(),
                         slot, env, null, begin.flipTargets(), null, begin.viewport(), null,
                         begin.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
-                runFullscreenPass(cmd, passKey(shadowcomp.name()), shadowcomp.program().orElse(null),
+                runFullscreenPass(cmd, passKey(shadowcomp.name()), shadowcomp.programOrNull(),
                         shadowcomp.inputTargets(), shadowcomp.outputTargets(), shadowcomp.barrier(),
                         slot, env, null, shadowcomp.flipTargets(), null, shadowcomp.viewport(), null,
                         shadowcomp.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
-                runFullscreenPass(cmd, passKey(prepare.name()), prepare.program().orElse(null),
+                runFullscreenPass(cmd, passKey(prepare.name()), prepare.programOrNull(),
                         prepare.inputTargets(), prepare.outputTargets(), prepare.barrier(),
                         slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
                         prepare.viewport(), null, prepare.deadOutputs());
@@ -2375,7 +2382,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
                 seenDeferred = true;
-                runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
+                runFullscreenPass(cmd, passKey(deferred.name()), deferred.programOrNull(),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
                         slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
                         deferred.viewport(), deferred.halfResPlan(), deferred.deadOutputs());
@@ -2396,7 +2403,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                             PackAttachmentReadbackProbe.Point.COMPOSITE_HEAD, slot, ctx.frameId());
                     attachmentReadbackRecorded = true;
                 }
-                runFullscreenPass(cmd, passKey(composite.name()), composite.program().orElse(null),
+                runFullscreenPass(cmd, passKey(composite.name()), composite.programOrNull(),
                         composite.inputTargets(), composite.outputTargets(), composite.barrier(),
                         slot, env, null, composite.flipTargets(), composite.blendSpec(),
                         composite.viewport(), composite.halfResPlan(), composite.deadOutputs());
@@ -2409,7 +2416,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 if (swapchain == null) {
                     skippedFinalPasses++;
                 } else if (runFullscreenPass(cmd, passKey(finalPass.name()),
-                        finalPass.program().orElse(null),
+                        finalPass.programOrNull(),
                         finalPass.inputTargets(), List.of(), finalPass.barrier(),
                         slot, env, swapchain, List.of(), finalPass.blendSpec(),
                         finalPass.viewport(), null, List.of())) {
@@ -4072,6 +4079,145 @@ public final class PackFrameExecutor implements AutoCloseable {
                 String name, boolean alternate, ActiveRenderTargets.RenderTargetView current);
     }
 
+    private static List<String> freezeOptimizerNames(java.util.Collection<String> names) {
+        if (names == null) {
+            return null;
+        }
+        return java.util.Collections.unmodifiableList(
+                new java.util.ArrayList<>(names));
+    }
+
+    private static boolean optimizerNamesEqual(List<String> frozen,
+                                               java.util.Collection<String> names) {
+        if (frozen == names) {
+            return true;
+        }
+        if (frozen == null || names == null || frozen.size() != names.size()) {
+            return false;
+        }
+        if (names instanceof List<?> list) {
+            for (int i = 0; i < frozen.size(); i++) {
+                if (!java.util.Objects.equals(frozen.get(i), list.get(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        int i = 0;
+        for (String name : names) {
+            if (!java.util.Objects.equals(frozen.get(i++), name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean optimizerLookupMatches(
+            java.lang.ref.WeakReference<?> lookupRef, Object lookup) {
+        if (lookup == null) {
+            return lookupRef == null;
+        }
+        return lookupRef != null && lookupRef.get() == lookup;
+    }
+
+    /**
+     * Result memo for {@link #optimizeFullscreenColorTargets}: the rewritten
+     * {@link ActiveRenderTargets} is a pure value of the input targets, the
+     * pass' output/flip/dead shape, the blend state and the optimizer flags,
+     * so a matching call reuses the previously built record, list and views.
+     * The key tables are frozen at store time so caller mutation cannot move
+     * a key; the lookup identity is held weakly so a closed executor's
+     * attachments are not retained by this process-wide memo.
+     */
+    static final class FullscreenColorTargetsMemo {
+        private static final int CAPACITY = 64;
+
+        private static final class Entry {
+            private final ActiveRenderTargets input;
+            private final List<String> outputs;
+            private final List<String> flipTargets;
+            private final BlendStateSpec blendSpec;
+            private final boolean fullViewport;
+            private final boolean fragmentHasDiscard;
+            private final int fragmentOutputMask;
+            private final List<String> deadOutputs;
+            private final java.lang.ref.WeakReference<DontCareViewLookup> lookupRef;
+            private final ActiveRenderTargets result;
+
+            private Entry(ActiveRenderTargets input, List<String> outputs,
+                          List<String> flipTargets, BlendStateSpec blendSpec,
+                          boolean fullViewport, boolean fragmentHasDiscard,
+                          int fragmentOutputMask,
+                          java.util.Collection<String> deadOutputs,
+                          java.lang.ref.WeakReference<DontCareViewLookup> lookupRef,
+                          ActiveRenderTargets result) {
+                this.input = input;
+                this.outputs = freezeOptimizerNames(outputs);
+                this.flipTargets = freezeOptimizerNames(flipTargets);
+                this.blendSpec = blendSpec;
+                this.fullViewport = fullViewport;
+                this.fragmentHasDiscard = fragmentHasDiscard;
+                this.fragmentOutputMask = fragmentOutputMask;
+                this.deadOutputs = freezeOptimizerNames(deadOutputs);
+                this.lookupRef = lookupRef;
+                this.result = result;
+            }
+
+            private boolean matches(ActiveRenderTargets input, List<String> outputs,
+                                    List<String> flipTargets, BlendStateSpec blendSpec,
+                                    boolean fullViewport, boolean fragmentHasDiscard,
+                                    int fragmentOutputMask,
+                                    java.util.Collection<String> deadOutputs,
+                                    DontCareViewLookup lookup) {
+                return (this.input == input || this.input.equals(input))
+                        && optimizerNamesEqual(this.outputs, outputs)
+                        && optimizerNamesEqual(this.flipTargets, flipTargets)
+                        && java.util.Objects.equals(this.blendSpec, blendSpec)
+                        && this.fullViewport == fullViewport
+                        && this.fragmentHasDiscard == fragmentHasDiscard
+                        && this.fragmentOutputMask == fragmentOutputMask
+                        && optimizerNamesEqual(this.deadOutputs, deadOutputs)
+                        && optimizerLookupMatches(this.lookupRef, lookup);
+            }
+        }
+
+        private final Entry[] entries = new Entry[CAPACITY];
+        private int size;
+        private int victim;
+
+        synchronized ActiveRenderTargets lookup(
+                ActiveRenderTargets input, List<String> outputs, List<String> flipTargets,
+                BlendStateSpec blendSpec, boolean fullViewport, boolean fragmentHasDiscard,
+                int fragmentOutputMask, java.util.Collection<String> deadOutputs,
+                DontCareViewLookup lookup) {
+            for (int i = 0; i < size; i++) {
+                Entry entry = entries[i];
+                if (entry.matches(input, outputs, flipTargets, blendSpec, fullViewport,
+                        fragmentHasDiscard, fragmentOutputMask, deadOutputs, lookup)) {
+                    return entry.result;
+                }
+            }
+            return null;
+        }
+
+        synchronized void store(
+                ActiveRenderTargets input, List<String> outputs, List<String> flipTargets,
+                BlendStateSpec blendSpec, boolean fullViewport, boolean fragmentHasDiscard,
+                int fragmentOutputMask, java.util.Collection<String> deadOutputs,
+                DontCareViewLookup lookup, ActiveRenderTargets result) {
+            entries[victim] = new Entry(input, outputs, flipTargets, blendSpec, fullViewport,
+                    fragmentHasDiscard, fragmentOutputMask, deadOutputs,
+                    lookup == null ? null : new java.lang.ref.WeakReference<>(lookup), result);
+            victim = (victim + 1) % CAPACITY;
+            if (size < CAPACITY) {
+                size++;
+            }
+        }
+    }
+
+    private static final FullscreenColorTargetsMemo FULLSCREEN_COLOR_TARGETS_MEMO =
+            new FullscreenColorTargetsMemo();
+
     static ActiveRenderTargets optimizeFullscreenColorTargets(
             ActiveRenderTargets targets,
             List<String> outputs,
@@ -4099,6 +4245,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         int colors = origColors.size();
         if (colors == 0) {
             return targets;
+        }
+        ActiveRenderTargets memoized = FULLSCREEN_COLOR_TARGETS_MEMO.lookup(
+                targets, outputs, flipTargets, blendSpec, fullViewport, fragmentHasDiscard,
+                fragmentOutputMask, deadOutputs, dontCareViews);
+        if (memoized != null) {
+            return memoized;
         }
         BlendStateSpec covering = blendSpec == null ? null : blendSpec.covering(colors);
         boolean includeLoad = !fragmentHasDiscard;
@@ -4136,7 +4288,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     ? covering.forAttachment(colorIdx)
                     : opaqueFallback;
             boolean writtenByShader = fragmentOutputMask < 0
-                    || (colorIdx < 31 && (fragmentOutputMask & (1 << colorIdx)) != 0);
+                    || fragmentOutputWritesColorLocation(fragmentOutputMask, colorIdx);
             boolean flipped = !namesAligned
                     || (flipTargets != null && outputName != null && flipTargets.contains(outputName));
             boolean dead = deadOutputs != null && outputName != null && deadOutputs.contains(outputName);
@@ -4187,9 +4339,13 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (updated == null) {
             return targets;
         }
-        return new ActiveRenderTargets(
+        ActiveRenderTargets result = new ActiveRenderTargets(
                 ActiveRenderTargets.immutableColorList(updated, updated.length),
                 targets.depthAttachment(), targets.width(), targets.height());
+        FULLSCREEN_COLOR_TARGETS_MEMO.store(
+                targets, outputs, flipTargets, blendSpec, fullViewport, fragmentHasDiscard,
+                fragmentOutputMask, deadOutputs, dontCareViews, result);
+        return result;
     }
 
     /**
@@ -4240,6 +4396,66 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
+     * Result memo for {@link #optimizeSwapchainColorTargets}: the rewritten
+     * swapchain targets are a pure value of the swapchain views, blend state
+     * and optimizer flags, so a matching call reuses the previously built
+     * record and colour list. The view cache is held weakly (production
+     * passes one executor-owned cache instance).
+     */
+    static final class SwapchainColorTargetsMemo {
+        private static final int CAPACITY = 16;
+
+        private record Entry(ActiveRenderTargets input, BlendStateSpec blendSpec,
+                             boolean fullViewport, boolean fragmentHasDiscard,
+                             java.lang.ref.WeakReference<SwapchainDontCareViewCache> cacheRef,
+                             ActiveRenderTargets result) {
+            private boolean matches(ActiveRenderTargets input, BlendStateSpec blendSpec,
+                                    boolean fullViewport, boolean fragmentHasDiscard,
+                                    SwapchainDontCareViewCache dontCareViews) {
+                return (this.input == input || this.input.equals(input))
+                        && java.util.Objects.equals(this.blendSpec, blendSpec)
+                        && this.fullViewport == fullViewport
+                        && this.fragmentHasDiscard == fragmentHasDiscard
+                        && optimizerLookupMatches(this.cacheRef, dontCareViews);
+            }
+        }
+
+        private final Entry[] entries = new Entry[CAPACITY];
+        private int size;
+        private int victim;
+
+        synchronized ActiveRenderTargets lookup(
+                ActiveRenderTargets input, BlendStateSpec blendSpec,
+                boolean fullViewport, boolean fragmentHasDiscard,
+                SwapchainDontCareViewCache dontCareViews) {
+            for (int i = 0; i < size; i++) {
+                Entry entry = entries[i];
+                if (entry.matches(input, blendSpec, fullViewport, fragmentHasDiscard,
+                        dontCareViews)) {
+                    return entry.result();
+                }
+            }
+            return null;
+        }
+
+        synchronized void store(
+                ActiveRenderTargets input, BlendStateSpec blendSpec,
+                boolean fullViewport, boolean fragmentHasDiscard,
+                SwapchainDontCareViewCache dontCareViews, ActiveRenderTargets result) {
+            entries[victim] = new Entry(input, blendSpec, fullViewport, fragmentHasDiscard,
+                    dontCareViews == null ? null
+                            : new java.lang.ref.WeakReference<>(dontCareViews), result);
+            victim = (victim + 1) % CAPACITY;
+            if (size < CAPACITY) {
+                size++;
+            }
+        }
+    }
+
+    private static final SwapchainColorTargetsMemo SWAPCHAIN_COLOR_TARGETS_MEMO =
+            new SwapchainColorTargetsMemo();
+
+    /**
      * Rewrites {@code FinalPass} swapchain colour attachment {@code LoadOp} to
      * {@code DONT_CARE} when the pass is full-viewport, opaque (blending off, full RGBA
      * write mask), and its fragment shader has no discard. Never nulls the image view or
@@ -4267,6 +4483,11 @@ public final class PackFrameExecutor implements AutoCloseable {
         int colors = origColors.size();
         if (colors == 0) {
             return swapchain;
+        }
+        ActiveRenderTargets memoized = SWAPCHAIN_COLOR_TARGETS_MEMO.lookup(
+                swapchain, blendSpec, fullViewport, fragmentHasDiscard, dontCareViews);
+        if (memoized != null) {
+            return memoized;
         }
         BlendStateSpec covering = blendSpec == null ? null : blendSpec.covering(colors);
         // Same trusted-array shape as optimizeFullscreenColorTargets (#1822).
@@ -4296,9 +4517,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (updated == null) {
             return swapchain;
         }
-        return new ActiveRenderTargets(
+        ActiveRenderTargets result = new ActiveRenderTargets(
                 ActiveRenderTargets.immutableColorList(updated, updated.length),
                 swapchain.depthAttachment(), swapchain.width(), swapchain.height());
+        SWAPCHAIN_COLOR_TARGETS_MEMO.store(
+                swapchain, blendSpec, fullViewport, fragmentHasDiscard, dontCareViews, result);
+        return result;
     }
 
     /**
@@ -4334,6 +4558,55 @@ public final class PackFrameExecutor implements AutoCloseable {
             i += wordCount;
         }
         return mask == 0 ? -1 : mask;
+    }
+
+    /**
+     * Whether location {@code colorIndex} is statically declared by a fragment
+     * module's {@code fragmentOutputMask}. A negative mask (unknown/all - the
+     * {@link #fragmentOutputLocationMask} fallback) and an out-of-range slot
+     * answer false: an overwrite/discard proof needs certainty, unlike the
+     * load-op optimizer which treats an unknown mask as possibly written.
+     */
+    static boolean fragmentOutputWritesColorLocation(int fragmentOutputMask, int colorIndex) {
+        return fragmentOutputMask >= 0
+                && colorIndex >= 0
+                && colorIndex < 31
+                && (fragmentOutputMask & (1 << colorIndex)) != 0;
+    }
+
+    /**
+     * Whether the attachment transition of one fullscreen colour output may
+     * declare {@code oldLayout = VK_IMAGE_LAYOUT_UNDEFINED} and discard the
+     * image's previous contents. Requires the output's location to be
+     * statically written by the fragment module and either a flipped output
+     * (the write side is published by the flip) or a target the program does
+     * not sample. A slot the fragment module does not write keeps its tracked
+     * layout and previous contents (the pass may have nulled its view or kept
+     * a LOAD/CLEAR for it).
+     */
+    static boolean shouldDiscardPreviousAttachment(int fragmentOutputMask, int colorIndex,
+                                                   boolean flip, boolean programReadsOutput) {
+        return fragmentOutputWritesColorLocation(fragmentOutputMask, colorIndex)
+                && (flip || !programReadsOutput);
+    }
+
+    /**
+     * Whether every colour location {@code 0..colorCount-1} is statically
+     * written by the fragment module. The half-res upsample path overwrites
+     * every full-res output from scratch, so a partially written pass must
+     * fall back to the full-res path where unwritten slots are preserved. An
+     * unknown mask answers false.
+     */
+    static boolean allColorOutputsWritten(int fragmentOutputMask, int colorCount) {
+        if (colorCount <= 0 || fragmentOutputMask < 0) {
+            return false;
+        }
+        for (int colorIndex = 0; colorIndex < colorCount; colorIndex++) {
+            if (!fragmentOutputWritesColorLocation(fragmentOutputMask, colorIndex)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -4398,12 +4671,14 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
-     * Whether this fullscreen pass overwrites every colour output opaquely:
-     * blending disabled and a full RGBA write mask on every colour attachment,
-     * and a fragment program with no discard. Only then may an output's prior
-     * contents be dropped at its attachment transition (UNDEFINED discard,
-     * PR #571 seat 4a) - the C-3a load-op twin of this predicate lives in
-     * {@link #discardClearLoadsWhenOpaque}.
+     * Whether this fullscreen pass' blend state overwrites every colour output
+     * opaquely: blending disabled and a full RGBA write mask on every colour
+     * attachment, and a fragment program with no discard. Only then may an
+     * output whose location the fragment module statically writes drop its
+     * prior contents at its attachment transition (UNDEFINED discard, PR #571
+     * seat 4a; the per-output written-location proof is
+     * {@link #shouldDiscardPreviousAttachment}) - the C-3a load-op twin of this
+     * predicate lives in {@link #discardClearLoadsWhenOpaque}.
      */
     private boolean isOpaqueFullOverwrite(String programKey, List<String> outputs,
                                           BlendStateSpec blendSpec) {
@@ -4432,6 +4707,27 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         ProgramInfo info = programs.get(programKey);
         return info != null && !info.fragmentHasDiscard;
+    }
+
+    /**
+     * Whether every colour output of this fullscreen pass is statically written
+     * by the fragment module: the half-res upsample path's precondition. An
+     * unknown mask or an unwritten slot sends the pass down the full-res path,
+     * which preserves that slot's previous contents instead of discarding it.
+     */
+    private boolean halfResOutputsFullyWritten(String programKey, List<String> outputs) {
+        ProgramInfo info = programs.get(programKey);
+        if (info == null) {
+            return false;
+        }
+        int colorCount = 0;
+        for (int outputIdx = 0; outputIdx < outputs.size(); outputIdx++) {
+            var spec = attachments.specOrNull(outputs.get(outputIdx));
+            if (spec != null && !PackAttachments.isDepth(spec)) {
+                colorCount++;
+            }
+        }
+        return allColorOutputsWritten(info.fragmentOutputMask, colorCount);
     }
 
     private boolean programReadsTarget(String programKey, String targetName) {
@@ -4945,7 +5241,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (program == null) {
             return false;
         }
-        if (swapchain == null && shouldRunHalfRes(halfResPlan, outputs)) {
+        if (swapchain == null && shouldRunHalfRes(halfResPlan, outputs)
+                && halfResOutputsFullyWritten(key, outputs)) {
             return runHalfResFullscreenPass(cmd, key, program, outputs, barrier, slot, env,
                     flipTargets, blendSpec, halfResPlan);
         }
@@ -5027,16 +5324,27 @@ public final class PackFrameExecutor implements AutoCloseable {
             // is decided once, at plan construction (flip parity); this seat only applies it.
             boolean fullOpaqueNoDiscard = (viewport == null || viewport.isFull())
                     && isOpaqueFullOverwrite(key, outputs, blendSpec);
+            ProgramInfo outputProgram = programs.get(key);
+            int outputMask = outputProgram == null ? -1 : outputProgram.fragmentOutputMask;
             // Dead outputs are dropped to VK_NULL_HANDLE and never touched by
             // the rendering scope, so skip their attachment layout transitions.
+            // The colour index follows activeTargets: only targets present in
+            // the attachment map advance it, in output order, skipping depth.
+            int colorIdx = 0;
             for (int outputIdx = 0; outputIdx < outputs.size(); outputIdx++) {
                 var output = outputs.get(outputIdx);
+                var outputSpec = attachments.specOrNull(output);
+                int outputColorIdx = -1;
+                if (outputSpec != null && !PackAttachments.isDepth(outputSpec)) {
+                    outputColorIdx = colorIdx++;
+                }
                 if (deadOutputs != null && deadOutputs.contains(output)) {
                     continue;
                 }
                 boolean flip = flipTargets.contains(output);
                 boolean discardPrev = fullOpaqueNoDiscard
-                        && (flip || !programReadsTarget(key, output));
+                        && shouldDiscardPreviousAttachment(outputMask, outputColorIdx,
+                                flip, flip || programReadsTarget(key, output));
                 attachments.transitionToAttachment(cmd, output, flip, discardPrev);
             }
             // C-1 (q-facet-v040-0510): reuse the targets built above instead of
@@ -6031,8 +6339,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         capturingFallbacks = false;
         if (cacheable) {
             // K-13: keep the resolution's fallback notes beside its snapshot.
-            info.fallbackNotesBySlotSlice[flag] = fallbackCaptureScratch.isEmpty()
-                    ? null : new java.util.ArrayList<>(fallbackCaptureScratch);
+            // A slot's existing notes list is refilled in place (the list is
+            // owned by this slot and its stale contents are superseded now).
+            List<PackTextures.FallbackReason> existingNotes =
+                    info.fallbackNotesBySlotSlice[flag];
+            info.fallbackNotesBySlotSlice[flag] = existingNotes != null
+                    ? reuseFallbackNotes(existingNotes)
+                    : fallbackCaptureScratch.isEmpty()
+                            ? null : new java.util.ArrayList<>(fallbackCaptureScratch);
         }
         if (!cacheable) {
             descriptors.writeSet(set, resolved);
@@ -6183,9 +6497,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         List<PackDescriptorManager.Write> resolved = resolveWrites(programKey, slot, env, slice);
         capturingFallbacks = false;
-        // K-13: keep the resolution's fallback notes beside its variant.
-        List<PackTextures.FallbackReason> notes = fallbackCaptureScratch.isEmpty()
-                ? null : new java.util.ArrayList<>(fallbackCaptureScratch);
+        // K-13: keep the resolution's fallback notes beside its variant; a
+        // variant slot's existing list is refilled in place when the slot is
+        // rebuilt after a seat clear.
+        List<PackTextures.FallbackReason> existingNotes = variant.fallbackNotes;
+        List<PackTextures.FallbackReason> notes = existingNotes != null
+                ? reuseFallbackNotes(existingNotes)
+                : fallbackCaptureScratch.isEmpty()
+                        ? null : new java.util.ArrayList<>(fallbackCaptureScratch);
         descriptors.writeSet(graphSet, resolved);
         variant.set = graphSet;
         variant.phaseKey = phaseKey;
@@ -6278,7 +6597,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             variant.set = 0L;
             variant.phaseKey = 0L;
             variant.viewHandles = null;
-            variant.fallbackNotes = null;
+            if (variant.fallbackNotes != null) {
+                variant.fallbackNotes.clear();
+            }
         }
         info.graphBuiltCountsBySlotSlice[flag] = 0;
         return builtCount > 0;
@@ -6712,6 +7033,26 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
+     * Whether an attachment bound for a pack sampler takes the nearest form: the plan's
+     * explicit {@code *Nearest} directive wins, and a shadow-map target sampled through a
+     * shadow sampler additionally takes nearest unless it opted into hardware filtering
+     * (in which case the comparison filters in hardware). A missing target (null spec) is
+     * neither.
+     */
+    static boolean samplerNearestFilter(
+            PackExecutionPlan.RenderTargetSpec targetSpec, boolean shadowSampler) {
+        if (targetSpec == null) {
+            return false;
+        }
+        if (targetSpec.nearestFilter()) {
+            return true;
+        }
+        return shadowSampler
+                && targetSpec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_MAP
+                && !targetSpec.hardwareFiltering();
+    }
+
+    /**
      * Resolves one image binding to a descriptor write OF THE BINDING'S OWN
      * KIND. The resolution is kind-first: a STORAGE_IMAGE binding is answered
      * by a storage image (a render target, a custom image, or the storage
@@ -6874,17 +7215,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         if (name != null && attachments.has(name)) {
-            var targetSpec = pack.executionPlan().targetNamed(name);
-            boolean nearest = targetSpec
-                    .map(org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec::nearestFilter)
-                    .orElse(false);
-            if (shadowSampler && !nearest && targetSpec
-                    .map(spec -> spec.kind()
-                                    == org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_MAP
-                            && !spec.hardwareFiltering())
-                    .orElse(false)) {
-                nearest = true;
-            }
+            var targetSpec = pack.executionPlan().targetNamedOrNull(name);
+            boolean nearest = samplerNearestFilter(targetSpec, shadowSampler);
             long sampler = textures.sampler(
                     !nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name)),
                     true,
@@ -6931,6 +7263,20 @@ public final class PackFrameExecutor implements AutoCloseable {
                 : fallback.sampler();
         return slot.setCombinedImage(binding.binding(),
                 fallback.imageView(), fallbackSampler);
+    }
+
+    /**
+     * Refills a slot/variant-owned fallback-note list from the current capture
+     * scratch, clearing the old contents first. The list stays owned by that
+     * one slot (never shared with the scratch or another slot), so reusing it
+     * avoids a fresh ArrayList per resolution without reviving the retained
+     * snapshot aliasing hazard.
+     */
+    private List<PackTextures.FallbackReason> reuseFallbackNotes(
+            List<PackTextures.FallbackReason> reusable) {
+        reusable.clear();
+        reusable.addAll(fallbackCaptureScratch);
+        return reusable;
     }
 
     /**
@@ -8287,23 +8633,23 @@ public final class PackFrameExecutor implements AutoCloseable {
     private boolean isCacheableFullscreenPass(PackExecutionPlan.OrderedPass pass,
                                               ActiveRenderTargets swapchain) {
         if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass b) {
-            return b.program().isPresent();
+            return b.programOrNull() != null;
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass sc) {
-            return sc.program().isPresent();
+            return sc.programOrNull() != null;
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass p) {
-            return p.program().isPresent();
+            return p.programOrNull() != null;
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass d) {
-            return d.program().isPresent();
+            return d.programOrNull() != null;
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass c) {
-            return c.program().isPresent();
+            return c.programOrNull() != null;
         }
         if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass f) {
             return swapchain != null && !swapchain.colorAttachments().isEmpty()
-                    && f.program().isPresent();
+                    && f.programOrNull() != null;
         }
         return false;
     }
@@ -8508,7 +8854,10 @@ public final class PackFrameExecutor implements AutoCloseable {
             slotBucket.variants[targetIdx] = entry;
         }
         entry.valid = false;
-        PackAttachments.StateSnapshot entryState = attachments.captureStateSnapshot();
+        PackAttachments.StateSnapshot previousEntryState = entry.entryState;
+        PackAttachments.StateSnapshot previousPostState = entry.postState;
+        PackAttachments.StateSnapshot entryState =
+                attachments.captureStateSnapshot(previousEntryState);
         VkCommandBuffer cachedCmd = entry.cmd;
         int chainStart = writeTimestamp(cmd, slot);
         org.soutalab.facet.vulkan.FramePassTimings.begin("packExecFullscreen");
@@ -8537,32 +8886,32 @@ public final class PackFrameExecutor implements AutoCloseable {
                 PackExecutionPlan.OrderedPass p = passes.get(i);
                 if (p instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
                     runFullscreenPass(cachedCmd, passKey(begin.name()),
-                            begin.program().orElse(null),
+                            begin.programOrNull(),
                             begin.inputTargets(), begin.outputTargets(), begin.barrier(),
                             slot, env, null, begin.flipTargets(), null,
                             begin.viewport(), null, begin.deadOutputs());
                 } else if (p instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
                     runFullscreenPass(cachedCmd, passKey(shadowcomp.name()),
-                            shadowcomp.program().orElse(null),
+                            shadowcomp.programOrNull(),
                             shadowcomp.inputTargets(), shadowcomp.outputTargets(), shadowcomp.barrier(),
                             slot, env, null, shadowcomp.flipTargets(), null,
                             shadowcomp.viewport(), null, shadowcomp.deadOutputs());
                 } else if (p instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
                     runFullscreenPass(cachedCmd, passKey(prepare.name()),
-                            prepare.program().orElse(null),
+                            prepare.programOrNull(),
                             prepare.inputTargets(), prepare.outputTargets(), prepare.barrier(),
                             slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
                             prepare.viewport(), null, prepare.deadOutputs());
                 } else if (p instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
                     chainSeenDeferred = true;
                     runFullscreenPass(cachedCmd, passKey(deferred.name()),
-                            deferred.program().orElse(null),
+                            deferred.programOrNull(),
                             deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
                             slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
                             deferred.viewport(), deferred.halfResPlan(), deferred.deadOutputs());
                 } else if (p instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
                     runFullscreenPass(cachedCmd, passKey(composite.name()),
-                            composite.program().orElse(null),
+                            composite.programOrNull(),
                             composite.inputTargets(), composite.outputTargets(), composite.barrier(),
                             slot, env, null, composite.flipTargets(), composite.blendSpec(),
                             composite.viewport(), composite.halfResPlan(), composite.deadOutputs());
@@ -8570,7 +8919,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     if (swapchain == null) {
                         chainSkippedFinal++;
                     } else if (runFullscreenPass(cachedCmd, passKey(finalPass.name()),
-                            finalPass.program().orElse(null),
+                            finalPass.programOrNull(),
                             finalPass.inputTargets(), List.of(), finalPass.barrier(),
                             slot, env, swapchain, List.of(), finalPass.blendSpec(),
                             finalPass.viewport(), null, List.of())) {
@@ -8594,7 +8943,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         entry.entryState = entryState;
-        entry.postState = attachments.captureStateSnapshot();
+        entry.postState = attachments.capturePostState(entryState, previousPostState);
         entry.combinedStructureStamp = structureHash;
         entry.stateBucketOrdinal = bucketOrd;
         saveChainOutput(entry, scView, mainBorrowed);
@@ -8656,8 +9005,22 @@ public final class PackFrameExecutor implements AutoCloseable {
             vkDestroyQueryPool(context.device(), pipelineStatsPool, null);
             pipelineStatsPool = 0L;
         }
-        descriptors.close();
-        pipelines.close();
+        // Pipelines/creation pool close before the descriptor manager: a prewarm
+        // compile that outlived the bounded wait may still be inside the driver
+        // with a descriptor pipeline layout, so defer that teardown until the
+        // factory's active creations drain rather than destroying the layout
+        // underneath the worker.
+        boolean descriptorsSafeToClose = pipelines.closeAndReportDrained();
+        if (descriptorsSafeToClose) {
+            context.facet$runWhileDeviceLive(descriptors::close);
+        } else {
+            // Deferred until the prewarm compile drains, then run under the context's
+            // device-use guard: context teardown may destroy the device first, in which
+            // case the context's descriptor pools and layouts die with it and this close
+            // must be skipped rather than run against a dead device.
+            pipelines.whenCreationsDrained(() ->
+                    context.facet$runWhileDeviceLive(descriptors::close));
+        }
         mainDepthSeed.close();
         bilateralUpsampler.close();
         centerDepthSampler.close();

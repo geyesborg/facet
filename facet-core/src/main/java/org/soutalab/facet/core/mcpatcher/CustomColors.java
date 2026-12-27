@@ -355,13 +355,14 @@ public final class CustomColors {
         while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
             end--;
         }
-        if (regionEqualsAsciiIgnoreCase(s, start, end, "vanilla")) {
-            return "vanilla";
-        }
-        if (regionEqualsAsciiIgnoreCase(s, start, end, "grid")) {
-            return "grid";
-        }
-        return null;
+        // The two spellings have distinct lengths: dispatch on the
+        // trimmed length so only the candidate of that length is
+        // compared, instead of trying both in sequence.
+        return switch (end - start) {
+            case 7 -> regionEqualsAsciiIgnoreCase(s, start, end, "vanilla") ? "vanilla" : null;
+            case 4 -> regionEqualsAsciiIgnoreCase(s, start, end, "grid") ? "grid" : null;
+            default -> null;
+        };
     }
 
     private static boolean regionEqualsAsciiIgnoreCase(

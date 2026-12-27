@@ -13,6 +13,8 @@ import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import org.joml.Matrix4f;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL13;
 import org.soutalab.facet.core.glcompat.ComputeProgramHandle;
 import org.soutalab.facet.core.glcompat.DirectGlDrawState;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink;
@@ -26,15 +28,19 @@ import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.glcompat.GLSMMatrices;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.stacks.AlphaStateStack;
+import org.soutalab.facet.glcompat.stacks.BooleanStateStack;
 import org.soutalab.facet.glcompat.stacks.FogStateStack;
 import org.soutalab.facet.glcompat.stacks.TextureBindingStack;
 import org.soutalab.facet.glcompat.states.FogState;
+import org.soutalab.facet.glcompat.states.TexEnvState;
 import org.soutalab.facet.glcompat.states.TextureUnitArray;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 import org.soutalab.facet.vulkan.FramebufferViewportState;
 import org.soutalab.facet.vulkan.GlsmImmediateState;
 import org.soutalab.facet.vulkan.ImmediateFogState;
 import org.soutalab.facet.vulkan.NativeRasterState;
+import org.soutalab.facet.vulkan.NativeTextureEnvironment;
 import org.soutalab.facet.vulkan.lane2.Lane2ImmediateState;
 import org.soutalab.facet.vulkan.lane2.Lane2StateMirror;
 import static org.soutalab.facet.glcompat.backend.DirectGlRuntime.*;
@@ -135,6 +141,9 @@ public final class DirectGlStateTracker {
     private final int[] blendEquationScratch = new int[2];
     // Same record for the per-buffer colour masks (glColorMaski, q-1224): the RGBA
     // write bits per draw buffer beyond 0, folded into the sink form's colorWriteMask.
+    // The absent answer is -1, set as the map's default return value below:
+    // every recorded mask is the 4 RGBA write bits (0..15), so -1 can only
+    // mean "nothing recorded", and a recorded 0 stays a real record.
     final Int2IntOpenHashMap colorMaskPerBuffer = new Int2IntOpenHashMap();
     // The draw-buffer slots the per-attachment form resolves (the renderer's attachment
     // ceiling). An indexed buffer-0 write pins the unrecorded slots in this range.
@@ -159,12 +168,30 @@ public final class DirectGlStateTracker {
 
     DirectGlStateTracker(DirectGlRuntime shell) {
         this.shell = shell;
+        // fastutil 7.1 has no primitive getOrDefault override, so the merged
+        // seat's getOrDefault(buf, -1) was Map's boxed default method
+        // (containsKey + get, both boxed) - slower than the containsKey + get
+        // it replaced (all-seats audit, seat 61: 0.554x). The default return
+        // value carries the same -1 absent answer in one primitive get.
+        // clear() keeps the default, and no other reader asks this map for a
+        // default-valued get, so nothing else moves.
+        this.colorMaskPerBuffer.defaultReturnValue(-1);
     }
 
     // -- register sync (the interface-3 contract exchange) ----------------------
 
     /** Register -> converter: the excursion starts from Lane 2's truth. */
     public void syncFromRegister(LightStateRegister register) {
+        // The excursion starts from Lane 2's scalar truth: indexed enable exceptions
+        // and per-buffer blend/mask records belong to the previous excursion alone, so
+        // no stale per-buffer entry can leak into this one. The scalar enables seeded
+        // below are then broadcast to every indexed slot at the end of the seed.
+        this.enabledCapsIndexed.clear();
+        this.disabledCapsIndexed.clear();
+        this.indexedCapDefault.clear();
+        this.blendFuncPerBuffer.clear();
+        this.blendEquationPerBuffer.clear();
+        this.colorMaskPerBuffer.clear();
         // The guest's program selection enters with the register's value; only the
         // guest's own glUseProgram moves it during the excursion (see guestProgram).
         this.shell.programStore.guestProgram = register.activeProgramId();
@@ -298,6 +325,12 @@ public final class DirectGlStateTracker {
                     ? Lane2StateMirror.current().lightmapUnitEnabled()
                     : household.texture2dEnabled(unit));
         }
+        // The tex-env half of the excursion entrance (#3655's reverse direction): the game's
+        // combine, scale and env-colour state lives in NativeTextureEnvironment, while the FFP
+        // fragment key and uniforms read the GLSM per-unit TexEnvState. Seed all units, not
+        // just the active one: RenderLivingBase.setBrightness writes its hurt tint to unit 1
+        // and then restores unit 0 before the excursion opens.
+        syncTexEnvFromNative();
         Lane2StateMirror mirror = Lane2StateMirror.current();
         if (register == mirror.register()) {
             // Seed from the mirror household's immediate state, not from the
@@ -408,6 +441,7 @@ public final class DirectGlStateTracker {
             // aircraft glow parts stay lit instead of unlit.
             syncLightingFromImmediate(immediate);
             syncFog(ImmediateFogState.current());
+            syncAlphaTest(immediate);
             GLStateManager.seedCurrentColor(
                     immediate.colorRed(), immediate.colorGreen(),
                     immediate.colorBlue(), immediate.colorAlpha());
@@ -416,6 +450,10 @@ public final class DirectGlStateTracker {
             register.currentMatrix(matrix);
             GLSMMatrices.setModelViewMatrix(facet$refillSeedMatrix(this.syncMatrix4Scratch, matrix));
         }
+        // Lane 2 carries only scalar capability state, and a scalar enable covers
+        // every indexed slot. Rebuild the broadcast from the final seeded scalars so
+        // any index without an excursion exception answers the seeded scalar state.
+        this.indexedCapDefault.addAll(this.enabledCaps);
     }
 
     /**
@@ -501,6 +539,141 @@ public final class DirectGlStateTracker {
         fog.getFogColor().set(color[0], color[1], color[2]);
         fog.getFogColorBuffer().put(0, color[0]).put(1, color[1]).put(2, color[2]).put(3, game.colorAlpha());
         GLStateManager.ctx().fragmentGeneration++;
+    }
+
+    /**
+     * Seeds the GLSM alpha test from Lane 2's table at excursion entry: the GlStateManager and
+     * raw alpha routes write the table, while FragmentKey and CompatUniformManager read GLSM's
+     * alphaState and alphaTest. Value-guarded like the lighting and fog seeds, without
+     * recording display-list traffic or forwarding executor traffic.
+     */
+    private static void syncAlphaTest(Lane2ImmediateState game) {
+        boolean changed = false;
+        BooleanStateStack alphaTest = GLStateManager.getAlphaTest();
+        final boolean enabled = game.alphaTestEnabled();
+        if (alphaTest.isEnabled() != enabled) {
+            alphaTest.setEnabled(enabled);
+            changed = true;
+        }
+        final int function = game.alphaFunc();
+        final float reference = game.alphaFuncReference();
+        AlphaStateStack alphaState = GLStateManager.getAlphaState();
+        if (alphaState.getFunction() != function || Float.compare(alphaState.getReference(), reference) != 0) {
+            alphaState.beforeModify();
+            alphaState.setFunction(function);
+            alphaState.setReference(reference);
+            changed = true;
+        }
+        if (changed) {
+            GLStateManager.ctx().fragmentGeneration++;
+        }
+    }
+
+    /**
+     * Seeds the GLSM per-unit texture environment from {@link NativeTextureEnvironment}, the store every raw and
+     * manager texEnv route writes. The GLSM stub mirrors its own writes into that store, but the reverse never
+     * happened: the mixin and hint entries cancel the GL call after writing the native store, so generated FFP
+     * programs and display-list excursions read whatever GLSM held from an earlier excursion instead of the game's
+     * combine, scale and env-colour state. Value-guarded like the lighting and fog seeds: an unchanged environment
+     * writes nothing and bumps no generation. Runs for every register, not only the mirror's, because the native
+     * environment is a process-global owner independent of the register's identity.
+     */
+    private static void syncTexEnvFromNative() {
+        NativeTextureEnvironment game = NativeTextureEnvironment.current();
+        TextureUnitArray textures = GLStateManager.getTextures();
+        boolean changed = false;
+        final int units = Math.min(GLStateManager.MAX_TEXTURE_UNITS, NativeTextureEnvironment.UNITS);
+        for (int unit = 0; unit < units; unit++) {
+            TexEnvState state = textures.getTexEnvState(unit);
+            // Native stores only the pnames a writer sent; its unset defaults are partial (most combine args and
+            // scales read as 0). A zero answer therefore maps to the GL default TexEnvState.reset() starts from, so
+            // a unit nobody wrote keeps its defaults and a fresh environment produces no changes.
+            final int mode = texEnvEnumOrDefault(game.unitParameter(unit, NativeTextureEnvironment.MODE),
+                    GL11.GL_MODULATE);
+            final int combineRgb = texEnvEnumOrDefault(game.unitParameter(unit, NativeTextureEnvironment.RGB),
+                    GL11.GL_MODULATE);
+            final int combineAlpha = texEnvEnumOrDefault(game.unitParameter(unit, NativeTextureEnvironment.ALPHA),
+                    GL11.GL_MODULATE);
+            final int sourceRgb0 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_SOURCE0_RGB),
+                    GL11.GL_TEXTURE);
+            final int sourceRgb1 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_SOURCE1_RGB),
+                    GL13.GL_PREVIOUS);
+            final int sourceRgb2 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_SOURCE2_RGB),
+                    GL13.GL_CONSTANT);
+            final int sourceAlpha0 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_SOURCE0_ALPHA),
+                    GL11.GL_TEXTURE);
+            final int sourceAlpha1 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_SOURCE1_ALPHA),
+                    GL13.GL_PREVIOUS);
+            final int sourceAlpha2 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_SOURCE2_ALPHA),
+                    GL13.GL_CONSTANT);
+            final int operandRgb0 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_OPERAND0_RGB),
+                    GL11.GL_SRC_COLOR);
+            final int operandRgb1 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_OPERAND1_RGB),
+                    GL11.GL_SRC_COLOR);
+            final int operandRgb2 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_OPERAND2_RGB),
+                    GL11.GL_SRC_ALPHA);
+            final int operandAlpha0 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_OPERAND0_ALPHA),
+                    GL11.GL_SRC_ALPHA);
+            final int operandAlpha1 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_OPERAND1_ALPHA),
+                    GL11.GL_SRC_ALPHA);
+            final int operandAlpha2 = texEnvEnumOrDefault(game.unitParameter(unit, GL13.GL_OPERAND2_ALPHA),
+                    GL11.GL_SRC_ALPHA);
+            final float scaleRgb = texEnvScaleOrDefault(game.unitParameter(unit, GL13.GL_RGB_SCALE));
+            final float scaleAlpha = texEnvScaleOrDefault(game.unitParameter(unit, GL11.GL_ALPHA_SCALE));
+            final float colorR = game.unitColorComponent(unit, 0);
+            final float colorG = game.unitColorComponent(unit, 1);
+            final float colorB = game.unitColorComponent(unit, 2);
+            final float colorA = game.unitColorComponent(unit, 3);
+            if (state.mode == mode && state.combineRgb == combineRgb && state.combineAlpha == combineAlpha
+                    && state.sourceRgb[0] == sourceRgb0 && state.sourceRgb[1] == sourceRgb1
+                    && state.sourceRgb[2] == sourceRgb2 && state.sourceAlpha[0] == sourceAlpha0
+                    && state.sourceAlpha[1] == sourceAlpha1 && state.sourceAlpha[2] == sourceAlpha2
+                    && state.operandRgb[0] == operandRgb0 && state.operandRgb[1] == operandRgb1
+                    && state.operandRgb[2] == operandRgb2 && state.operandAlpha[0] == operandAlpha0
+                    && state.operandAlpha[1] == operandAlpha1 && state.operandAlpha[2] == operandAlpha2
+                    && Float.compare(state.scaleRgb, scaleRgb) == 0
+                    && Float.compare(state.scaleAlpha, scaleAlpha) == 0
+                    && Float.compare(state.envColorR, colorR) == 0 && Float.compare(state.envColorG, colorG) == 0
+                    && Float.compare(state.envColorB, colorB) == 0 && Float.compare(state.envColorA, colorA) == 0) {
+                continue;
+            }
+            state.beforeModify();
+            state.mode = mode;
+            state.combineRgb = combineRgb;
+            state.combineAlpha = combineAlpha;
+            state.sourceRgb[0] = sourceRgb0;
+            state.sourceRgb[1] = sourceRgb1;
+            state.sourceRgb[2] = sourceRgb2;
+            state.sourceAlpha[0] = sourceAlpha0;
+            state.sourceAlpha[1] = sourceAlpha1;
+            state.sourceAlpha[2] = sourceAlpha2;
+            state.operandRgb[0] = operandRgb0;
+            state.operandRgb[1] = operandRgb1;
+            state.operandRgb[2] = operandRgb2;
+            state.operandAlpha[0] = operandAlpha0;
+            state.operandAlpha[1] = operandAlpha1;
+            state.operandAlpha[2] = operandAlpha2;
+            state.scaleRgb = scaleRgb;
+            state.scaleAlpha = scaleAlpha;
+            state.envColorR = colorR;
+            state.envColorG = colorG;
+            state.envColorB = colorB;
+            state.envColorA = colorA;
+            changed = true;
+        }
+        if (changed) {
+            GLStateManager.ctx().fragmentGeneration++;
+        }
+    }
+
+    /** Native's unset value for an enum pname is 0; valid GL tex-env enums and scales are never 0. */
+    private static int texEnvEnumOrDefault(int value, int glDefault) {
+        return value == 0 ? glDefault : value;
+    }
+
+    /** Native carries a scale as its rounded int (1, 2 or 4); unset reads 0 and means GL's default 1. */
+    private static float texEnvScaleOrDefault(int value) {
+        return value == 0 ? 1.0F : (float) value;
     }
 
     /** Converter -> register: Lane 2 re-reads the state the excursion leaves behind. */
@@ -842,6 +1015,10 @@ public final class DirectGlStateTracker {
             case 0x8002 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
             case 0x8003 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_CONSTANT_ALPHA;
             case 0x8004 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+            case 0x88F9 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC1_COLOR;
+            case 0x88FA -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+            case 0x8589 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC1_ALPHA;
+            case 0x88FB -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
             default -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE;
         };
     }
@@ -1208,12 +1385,12 @@ public final class DirectGlStateTracker {
      * recorded per-buffer mask, or buffer 0's where none was recorded. */
     int colorMaskForBuffer(int buf) {
         if (buf > 0) {
-            // One probe instead of containsKey plus get: every recorded mask is
-            // the 4 RGBA write bits (both writers build it from the channel
-            // booleans, directly or via the pinned buffer-0 mask), so it lies in
-            // 0..15 and -1 can only mean "nothing recorded". A recorded 0 (all
-            // channels off) stays a real record, distinct from absence.
-            int recorded = this.colorMaskPerBuffer.getOrDefault(buf, -1);
+            // One primitive probe: the map's default return value is -1 and
+            // every recorded mask lies in 0..15 (both writers build it from
+            // the channel booleans, directly or via the pinned buffer-0
+            // mask), so a negative answer is exactly "nothing recorded" and
+            // a recorded 0 (all channels off) stays a real record.
+            int recorded = this.colorMaskPerBuffer.get(buf);
             if (recorded >= 0) {
                 return recorded;
             }

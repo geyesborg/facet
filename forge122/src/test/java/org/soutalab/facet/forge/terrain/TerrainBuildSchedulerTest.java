@@ -2,7 +2,11 @@ package org.soutalab.facet.forge.terrain;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -100,10 +104,10 @@ class TerrainBuildSchedulerTest {
         try (TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2)) {
             WorldSectionSnapshot snapshot = scheduler.acquireSnapshot();
             snapshot.fill(0, 0, 0);
-            // The driver's pattern: the future's completion returns the snapshot.
+            // The driver's pattern: the worker-release hook returns the snapshot.
             java.util.concurrent.CompletableFuture<MeshBuffers> future =
-                    scheduler.build(snapshot, new SectionMesherTest.Stub(), MesherOptions.PACK_OFF);
-            future.whenComplete((buffers, error) -> scheduler.releaseSnapshot(snapshot));
+                    scheduler.build(snapshot, new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                            null, () -> scheduler.releaseSnapshot(snapshot));
             future.get(30, TimeUnit.SECONDS);
             assertTrue(acquireEventually(scheduler, snapshot),
                     "the completed build's snapshot comes back out of the pool");
@@ -116,10 +120,10 @@ class TerrainBuildSchedulerTest {
             WorldSectionSnapshot snapshot = scheduler.acquireSnapshot();
             snapshot.fill(0, 0, 0);
             java.util.concurrent.CompletableFuture<MeshBuffers> future =
-                    scheduler.build(snapshot, new SectionMesherTest.Stub(), MesherOptions.PACK_OFF);
-            future.whenComplete((buffers, error) -> scheduler.releaseSnapshot(snapshot));
-            // Occupy the pool so the cancel lands while queued or done - either way the
-            // completion callback is what returns the snapshot (an unload cancels like this).
+                    scheduler.build(snapshot, new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                            null, () -> scheduler.releaseSnapshot(snapshot));
+            // The cancel may land while queued, running or already done - either way the
+            // worker-release hook is what returns the snapshot (an unload cancels like this).
             future.cancel(false);
             assertTrue(acquireEventually(scheduler, snapshot),
                     "a cancelled build still returns its snapshot");
@@ -228,6 +232,152 @@ class TerrainBuildSchedulerTest {
         }
         assertFalse(java.util.Objects.equals(expected.axisLayerList(0), noRule.axisLayerList(0)),
                 "the fixture must be rule-sensitive: no rule, different light on the +X face");
+    }
+
+    @Test
+    void closeWaitsForRunningBuildAndDrainsQueuedBuild() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch closed = new CountDownLatch(1);
+        TerrainBuildScheduler scheduler = new TerrainBuildScheduler(1);
+        Thread closer = new Thread(() -> {
+            try {
+                scheduler.close();
+            } finally {
+                closed.countDown();
+            }
+        }, "Test-Scheduler-Closer");
+        try {
+            CompletableFuture<MeshBuffers> running = scheduler.build(
+                    stoneSnapshot(), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                    () -> {
+                        entered.countDown();
+                        try {
+                            release.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    },
+                    null);
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "the build reached the blocked worker");
+            CompletableFuture<MeshBuffers> queued = scheduler.build(
+                    stoneSnapshot(), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF);
+            closer.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!scheduler.isClosed() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertTrue(scheduler.isClosed(), "close stopped accepting builds");
+            assertFalse(closed.await(200, TimeUnit.MILLISECONDS),
+                    "close must not return while the running build is active");
+            assertFalse(running.isDone(), "the running build is still blocked");
+            assertThrows(IllegalStateException.class,
+                    () -> scheduler.build(stoneSnapshot(), new SectionMesherTest.Stub(),
+                            MesherOptions.PACK_OFF),
+                    "a closed scheduler refuses new builds");
+
+            release.countDown();
+            assertTrue(closed.await(30, TimeUnit.SECONDS),
+                    "close returns only after running and queued builds drain");
+            closer.join(30_000L);
+            assertTrue(running.isDone(), "running build completed before close returned");
+            assertTrue(queued.isDone(), "queued build drained before close returned");
+            MeshBuffers firstOut = running.get(1, TimeUnit.SECONDS);
+            MeshBuffers secondOut = queued.get(1, TimeUnit.SECONDS);
+            assertEquals(6, firstOut.axisTotal());
+            assertEquals(6, secondOut.axisTotal());
+            scheduler.releaseBuffers(firstOut);
+            scheduler.releaseBuffers(secondOut);
+        } finally {
+            release.countDown();
+            closer.join(30_000L);
+            scheduler.close();
+        }
+    }
+
+    @Test
+    void closedBuildReleasesResourcesExactlyOnce() {
+        TerrainBuildScheduler scheduler = new TerrainBuildScheduler(1);
+        scheduler.close();
+        AtomicInteger releases = new AtomicInteger();
+        assertThrows(IllegalStateException.class,
+                () -> scheduler.build(stoneSnapshot(), new SectionMesherTest.Stub(),
+                        MesherOptions.PACK_OFF, null, releases::incrementAndGet),
+                "a closed scheduler refuses new builds");
+        assertEquals(1, releases.get(),
+                "a closed rejection still runs the caller's resource-release hook once");
+    }
+
+    @Test
+    void closeInterruptDrainsQueuedBuildAndReleasesResources() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch hold = new CountDownLatch(1);
+        AtomicInteger runningReleases = new AtomicInteger();
+        AtomicInteger queuedReleases = new AtomicInteger();
+        AtomicBoolean closerRestoredInterrupt = new AtomicBoolean();
+        CountDownLatch closed = new CountDownLatch(1);
+        TerrainBuildScheduler scheduler = new TerrainBuildScheduler(1);
+        Thread closer = new Thread(() -> {
+            try {
+                scheduler.close();
+            } finally {
+                closerRestoredInterrupt.set(Thread.currentThread().isInterrupted());
+                closed.countDown();
+            }
+        }, "Test-Scheduler-Interrupt-Closer");
+        try {
+            CompletableFuture<MeshBuffers> running = scheduler.build(
+                    stoneSnapshot(), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                    () -> {
+                        entered.countDown();
+                        try {
+                            hold.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    },
+                    () -> runningReleases.incrementAndGet());
+            assertTrue(entered.await(30, TimeUnit.SECONDS),
+                    "the first build reached the blocked single mesh worker");
+            CompletableFuture<MeshBuffers> queued = scheduler.build(
+                    stoneSnapshot(), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                    null, () -> queuedReleases.incrementAndGet());
+            assertFalse(queued.isDone(), "the second build waits behind the occupied worker");
+
+            closer.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!scheduler.isClosed() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertTrue(scheduler.isClosed(), "close stopped accepting builds");
+            closer.interrupt();
+            assertTrue(closed.await(30, TimeUnit.SECONDS),
+                    "close returns after interrupting the worker and draining the queue");
+
+            assertTrue(running.isDone(), "the interrupted running build completed before close returned");
+            assertTrue(queued.isDone(), "the interrupt-drained queued build's future completed");
+            assertTrue(queued.isCancelled(), "the drained queued build completed as cancelled");
+            assertEquals(1, queuedReleases.get(),
+                    "the drained queued build's resource-release hook ran exactly once");
+            assertEquals(1, runningReleases.get(),
+                    "the running build's resource-release hook ran exactly once");
+            assertTrue(closerRestoredInterrupt.get(), "close restores the caller's interrupt status");
+            MeshBuffers out = running.get(1, TimeUnit.SECONDS);
+            assertEquals(6, out.axisTotal());
+            scheduler.releaseBuffers(out);
+        } finally {
+            hold.countDown();
+            closer.join(30_000L);
+            scheduler.close();
+        }
+    }
+
+    private static WorldSectionSnapshot stoneSnapshot() {
+        WorldSectionSnapshot snap = new WorldSectionSnapshot();
+        snap.fill(0, 0, 0);
+        java.util.Arrays.fill(snap.skyLight(), (byte) 15);
+        snap.states()[WorldSectionSnapshot.index(8, 8, 8)] = 1;
+        return snap;
     }
 
     /**

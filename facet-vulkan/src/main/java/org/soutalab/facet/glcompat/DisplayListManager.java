@@ -290,25 +290,43 @@ public final class DisplayListManager {
         currentRecorder.recordDisable(cap);
     }
 
-    // Clear commands don't affect subsequent draws, just clear buffers.
+    public static void recordEnablei(int cap, int index) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordEnablei(cap, index);
+    }
+
+    public static void recordDisablei(int cap, int index) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordDisablei(cap, index);
+    }
+
+    // Clear commands sit between draws in list order: they clear the buffer (or set the value a
+    // later clear uses), so a merged draw range must not move across them and replay either before
+    // or after the clear in the wrong order.
 
     public static void recordClear(int mask) {
         if (currentRecorder == null) return;
+        drawBarrier();
         currentRecorder.recordClear(mask);
     }
 
     public static void recordClearColor(float r, float g, float b, float a) {
         if (currentRecorder == null) return;
+        drawBarrier();
         currentRecorder.recordClearColor(r, g, b, a);
     }
 
     public static void recordClearDepth(double depth) {
         if (currentRecorder == null) return;
+        drawBarrier();
         currentRecorder.recordClearDepth(depth);
     }
 
     public static void recordClearStencil(int s) {
         if (currentRecorder == null) return;
+        drawBarrier();
         currentRecorder.recordClearStencil(s);
     }
 
@@ -339,6 +357,12 @@ public final class DisplayListManager {
         currentRecorder.recordColorMask(r, g, b, a);
     }
 
+    public static void recordColorMaski(int index, boolean r, boolean g, boolean b, boolean a) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordColorMaski(index, r, g, b, a);
+    }
+
     public static void recordDepthMask(boolean flag) {
         if (currentRecorder == null) return;
         drawBarrier();
@@ -361,6 +385,12 @@ public final class DisplayListManager {
         if (currentRecorder == null) return;
         drawBarrier();
         currentRecorder.recordBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+    }
+
+    public static void recordBlendFuncSeparatei(int buf, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordBlendFuncSeparatei(buf, srcRgb, dstRgb, srcAlpha, dstAlpha);
     }
 
     public static void recordBlendEquation(int modeRgb, int modeAlpha) {
@@ -766,6 +796,7 @@ public final class DisplayListManager {
     public static void recordCallList(int listId) {
         if (currentRecorder == null) return;
         matrixBarrier();  // Matrix barrier: nested list has own transforms
+        drawBarrier();    // Nested list draws/state execute between surrounding draws
         currentRecorder.recordCallList(listId);
     }
 
@@ -793,19 +824,21 @@ public final class DisplayListManager {
         currentRecorder.recordDrawBuffers(count, bufs);
     }
 
-    // Complex commands are texture uploads - not draw barriers
+    // Complex commands (texture uploads and other resource-affecting operations) change state or
+    // resource contents between draws, so they close the pending draw merge. The state-preserving
+    // push/pop commands in this class record directly through CommandRecorder to stay non-barriers.
     public static void recordComplexCommand(DisplayListCommand cmd) {
         if (currentRecorder == null) return;
+        drawBarrier();
         currentRecorder.recordComplexCommand(cmd);
     }
 
     /**
-     * Records a Java-side state command. Unlike {@link #recordComplexCommand} the command changes render state for
-     * the draws that follow it, so it closes the pending draw merge.
+     * Records a Java-side state command. Like any complex command it changes state for the draws
+     * that follow it, so it closes the pending draw merge.
      */
     public static void recordStateCommand(DisplayListCommand cmd) {
-        drawBarrier();
-        currentRecorder.recordComplexCommand(cmd);
+        recordComplexCommand(cmd);
     }
 
     /** Records a state command only when the same command is not already the tail of the stream. */
@@ -816,15 +849,21 @@ public final class DisplayListManager {
     }
 
     public static void recordLoadMatrix(Matrix4f matrix) {
-        if (currentRecorder != null) currentRecorder.recordLoadMatrix(matrix);
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordLoadMatrix(matrix);
     }
 
     public static void recordLoadIdentity() {
-        if (currentRecorder != null) currentRecorder.recordLoadIdentity();
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordLoadIdentity();
     }
 
     public static void recordDrawArrays(int mode, int start, int count) {
-        if (currentRecorder != null) currentRecorder.recordDrawArrays(mode, start, count);
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordDrawArrays(mode, start, count);
     }
 
     /**
@@ -840,8 +879,17 @@ public final class DisplayListManager {
         currentRecorder.recordIndexedDrawCapture(capture);
     }
 
-    public static void recordBindVBO(int vbo) { if (currentRecorder != null) currentRecorder.recordBindVBO(vbo); }
-    public static void recordBindVAO(int vao) { if (currentRecorder != null) currentRecorder.recordBindVAO(vao); }
+    public static void recordBindVBO(int vbo) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordBindVBO(vbo);
+    }
+
+    public static void recordBindVAO(int vao) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordBindVAO(vao);
+    }
 
     /**
      * Add an immediate mode draw to the current display list compilation.
@@ -1365,8 +1413,10 @@ public final class DisplayListManager {
     }
 
     private static void addAccumulatedDraw(DirectTessellator tessellator, boolean copyLast) {
-        final int cmdIndex = getCommandCount();
+        // Flush any pending transform first: the emitted MultMatrix is part of this draw's state
+        // and must sit ahead of the draw, so the draw's command index starts after that flush.
         matrixBarrier();
+        final int cmdIndex = getCommandCount();
 
         if (accumulatedDraws.isEmpty()) {
             accumulatedDraws.add(
@@ -1578,7 +1628,8 @@ public final class DisplayListManager {
         return "Unknown";
     }
 
-    private static String guessModFromClassName(String className) {
+    // Package-private for the contract test.
+    static String guessModFromClassName(String className) {
         final String lc = className.toLowerCase();
 
         // Common mod package patterns (use lowercase for matching)
@@ -1609,10 +1660,22 @@ public final class DisplayListManager {
         if (lc.contains("draconicevolution")) return "Draconic Evolution";
         if (lc.contains("net.minecraft")) return "Minecraft";
 
-        // Extract first 2 package segments as fallback
-        final String[] parts = className.split("\\.");
-        if (parts.length >= 2) {
-            return parts[0] + "." + parts[1];
+        // Extract first 2 package segments as fallback, from bounds
+        // instead of splitting the whole name. split("\\.") drops
+        // trailing empty segments, so a second segment exists only
+        // when a non-dot character follows the first dot; the result
+        // is then the text up to the second dot, or the whole name
+        // when there is none.
+        final int firstDot = className.indexOf('.');
+        if (firstDot >= 0) {
+            int end = className.length();
+            while (end > firstDot + 1 && className.charAt(end - 1) == '.') {
+                end--;
+            }
+            if (end > firstDot + 1) {
+                final int secondDot = className.indexOf('.', firstDot + 1);
+                return secondDot >= 0 ? className.substring(0, secondDot) : className;
+            }
         }
         return className;
     }

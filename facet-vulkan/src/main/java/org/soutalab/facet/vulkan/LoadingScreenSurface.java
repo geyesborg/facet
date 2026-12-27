@@ -201,8 +201,17 @@ public final class LoadingScreenSurface {
 
     private LoadingFramePresenter background;
     private boolean backgroundRefused;
+    /** Wrapper whose images the live presenter acquired from; client-thread only. */
+    private VulkanSwapchain backgroundSwapchain;
+    /**
+     * Client thread: the worker was still mid-frame when stopped, so {@link #backgroundSwapchain} is retained
+     * for the late stale verdict the in-flight frame may still publish.
+     */
+    private boolean backgroundStopUnconfirmed;
     private volatile boolean backgroundStale;
     private volatile Throwable backgroundFailure;
+    /** Poisoned-presenter retirements, bounded across rebuilds; worker-only and reset by a presented frame. */
+    private int backgroundPoisonFailures;
     /** Written by the worker, read by the client thread after the worker stopped. */
     private int backgroundFrames;
     private long backgroundLastNanos;
@@ -226,8 +235,8 @@ public final class LoadingScreenSurface {
             refuseBackground("the present worker failed: " + failure);
             return false;
         }
+        requestBackgroundRetirement(live);
         if (this.background != null) {
-            if (this.backgroundStale) live.noteLoadingRebuildNeeded();
             if (!live.loadingExtentDrifted()) return true;
             stopBackground();
             if (this.backgroundRefused) return false;
@@ -240,7 +249,6 @@ public final class LoadingScreenSurface {
         }
         this.backgroundContext = context;
         context.queueAccess().claimWindowThread();
-        this.backgroundStale = false;
         LoadingFramePresenter presenter;
         try {
             presenter = new LoadingFramePresenter(context, swapchain.swapchain(), swapchain.loadingImages(),
@@ -250,6 +258,7 @@ public final class LoadingScreenSurface {
             return false;
         }
         this.background = presenter;
+        this.backgroundSwapchain = swapchain;
         int[] failures = new int[1];
         context.startPresentIdleTask(() -> backgroundFrame(presenter, painter, intervalNanos, failures));
         return true;
@@ -265,6 +274,7 @@ public final class LoadingScreenSurface {
             if (picture == null) throw new IllegalStateException("the loading picture was refused");
             switch (presenter.present(picture)) {
                 case PRESENTED -> {
+                    this.backgroundPoisonFailures = 0;
                     if (this.backgroundFrames++ == 0) {
                         System.out.println("[Facet] FACET_LOADING_SCREEN drawn by the present worker, size="
                                 + presenter.width() + "x" + presenter.height());
@@ -281,10 +291,19 @@ public final class LoadingScreenSurface {
                     this.backgroundStale = true;
                     return -1L;
                 }
-                case FAILED -> throw new IllegalStateException("the loading frame could not be presented");
+                case FAILED -> {
+                    if (presenter.poisoned()) {
+                        return retirePoisonedBackground(
+                                new IllegalStateException("the loading frame could not be presented"));
+                    }
+                    throw new IllegalStateException("the loading frame could not be presented");
+                }
             }
             failures[0] = 0;
         } catch (RuntimeException | LinkageError error) {
+            if (presenter.poisoned()) {
+                return retirePoisonedBackground(error);
+            }
             if (++failures[0] >= MAX_BACKGROUND_FAILURES) {
                 this.backgroundFailure = error;
                 return -1L;
@@ -295,19 +314,64 @@ public final class LoadingScreenSurface {
         return Math.max(intervalNanos - took, took);
     }
 
+    /**
+     * Retires a poisoned presenter with its swapchain: core Vulkan cannot hand an acquired image back, so the
+     * next client tick rebuilds the swapchain and builds a fresh presenter. Repeated failures across those
+     * rebuilds fall back to the client thread instead of rebuilding forever.
+     */
+    private long retirePoisonedBackground(Throwable error) {
+        this.backgroundStale = true;
+        if (++this.backgroundPoisonFailures >= MAX_BACKGROUND_FAILURES) {
+            this.backgroundFailure = error;
+        }
+        return -1L;
+    }
+
+    /**
+     * Client thread: turns the worker's stale verdict into a swapchain rebuild request. Core Vulkan cannot hand an
+     * acquired image back, so the swapchain that fed the poisoned presenter must be retired whether the next tick
+     * consumes the verdict, the worker is refused, or loading finishes/deletes before that tick.
+     *
+     * @return whether a stale verdict was pending and has now been consumed
+     */
+    private boolean requestBackgroundRetirement(VulkanSwapchain live) {
+        if (!this.backgroundStale) return false;
+        if (live != null) live.noteLoadingRebuildNeeded();
+        if (this.backgroundSwapchain != null) this.backgroundSwapchain.noteLoadingRebuildNeeded();
+        this.backgroundStale = false;
+        return true;
+    }
+
     /** Client thread: returns once the worker no longer touches the window. */
     void stopBackground() {
         LoadingFramePresenter presenter = this.background;
-        if (presenter == null) return;
-        this.background = null;
-        if (!this.backgroundContext.stopPresentIdleTask()
-                || this.backgroundContext.queueAccess().waitIdle(this.backgroundContext.queue())
-                        != org.lwjgl.vulkan.VK10.VK_SUCCESS) {
-            // The worker or the GPU may still use the handles, so they are left to the process teardown.
-            refuseBackground("the present worker did not stop");
+        if (presenter != null) {
+            this.background = null;
+            boolean workerStopped = this.backgroundContext.stopPresentIdleTask();
+            if (!workerStopped
+                    || this.backgroundContext.queueAccess().waitIdle(this.backgroundContext.queue())
+                            != org.lwjgl.vulkan.VK10.VK_SUCCESS) {
+                // The worker or the GPU may still use the handles, so they are left to the process teardown.
+                boolean retired = requestBackgroundRetirement(null);
+                if (workerStopped || retired) {
+                    this.backgroundSwapchain = null;
+                } else {
+                    this.backgroundStopUnconfirmed = true;
+                }
+                refuseBackground("the present worker did not stop");
+                return;
+            }
+            presenter.delete();
+        }
+        if (this.backgroundStopUnconfirmed) {
+            if (requestBackgroundRetirement(null)) {
+                this.backgroundStopUnconfirmed = false;
+                this.backgroundSwapchain = null;
+            }
             return;
         }
-        presenter.delete();
+        requestBackgroundRetirement(null);
+        this.backgroundSwapchain = null;
     }
 
     private void refuseBackground(String reason) {

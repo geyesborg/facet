@@ -25,6 +25,16 @@ public final class EntityMembershipEpoch {
     private EntityMembershipEpoch() {
     }
 
+    /**
+     * Releases the fast-path world reference at a client world boundary. The weak
+     * per-world counters stay (a live world still receives its own epoch); only the
+     * strong last-asked world reference is dropped.
+     */
+    public static synchronized void resetWorldState() {
+        lastWorld = null;
+        lastEpoch = 0L;
+    }
+
     public static long current(World world) {
         if (world == lastWorld) {
             return lastEpoch;

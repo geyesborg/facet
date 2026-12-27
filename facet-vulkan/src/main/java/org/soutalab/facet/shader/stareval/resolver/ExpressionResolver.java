@@ -311,37 +311,43 @@ public class ExpressionResolver {
 			// the float form. Bare literals are unchanged.
 			boolean unsignedLiteral = str.length() >= 2
 					&& (str.charAt(str.length() - 1) == 'u' || str.charAt(str.length() - 1) == 'U');
-			String digits = unsignedLiteral ? str.substring(0, str.length() - 1) : str;
+			// The literal's digits are str[0, end): the unsigned suffix
+			// and any radix prefix are bounds, not substring copies.
+			// The bounds parse overloads read exactly the characters
+			// the copies held, so values and refusals are unchanged;
+			// only the NumberFormatException cause wording differs
+			// (the JDK bounds overload names the error index).
+			int end = unsignedLiteral ? str.length() - 1 : str.length();
 			try {
 				final int val;
-				if (digits.length() >= 2 && digits.charAt(0) == '0') {
-					final char prefix = digits.charAt(1);
+				if (end >= 2 && str.charAt(0) == '0') {
+					final char prefix = str.charAt(1);
 					if (prefix == 'b' || prefix == 'B') {
 						radixLiteral = true;
 						val = unsignedLiteral
-								? Integer.parseUnsignedInt(digits.substring(2), 2)
-								: Integer.parseInt(digits.substring(2), 2);
+								? Integer.parseUnsignedInt(str, 2, end, 2)
+								: Integer.parseInt(str, 2, end, 2);
 					} else if (prefix == 'x' || prefix == 'X') {
 						radixLiteral = true;
 						val = unsignedLiteral
-								? Integer.parseUnsignedInt(digits.substring(2), 16)
-								: Integer.parseInt(digits.substring(2), 16);
-					} else if (isAllDigits(digits, 1)) {
+								? Integer.parseUnsignedInt(str, 2, end, 16)
+								: Integer.parseInt(str, 2, end, 16);
+					} else if (isAllDigits(str, 1, end)) {
 						radixLiteral = true;
 						val = unsignedLiteral
-								? Integer.parseUnsignedInt(digits.substring(1), 8)
-								: Integer.parseInt(digits.substring(1), 8);
+								? Integer.parseUnsignedInt(str, 1, end, 8)
+								: Integer.parseInt(str, 1, end, 8);
 					} else if (unsignedLiteral) {
 						radixLiteral = true;
-						val = Integer.parseUnsignedInt(digits);
+						val = Integer.parseUnsignedInt(str, 0, end, 10);
 					} else {
-						val = Integer.parseInt(digits);
+						val = Integer.parseInt(str);
 					}
 				} else if (unsignedLiteral) {
 					radixLiteral = true;
-					val = Integer.parseUnsignedInt(digits);
+					val = Integer.parseUnsignedInt(str, 0, end, 10);
 				} else
-					val = Integer.parseInt(digits);
+					val = Integer.parseInt(str);
 
 				return new ConstantExpression(Type.Int) {
 					@Override
@@ -390,8 +396,8 @@ public class ExpressionResolver {
 		});
 	}
 
-	private static boolean isAllDigits(String str, int from) {
-		for (int i = from; i < str.length(); i++) {
+	private static boolean isAllDigits(String str, int from, int end) {
+		for (int i = from; i < end; i++) {
 			char c = str.charAt(i);
 			if (c < '0' || c > '9') {
 				return false;

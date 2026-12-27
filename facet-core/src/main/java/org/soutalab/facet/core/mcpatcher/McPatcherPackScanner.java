@@ -34,7 +34,8 @@ import java.util.TreeMap;
  * <p>Unparseable or unreadable files are skipped and stay visible in
  * {@link Result#skipped()}; nothing is silently half-parsed. Known
  * OptiFine/MCPatcher features Facet does not implement yet (natural
- * textures, custom GUI/animations/lightmap) are
+ * textures, Better Grass, dynamic-lights config, CIT potion
+ * shortcut textures, custom GUI/animations/lightmap) are
  * recorded in {@link Result#unsupported()} so the caller can warn once
  * per reload instead of the pack silently half-applying. Emissive
  * {@code *_e.png} sheets are implemented (#2158) and ride the index as
@@ -695,14 +696,19 @@ public final class McPatcherPackScanner {
      * aggregated per feature and root so one pack yields a handful of
      * entries, sorted. Supported kinds
      * (ctm/cit/cem/sky/mob/random/font and emissive
-     * {@code *_e.png} sheets, #2158) are never reported; an
+     * {@code *_e.png} sheets, #2158) are never reported, except CIT
+     * potion shortcut textures (#5777), which have no consumer yet; an
      * {@code emissive.properties} counts unless its declared suffix was
      * honoured (#2605), because an invalid or shadowed declaration is
      * config the pack asked for that Facet did not apply. Fixed-name channel
      * colormaps are consumed as default palettes and never reported;
-     * any other {@code colormap/*.png} the pack did not declare via
-     * {@code <channel>.palette=} counts, so it is warned about once
-     * per reload instead of silently ignored.
+     * known fixed-name colormaps beyond those channels (#5683) are
+     * named individually, any other {@code colormap/*.png} the pack
+     * did not declare via {@code <channel>.palette=} counts as
+     * unreferenced, and per-block colormap
+     * {@code colormap/blocks/*.properties} files (#5816) count too, so
+     * they are warned about once per reload instead of silently
+     * ignored.
      */
     static List<String> unsupportedFeatures(List<String> paths) {
         return unsupportedFeatures(paths, null, List.of(), Set.of());
@@ -733,15 +739,80 @@ public final class McPatcherPackScanner {
             if (seg.length >= 5 && seg[3].equalsIgnoreCase("colormap")
                     && hasPngExtension(seg[seg.length - 1])) {
                 if (!consumed.contains(path)) {
-                    counts.merge("unreferenced colormap PNGs (" + root + "/" + seg[3] + "/)",
-                            1, Integer::sum);
+                    // Known fixed-name colormaps beyond the consumed
+                    // grass/foliage/water channels (#5683) are named
+                    // individually: the pack declared a documented
+                    // feature Facet has no consumer for yet, which is
+                    // not the same as an orphan PNG nothing references.
+                    // The consumer seats (durability bar, redstone
+                    // power, stems, pine/birch/swamp palettes,
+                    // particles, fog/sky) are later slices. A file a
+                    // pack declares via <channel>.palette= is consumed
+                    // above and never reaches here; unknown stems and
+                    // nested files stay unreferenced orphans.
+                    String fixedName = seg.length == 5
+                            ? fixedNameColormapWithoutConsumer(seg[4]) : null;
+                    if (fixedName != null) {
+                        counts.merge("fixed-name colormap " + fixedName + ".png ("
+                                + root + "/" + seg[3] + "/)", 1, Integer::sum);
+                    } else {
+                        counts.merge("unreferenced colormap PNGs (" + root + "/" + seg[3] + "/)",
+                                1, Integer::sum);
+                    }
                 }
             } else if (seg.length == 4 && isStemProperties(seg[3], "natural")) {
                 counts.merge("natural textures (" + root + "/natural.properties)", 1, Integer::sum);
+            } else if (seg.length == 4 && isStemProperties(seg[3], "bettergrass")) {
+                // Better Grass (#5845) has no consumer yet; name the
+                // root config once per reload instead of silently
+                // ignoring it, as natural.properties already is.
+                counts.merge("better grass (" + root + "/bettergrass.properties)", 1, Integer::sum);
+            } else if (seg.length == 4 && isStemProperties(seg[3], "dynamic_lights")) {
+                // OptiFine dynamic_lights.properties (#5883) has no
+                // consumer yet; name the root config once per reload
+                // instead of silently ignoring it, as
+                // natural.properties already is. Consumption (mod-jar
+                // enumeration, precedence against Facet's config
+                // overrides) is the later slice.
+                counts.merge("dynamic lights config (" + root + "/dynamic_lights.properties)",
+                        1, Integer::sum);
             } else if (seg.length == 4 && isStemProperties(seg[3], "emissive")
                     && !honouredEmissive.contains(path)) {
                 counts.merge("emissive texture config (" + root + "/emissive.properties)",
                         1, Integer::sum);
+            } else if (seg.length == 6
+                    && asciiEqualsIgnoreCase(seg[3], "colormap")
+                    && asciiEqualsIgnoreCase(seg[4], "blocks")
+                    && seg[5].length() > ".properties".length()
+                    && hasPropertiesExtension(seg[5])) {
+                // Per-block colormaps (#5816) have no consumer yet: a
+                // colormap/blocks/*.properties file (format=fixed needs
+                // no PNG at all) fell through every branch and was
+                // silently ignored, so name it in the warn-once list
+                // instead. Honouring it (block-list matching seat,
+                // palette.block.* keys, sampling) is the later slice.
+                // A lone colormap/blocks/*.png already counts as an
+                // unreferenced colormap PNG above and is unchanged.
+                // The label keeps the pack's actual segment spelling,
+                // as the CIT potion label below does.
+                counts.merge("per-block colormaps ("
+                        + root + "/" + seg[3] + "/" + seg[4] + "/)", 1, Integer::sum);
+            } else if (seg.length == 7
+                    && asciiEqualsIgnoreCase(seg[3], "cit")
+                    && asciiEqualsIgnoreCase(seg[4], "potion")
+                    && (asciiEqualsIgnoreCase(seg[5], "normal")
+                            || asciiEqualsIgnoreCase(seg[5], "splash")
+                            || asciiEqualsIgnoreCase(seg[5], "linger"))
+                    && seg[6].length() > 4 && hasPngExtension(seg[6])) {
+                // CIT potion shortcut textures (#5777) have no consumer
+                // yet: the filename-only form is never scanned as a rule,
+                // so name it in the warn-once list instead of silently
+                // ignoring it. Honouring it (filename-to-effect mapping
+                // on the type=item seat, #2765) is the later slice. The
+                // label keeps the pack's actual segment spelling, as the
+                // unsupported-folder labels below do.
+                counts.merge("CIT potion shortcut textures ("
+                        + root + "/" + seg[3] + "/" + seg[4] + "/)", 1, Integer::sum);
             } else if (seg.length >= 5) {
                 // The unsupported folder is recognised in any case (a
                 // Windows-authored pack may ship OPTIFINE/GUI/), so the
@@ -752,10 +823,16 @@ public final class McPatcherPackScanner {
                 // names contains k, the one letter a Unicode fold can
                 // reach (Kelvin sign), so the ASCII match rules exactly
                 // as the lower-cased switch did, lookalikes included.
-                String label = asciiEqualsIgnoreCase(seg[3], "gui") ? "custom GUI"
-                        : asciiEqualsIgnoreCase(seg[3], "anim") ? "custom animations"
-                        : asciiEqualsIgnoreCase(seg[3], "lightmap") ? "custom lightmap"
-                        : null;
+                // The three labels have distinct lengths: dispatch
+                // on the segment length so only the candidate of
+                // that length is compared, instead of trying all
+                // three on every pack path segment.
+                String label = switch (seg[3].length()) {
+                    case 3 -> asciiEqualsIgnoreCase(seg[3], "gui") ? "custom GUI" : null;
+                    case 4 -> asciiEqualsIgnoreCase(seg[3], "anim") ? "custom animations" : null;
+                    case 8 -> asciiEqualsIgnoreCase(seg[3], "lightmap") ? "custom lightmap" : null;
+                    default -> null;
+                };
                 if (label != null) {
                     counts.merge(label + " (" + root + "/" + seg[3] + "/)", 1, Integer::sum);
                 }
@@ -763,7 +840,9 @@ public final class McPatcherPackScanner {
         }
         List<String> out = new ArrayList<>();
         counts.forEach((entry, count) -> out.add(
-                entry.contains("natural.properties") || entry.contains("emissive.properties")
+                entry.contains("natural.properties") || entry.contains("bettergrass.properties")
+                        || entry.contains("dynamic_lights.properties")
+                        || entry.contains("emissive.properties")
                         ? entry : entry + " x" + count));
         return List.copyOf(out);
     }
@@ -794,6 +873,40 @@ public final class McPatcherPackScanner {
                 && asciiEqualsIgnoreCase(fileName, 0, channel.key.length(), channel.key)
                 && fileName.charAt(channel.key.length()) == '.'
                 && hasPngExtension(fileName);
+    }
+
+    /**
+     * The documented fixed-name colormaps beyond the consumed
+     * grass/foliage/water channels (#5683), in the proposal's
+     * prevalence order. None has a consumer yet; each is named in
+     * the unsupported list until its seat lands.
+     */
+    private static final List<String> FIXED_NAME_COLORMAPS_WITHOUT_CONSUMER = List.of(
+            "durability", "redstone", "pine", "birch", "swampgrass",
+            "swampfoliage", "pumpkinstem", "melonstem", "xporb",
+            "lavadrop", "myceliumparticle", "underwater", "underlava",
+            "fog0", "sky0");
+
+    /**
+     * The canonical stem when {@code fileName} is one of the known
+     * fixed-name colormaps without a consumer, in any ASCII case
+     * with a {@code .png} extension in any case; otherwise null.
+     * ASCII-only, like the channel stems: a Unicode lookalike stem
+     * stays an unreferenced orphan instead of naming a feature the
+     * pack did not declare in a spelling Facet would ever consume.
+     */
+    private static String fixedNameColormapWithoutConsumer(String fileName) {
+        if (!hasPngExtension(fileName)) {
+            return null;
+        }
+        for (String stem : FIXED_NAME_COLORMAPS_WITHOUT_CONSUMER) {
+            if (fileName.length() == stem.length() + 4
+                    && asciiEqualsIgnoreCase(fileName, 0, stem.length(), stem)
+                    && fileName.charAt(stem.length()) == '.') {
+                return stem;
+            }
+        }
+        return null;
     }
 
     /** Colormap PNG paths the palette loader will actually read. */

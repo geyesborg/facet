@@ -6,6 +6,7 @@ import org.soutalab.facet.shader.compiler.CompiledShaderPack;
 import org.soutalab.facet.shader.compiler.FacetPackCompiler;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import org.soutalab.facet.shader.shaderpack.ProgramSet;
+import org.soutalab.facet.shader.shaderpack.discovery.ShaderpackDirectoryManager;
 import org.soutalab.facet.shader.shaderpack.loading.ProgramId;
 import org.soutalab.facet.shader.shaderpack.ProgramSource;
 import org.soutalab.facet.shader.shaderpack.StringPair;
@@ -151,6 +152,51 @@ class PackDimensionLoaderContractTest {
         assertTrue(runtime.activate("foldered"));
         assertEquals("overworld", runtime.compiledPack().dimensionName(),
                 "an activation without a supplied dimension compiles for the overworld");
+        runtime.deactivate();
+    }
+
+    @Test
+    void deeplyNestedFolderPackIsListedValidAndActivates(@TempDir Path packsRoot)
+            throws IOException {
+        Path shaders = packsRoot.resolve("DeepPack")
+                .resolve("backup").resolve("nested").resolve("shaders");
+        Files.createDirectories(shaders);
+        for (var entry : minimalPackFiles().entrySet()) {
+            Files.writeString(shaders.resolve(entry.getKey()), entry.getValue(),
+                    StandardCharsets.UTF_8);
+        }
+
+        ShaderpackDirectoryManager manager = new ShaderpackDirectoryManager(packsRoot);
+        assertTrue(manager.enumerate().contains("DeepPack"),
+                "a deep nested root must be listed");
+        assertTrue(manager.isValidShaderpack(packsRoot.resolve("DeepPack")));
+        ShaderPackRuntime runtime = new ShaderPackRuntime(packsRoot);
+        assertTrue(runtime.isPackValid("DeepPack"));
+        assertTrue(runtime.activate("DeepPack"),
+                "a root the manager lists valid must activate, not land COMPILE_FAILED");
+        assertTrue(runtime.packActive());
+        runtime.deactivate();
+    }
+
+    @Test
+    void deeplyNestedZipPackIsListedValidAndActivates(@TempDir Path packsRoot)
+            throws IOException {
+        Path zipPath = packsRoot.resolve("DeepZip.zip");
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(zipPath))) {
+            for (var entry : minimalPackFiles().entrySet()) {
+                zip.putNextEntry(new ZipEntry("backup/nested/shaders/" + entry.getKey()));
+                zip.write(entry.getValue().getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+            }
+        }
+
+        ShaderpackDirectoryManager manager = new ShaderpackDirectoryManager(packsRoot);
+        assertTrue(manager.enumerate().contains("DeepZip.zip"));
+        assertTrue(manager.isValidShaderpack(zipPath));
+        ShaderPackRuntime runtime = new ShaderPackRuntime(packsRoot);
+        assertTrue(runtime.isPackValid("DeepZip.zip"));
+        assertTrue(runtime.activate("DeepZip.zip"));
+        assertTrue(runtime.packActive());
         runtime.deactivate();
     }
 

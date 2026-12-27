@@ -41,7 +41,7 @@ public final class HardwareProfileGates {
     /** One recorded profile: the OS substring (and device substring, when the profile names one) it matches. */
     private record Entry(GatedFeature feature, String osSubstring, String deviceSubstring, String citation) {
         private boolean matches(String osName, String deviceName) {
-            if (osName == null || !osName.toLowerCase(Locale.ROOT).contains(this.osSubstring)) {
+            if (osName == null || !containsFolded(osName, this.osSubstring)) {
                 return false;
             }
             if (this.deviceSubstring == null) {
@@ -49,8 +49,65 @@ public final class HardwareProfileGates {
             }
             // A device-keyed profile fires only when the device is actually named: an unnamed device cannot
             // be claimed to be the measured one.
-            return deviceName != null
-                    && deviceName.toLowerCase(Locale.ROOT).contains(this.deviceSubstring);
+            return deviceName != null && containsFolded(deviceName, this.deviceSubstring);
+        }
+
+        /**
+         * Whether {@code name} contains the recorded lower-case substring, case-insensitively.
+         * The search jumps between first-character candidates (either case) with the intrinsic
+         * {@code indexOf} and fold-checks each candidate in place, instead of pre-scanning the
+         * whole name for non-ASCII and then searching char by char: the batch benchmark
+         * (seats 426-475) measured that shape slower than the lowered copy it replaced on
+         * normal names and much slower on long ones, while this shape measured even with the
+         * lowered copy on normal names and faster on long ones (equality first, every BMP
+         * character in each seat, 0 mismatches). A recorded substring carrying a non-ASCII or
+         * upper-case character, and a miss on a name carrying a non-ASCII character (which
+         * could lower into the substring), keep the original
+         * {@code toLowerCase(Locale.ROOT)} ruling whole, so any Unicode fold resolves exactly
+         * as before.
+         */
+        private static boolean containsFolded(String name, String substring) {
+            if (substring.isEmpty()) {
+                return true;
+            }
+            for (int i = 0; i < substring.length(); i++) {
+                char c = substring.charAt(i);
+                if (c > 0x7F || (c >= 'A' && c <= 'Z')) {
+                    return name.toLowerCase(Locale.ROOT).contains(substring);
+                }
+            }
+            char first = substring.charAt(0);
+            char upper = first >= 'a' && first <= 'z' ? (char) (first - ('a' - 'A')) : first;
+            int from = 0;
+            while (true) {
+                int lowerAt = name.indexOf(first, from);
+                int upperAt = upper == first ? -1 : name.indexOf(upper, from);
+                int start = lowerAt < 0 ? upperAt : upperAt < 0 ? lowerAt : Math.min(lowerAt, upperAt);
+                if (start < 0 || start + substring.length() > name.length()) {
+                    break;
+                }
+                boolean matches = true;
+                for (int i = 1; i < substring.length(); i++) {
+                    char c = name.charAt(start + i);
+                    if (c >= 'A' && c <= 'Z') {
+                        c = (char) (c + ('a' - 'A'));
+                    }
+                    if (c != substring.charAt(i)) {
+                        matches = false;
+                        break;
+                    }
+                }
+                if (matches) {
+                    return true;
+                }
+                from = start + 1;
+            }
+            for (int i = 0; i < name.length(); i++) {
+                if (name.charAt(i) > 0x7F) {
+                    return name.toLowerCase(Locale.ROOT).contains(substring);
+                }
+            }
+            return false;
         }
     }
 

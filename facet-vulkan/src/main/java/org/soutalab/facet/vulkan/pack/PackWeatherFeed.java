@@ -7,7 +7,6 @@ import org.soutalab.facet.core.shader.PackExecutionPlan;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
-import java.util.Optional;
 
 /**
  * The executor's weather feed, per the weather contract ruling (Neon, 2026-11-27; plan
@@ -67,11 +66,11 @@ public final class PackWeatherFeed {
 
     private static void writeVec4(PackExecutionPlan.PackUniformLayout layout, MemorySegment slot,
                                   String fieldName, float x, float y, float z, float w) {
-        Optional<PackExecutionPlan.PackUniformLayout.UniformField> field = layout.fieldNamed(fieldName);
-        if (field.isEmpty()) {
+        PackExecutionPlan.PackUniformLayout.UniformField field = layout.fieldNamedOrNull(fieldName);
+        if (field == null) {
             return;
         }
-        long offset = field.get().offsetBytes();
+        long offset = field.offsetBytes();
         slot.set(ValueLayout.JAVA_FLOAT, offset, x);
         slot.set(ValueLayout.JAVA_FLOAT, offset + 4L, y);
         slot.set(ValueLayout.JAVA_FLOAT, offset + 8L, z);

@@ -98,6 +98,16 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
     /** The {@code extra} keys of a {@code pattern} or {@code random} texture: its light and grid size. */
     private static final Set<String> GRID_KEYS = Set.of("light", "size", "width", "height");
 
+    /**
+     * Reusable per-thread random for the tile pickers. Every call seeds it with
+     * the mod's exact seed and then draws its sequence, matching a freshly
+     * seeded Random without allocating one per face. Thread-local keeps mesh
+     * workers isolated; {@link Random#setSeed(long)} resets the cached gaussian
+     * state as well.
+     */
+    private static final ThreadLocal<Random> SCRATCH_RANDOM =
+            ThreadLocal.withInitial(Random::new);
+
     public ModCtmTexture {
         // type picks the tile picker and sprite is the name the atlas
         // registers and looks the texture up by: a null type died unnamed
@@ -360,7 +370,8 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
      * block ({@code MathHelper.getPositionRandom}).
      */
     public static int randomTile(long positionRandom, int face, int width, int height) {
-        Random random = new Random(positionRandom + face);
+        Random random = SCRATCH_RANDOM.get();
+        random.setSeed(positionRandom + face);
         random.nextBoolean();
         int column = random.nextInt(width);
         int row = random.nextInt(height);
@@ -374,7 +385,8 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
      * parity of x, y and z, so neighbours never repeat a quarter along an axis.
      */
     public static int alternateTile(long positionRandom, int x, int y, int z) {
-        Random random = new Random(positionRandom);
+        Random random = SCRATCH_RANDOM.get();
+        random.setSeed(positionRandom);
         random.nextBoolean();
         int row = random.nextInt(2);
         boolean even = true;
@@ -402,12 +414,13 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
      * {@code offsetRand} order (u first, then v). {@code positionRandom} is
      * that wrapped position random; the caller wraps the position.
      *
-     * @return {@code {offsetU, offsetV}} to add to the centre UV (0.5, 0.5)
+     * @param out receives {@code {offsetU, offsetV}} to add to the centre UV (0.5, 0.5)
      */
-    public static float[] eldritchCentreOffset(long positionRandom, int face) {
-        Random random = new Random(positionRandom + face);
-        return new float[]{(float) random.nextGaussian() * 0.08f,
-                (float) random.nextGaussian() * 0.08f};
+    public static void eldritchCentreOffset(long positionRandom, int face, float[] out) {
+        Random random = SCRATCH_RANDOM.get();
+        random.setSeed(positionRandom + face);
+        out[0] = (float) random.nextGaussian() * 0.08f;
+        out[1] = (float) random.nextGaussian() * 0.08f;
     }
 
     /** Whether the texture joins its neighbours: {@code ctm}, {@code ctmh}, {@code sctm},
@@ -646,6 +659,20 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
     public record PillarFace(int tile, int rotation) {
     }
 
+    /**
+     * The five tiles × four rotations a pillar face can name are constant value
+     * records, so they are shared instead of allocated on every pillar face.
+     */
+    private static final PillarFace[] PILLAR_FACES = new PillarFace[20];
+
+    static {
+        for (int tile = 0; tile < 5; tile++) {
+            for (int rotation = 0; rotation < 4; rotation++) {
+                PILLAR_FACES[(tile << 2) | rotation] = new PillarFace(tile, rotation);
+            }
+        }
+    }
+
     // EnumFacing ordinals, as the masks below use them: down, up, north, south, west, east.
     private static final int DOWN = 1;
     private static final int UP = 1 << 1;
@@ -713,7 +740,8 @@ public record ModCtmTexture(Type type, String sprite, int width, int height, Lis
         if (connections == 0 && face >= 2) {
             connected = true;
         }
-        return new PillarFace(connected ? 1 + quarter : 0, rotation & 3);
+        int tile = connected ? 1 + quarter : 0;
+        return PILLAR_FACES[(tile << 2) | (rotation & 3)];
     }
 
     /** {@code TextureCTMV.getUVs}: both ends the bottom-left quarter, the first end alone the

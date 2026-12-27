@@ -231,10 +231,13 @@ final class DirectGlCaptureAttribStacks {
                 }
                 table.setColorMask(snapshot.colorMask);
             }
-            entry.attribAlphaFunc = snapshot.alphaFunc;
-            entry.attribAlphaReference = snapshot.alphaReference;
-            if (backend != null) {
-                backend.setAlphaFunc(snapshot.alphaFunc, snapshot.alphaReference);
+            if (!Float.isNaN(snapshot.alphaReference)) {
+                float alphaReference = Math.max(0.0f, Math.min(1.0f, snapshot.alphaReference));
+                entry.attribAlphaFunc = snapshot.alphaFunc;
+                entry.attribAlphaReference = alphaReference;
+                if (backend != null) {
+                    backend.setAlphaFunc(snapshot.alphaFunc, alphaReference);
+                }
             }
             restored |= LegacyAttribSnapshot.COLOR_BUFFER_BIT;
         }

@@ -6,8 +6,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -20,7 +23,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * no longer the deferred ones, from a buffer that might no longer be the one the offsets were handed out of.
  * {@code recreateImageResources} retired the old image without touching the pending batch at all; the submit
  * guard in {@code transitionToShaderRead} then flushed it against the NEW image, declaring a sampled layout the
- * new image never had and copying rectangles measured for the old extent. The sibling entries
+ * new image never had and copying rectangles measured for the old extent. Its retirement sequence now also
+ * awaits the old image's deferred uploads before the image/view are retired and their slab range is released,
+ * so a pending copy or transition can neither target the destroyed image nor race the reused range; the
+ * replacement's transition is recorded only after that wait. The sibling entries
  * ({@code copyMipLevelToImage}, {@code transitionToShaderRead}) and the ring's own rule in
  * {@code reserveStagingSlice} - submit before reuse - already had the order right; these tests pin all three
  * whole-write entries to it.
@@ -44,10 +50,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The orderings live behind a live device, which the device-free drive cannot reach, so they are pinned as
  * source contracts in the shape {@code TextureUploadFaultTest} established.
  * <p>
- * Structural seats (per AGENTS.md): those submit-before-reuse orderings are
- * device-bound with no device-free execution seat. The one pure seat the
- * recreate entry drives - the mip-level count for the replacement extent -
- * is executed exhaustively below.
+ * Structural seats (per AGENTS.md): the whole-write submit guards run behind a
+ * live device, so the recreate and delete shapes stay source-pinned, and the
+ * mip-level count for the replacement extent is executed exhaustively below. The
+ * retirement sequence itself is extracted as {@code facet$retireOldImageForRecreate}
+ * and executed directly here: flush the open batch, await the old uploads, then
+ * destroy (and release the slab range).
  */
 class DeferredPatchBatchOrderTest {
 
@@ -75,21 +83,67 @@ class DeferredPatchBatchOrderTest {
     }
 
     @Test
-    void aRecreateSubmitsThePendingBatchBeforeItRetiresTheImageItNames() throws IOException {
+    void aRecreateRetiresTheOldImageOnlyAfterFlushingAndAwaitingItsUploads() throws IOException {
         String source = textureSource();
         int entry = source.indexOf("private void recreateImageResources(int newWidth, int newHeight)");
         assertTrue(entry >= 0, "recreateImageResources is declared");
-        int end = source.indexOf("private void destroyImageResources()", entry);
-        assertTrue(end > entry, "destroyImageResources is declared after recreateImageResources");
+        int end = source.indexOf("static void facet$retireOldImageForRecreate(", entry);
+        assertTrue(end > entry, "the retirement sequence is declared after recreateImageResources");
         String body = source.substring(entry, end);
-        int guard = body.indexOf(GUARD);
-        int destroy = body.indexOf("destroyImageResources();");
+        int retire = body.indexOf("facet$retireOldImageForRecreate(this.deferredCount, this.patchBatch != null,");
+        int submit = body.indexOf("this::submitPatchBatch");
+        int await = body.indexOf("this::awaitOutstandingUpload");
+        int destroy = body.indexOf("this::destroyImageResources");
         int create = body.indexOf("createImageResources(newWidth, newHeight);");
-        assertTrue(guard >= 0, "recreateImageResources submits a pending deferred batch");
-        assertTrue(destroy > guard,
-                "the submission precedes the destroy, so the batch still lands on the image it was deferred"
-                        + " against instead of being flushed onto its replacement");
-        assertTrue(create > guard, "the submission precedes the replacement image's creation for the same reason");
+        assertTrue(retire >= 0, "recreateImageResources runs the retirement sequence");
+        assertTrue(submit > retire && await > submit && destroy > await,
+                "the flush, the old upload's await and the destroy are handed over in that order");
+        assertTrue(create > destroy,
+                "the old image's retirement, including its deferred-upload await, precedes the replacement's"
+                        + " creation, whose transition records the new image's token");
+        assertFalse(body.contains("transitionToShaderRead();"),
+                "the replacement's transition lives in createImageResources, after the old token was awaited");
+    }
+
+    @Test
+    void theRetireSequenceSubmitsAwaitsThenDestroysForEveryPendingBatchShape() {
+        assertRetireOrder(0, false, false);
+        assertRetireOrder(1, false, true);
+        assertRetireOrder(0, true, true);
+        assertRetireOrder(3, true, true);
+    }
+
+    @Test
+    void destroyImageResourcesReleasesTheSlabRangeKeyedOnTheCompletionCurrency() throws IOException {
+        String source = textureSource();
+        int entry = source.indexOf("private void destroyImageResources()");
+        assertTrue(entry >= 0, "destroyImageResources is declared");
+        int end = source.indexOf("private void transitionToShaderRead()", entry);
+        assertTrue(end > entry, "transitionToShaderRead is declared after destroyImageResources");
+        String body = source.substring(entry, end);
+        int release = body.indexOf("retiredAllocation.owner().release(retiredAllocation,");
+        int key = body.indexOf("context.facet$slabReleaseValue()", Math.max(0, release));
+        assertTrue(release >= 0 && key > release,
+                "the slab range is returned keyed on the context's completion currency, so a frame still"
+                        + " sampling the retired image keeps the range out of reuse until it completes");
+    }
+
+    private static void assertRetireOrder(int deferredCount, boolean openBatch, boolean expectSubmit) {
+        List<String> events = new ArrayList<>();
+        VulkanGlTexture.facet$retireOldImageForRecreate(deferredCount, openBatch,
+                () -> events.add("submit"),
+                () -> events.add("await-upload"),
+                () -> events.add("destroy-and-release-slab"));
+        List<String> expected = new ArrayList<>();
+        if (expectSubmit) {
+            expected.add("submit");
+        }
+        expected.add("await-upload");
+        expected.add("destroy-and-release-slab");
+        assertEquals(expected, events,
+                "deferred=" + deferredCount + " openBatch=" + openBatch
+                        + ": the batch is flushed if either holds, the old upload is awaited, and only then"
+                        + " does the image retire with its slab range");
     }
 
     @Test
@@ -101,14 +155,16 @@ class DeferredPatchBatchOrderTest {
         assertTrue(end > entry, "mipLevelsFor is declared after delete");
         String body = source.substring(entry, end);
         int guard = body.indexOf("if (this.deferredCount > 0 || this.patchBatch != null) submitPatchBatch();");
+        int await = body.indexOf("awaitOutstandingUpload();");
         int staging = body.indexOf("destroyStaging();");
         int image = body.indexOf("destroyImageResources();");
         assertTrue(guard >= 0,
                 "delete submits a pending deferred batch, including one already flushed into its command buffer");
-        assertTrue(staging > guard,
-                "the submission precedes destroyStaging, whose buffer the batch's copies still read");
-        assertTrue(image > guard,
-                "the submission precedes destroyImageResources, whose image the batch's copies still name");
+        assertTrue(await > guard,
+                "the await confirms the submitted batch before anything it names is destroyed");
+        assertTrue(staging > await,
+                "the submission and its wait precede destroyStaging, whose buffer the batch's copies still read");
+        assertTrue(image > guard, "the submission precedes destroyImageResources, whose image the batch's copies still name");
     }
 
     @Test

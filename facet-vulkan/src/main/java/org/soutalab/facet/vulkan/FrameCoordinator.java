@@ -5104,9 +5104,17 @@ public void setLastFrameReachedQueue(boolean reached) {
         this.slotSubmitNanos[slot] = System.nanoTime();
         // #1494 K4 instrument: stamp the entry with this frame's recording generation.
         this.context.facet$setEntryRecordingFrameHint(this.recordingFrameId());
+        // The submission sequence facet$noteSubmissionBookkeeping is about to stamp for this
+        // submission (the same submitSequence() + 1 facet$snapshotTimingState reads). The reclaim
+        // callback runs later, after the slot may have been confirmed directly by a begin-deferred
+        // wait or a device-idle settle and then reused for a newer submission. Guarding the
+        // callback by this captured identity keeps a stale reclaim from confirming that newer
+        // submission, clearing its deferred token, and letting its command buffer be reset while
+        // the GPU still executes it (#6861).
+        final long expectedSubmitSequence = this.scheduler.submitSequence() + 1L;
         this.slotDeferredTokens[slot] = this.context.facet$submitDeferredFrame(
                 commandBuffer, waitSemaphores, waitStages, signalSemaphores, slot,
-                lost -> facet$noteSlotConfirmed(slot, lost.booleanValue()));
+                lost -> facet$noteDeferredSlotConfirmed(slot, expectedSubmitSequence, lost.booleanValue()));
         facet$snapshotTimingState();
     }
 
@@ -5148,6 +5156,30 @@ public void setLastFrameReachedQueue(boolean reached) {
     /** Stamps the direct (non-deferred) submit path, which the frame coordinator drives itself. */
     public void facet$noteDirectSubmit() {
         this.slotSubmitNanos[this.frameSlot] = System.nanoTime();
+    }
+
+
+    /**
+     * {@return whether a deferred reclaim callback may confirm {@code slot}}: the scheduled submission still owns
+     * the slot and is the one the callback was queued for. A slot that was already confirmed directly (begin-frame
+     * deferred wait, device-idle settle), or a newer submission that reused the slot, makes the callback stale.
+     */
+    boolean facet$deferredSlotConfirmationMatches(int slot, long expectedSubmitSequence) {
+        return this.scheduler.isPending(slot)
+                && this.scheduler.slotSubmitSequence(slot) == expectedSubmitSequence;
+    }
+
+    /**
+     * Confirms a deferred slot submission from its batch's reclaim callback, only if the slot is still owned by
+     * that exact submission (see {@link #facet$deferredSlotConfirmationMatches}). A stale callback is a no-op: it
+     * must neither clear a newer submission's deferred token nor apply its loss verdict to a submission that is
+     * still executing. A matching callback forwards the batch's lost-device verdict to the one confirmation tail.
+     */
+    void facet$noteDeferredSlotConfirmed(int slot, long expectedSubmitSequence, boolean lostDevice) {
+        if (!facet$deferredSlotConfirmationMatches(slot, expectedSubmitSequence)) {
+            return;
+        }
+        facet$noteSlotConfirmed(slot, lostDevice);
     }
 
 

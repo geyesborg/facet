@@ -268,6 +268,26 @@ public final class FacetLightCache {
     }
 
     /**
+     * Releases the cache's client-world reference and drops every world-derived
+     * entry at a client world boundary (switch or unload). The generation tag is
+     * bumped as well, so any entry that could race the boundary is still read as a
+     * miss. The funnel's diagnostic counters and its once-per-world exit-print latch
+     * are deliberately kept: the next world's first roll resets the latch through
+     * the world-identity test, and a second {@code loadWorld(null)} for the same
+     * exit must not print the summary again.
+     */
+    public static void resetWorldState() {
+        rolledWorld = null;
+        tick = Long.MIN_VALUE;
+        lightEpochSeen = Long.MIN_VALUE;
+        if (++generation == 0) {
+            generation = 1;
+        }
+        COMBINED.clear();
+        BRIGHTNESS.clear();
+    }
+
+    /**
      * Prints {@link #funnelSummary()} once, when the JVM exits.
      * <p>
      * The counters exist so real-game legs can verify the funnel is live (item 430 reads them).

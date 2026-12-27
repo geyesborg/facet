@@ -68,7 +68,6 @@ public final class GLSMRasterizer {
     }
 
     public static void glShadeModel(int mode) {
-        ctx().exitCapture.write(ExitStateCapture.SHADE_MODEL);
         final RecordMode recordMode = DisplayListManager.getRecordMode();
         if (recordMode != RecordMode.NONE) {
             DisplayListManager.recordShadeModel(mode);
@@ -76,6 +75,14 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        // GL defines only GL_FLAT and GL_SMOOTH; anything else is GL_INVALID_ENUM and
+        // leaves the shade model unchanged instead of being recorded and answered back
+        // by the GL_SHADE_MODEL query. Recorded display-list calls re-enter here on
+        // replay, so a refused mode stays refused there too.
+        if (mode != GL11.GL_FLAT && mode != GL11.GL_SMOOTH) {
+            return;
+        }
+        ctx().exitCapture.write(ExitStateCapture.SHADE_MODEL);
         final boolean caching = isCachingEnabled();
         final int oldValue = ctx().shadeModelState.getValue();
         final boolean needsUpdate = BYPASS_CACHE || !caching || oldValue != mode;
@@ -220,6 +227,24 @@ public final class GLSMRasterizer {
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        // GL defines only GL_FRONT, GL_BACK and GL_FRONT_AND_BACK as faces and only
+        // GL_POINT, GL_LINE and GL_FILL as modes; anything else is GL_INVALID_ENUM
+        // and leaves both recorded modes unchanged. Without this the else branch
+        // below treated an undefined face as GL_FRONT_AND_BACK and an undefined
+        // mode was recorded, answered back by GL_POLYGON_MODE, written to the
+        // Lane 2 ledger and forwarded, while the DirectGl tracker refused it.
+        // Recorded display-list calls re-enter here on replay, so a refused call
+        // stays refused there too. The refusal still records GL_INVALID_ENUM:
+        // returning silently would make glGetError report GL_NO_ERROR for an
+        // undefined face/mode, where the tracker this front forwards to
+        // records 0x0500 for the same call. No cache, ledger or executor state
+        // moves, in either cache mode, because the guard sits before all three.
+        if ((face != GL11.GL_FRONT && face != GL11.GL_BACK && face != GL11.GL_FRONT_AND_BACK)
+                || (polygonMode != GL11.GL_POINT && polygonMode != GL11.GL_LINE
+                        && polygonMode != GL11.GL_FILL)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
         }
         // Track front/back separately in cache (Mesa compat semantics), but always issue GL_FRONT_AND_BACK to the driver (core profile constraint).
         final boolean caching = isCachingEnabled();
@@ -448,6 +473,12 @@ public final class GLSMRasterizer {
         }
 
     public static void glMinSampleShading(float value) {
+            // A non-finite rate is refused whole, before display-list recording:
+            // the [0,1] clamp below passes NaN straight through, and a recorded
+            // NaN would poison the seat again on replay.
+            if (!Float.isFinite(value)) {
+                return;
+            }
             final RecordMode mode = DisplayListManager.getRecordMode();
             if (mode != RecordMode.NONE) {
                 DisplayListManager.recordMinSampleShading(value);
@@ -501,6 +532,14 @@ public final class GLSMRasterizer {
                 if (recordMode == RecordMode.COMPILE) {
                     return;
                 }
+            }
+            // GL defines only GL_TRUE, GL_FALSE and GL_FIXED_ONLY as clamp modes;
+            // anything else is GL_INVALID_ENUM and leaves the recorded mode
+            // unchanged instead of being stored and answered back by the clamp
+            // queries. Recorded display-list calls re-enter here on replay, so a
+            // refused mode stays refused there too.
+            if (mode != 0 && mode != 1 && mode != 0x891D) {
+                return;
             }
             beforeUncapturedStateChange();
             final GLContextState glCtx = ctx();

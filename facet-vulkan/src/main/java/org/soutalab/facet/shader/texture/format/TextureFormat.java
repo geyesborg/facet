@@ -24,12 +24,47 @@ public interface TextureFormat {
     String version();
 
     default List<String> getDefines() {
-        List<String> defines = new ArrayList<>();
-        String defineName = name().toUpperCase(Locale.ROOT).replace('-', '_');
-        defines.add("MC_TEXTURE_FORMAT_" + defineName);
-        if (version() != null) {
-            String defineVersion = version().replace('.', '_').replace('-', '_');
-            defines.add("MC_TEXTURE_FORMAT_" + defineName + "_" + defineVersion);
+        String name = name();
+        String version = version();
+        // Build the bare define in one pass over the name instead of
+        // an upper-cased copy, a hyphen-replaced copy of that, and a
+        // concatenation copy: ASCII letters fold up, hyphens fold to
+        // underscores, everything else is verbatim, exactly as
+        // toUpperCase(Locale.ROOT).replace('-', '_') ruled for ASCII.
+        // A non-ASCII name keeps that original ruling whole (sharp s
+        // still expands to SS, the Kelvin sign stays itself), so
+        // only the plain format names packs actually use take the
+        // single pass. The version define then extends the bare
+        // define in place, folding dots and hyphens as it copies,
+        // instead of two replace copies plus a concatenation.
+        char[] bare = new char[18 + name.length()];
+        "MC_TEXTURE_FORMAT_".getChars(0, 18, bare, 0);
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c > 0x7F) {
+                List<String> defines = new ArrayList<>(version == null ? 1 : 2);
+                String defineName = name.toUpperCase(Locale.ROOT).replace('-', '_');
+                defines.add("MC_TEXTURE_FORMAT_" + defineName);
+                if (version != null) {
+                    defines.add("MC_TEXTURE_FORMAT_" + defineName + "_"
+                            + version.replace('.', '_').replace('-', '_'));
+                }
+                return defines;
+            }
+            bare[18 + i] = c == '-' ? '_' : (c >= 'a' && c <= 'z' ? (char) (c - 32) : c);
+        }
+        String bareDefine = new String(bare);
+        List<String> defines = new ArrayList<>(version == null ? 1 : 2);
+        defines.add(bareDefine);
+        if (version != null) {
+            char[] versioned = new char[bareDefine.length() + 1 + version.length()];
+            bareDefine.getChars(0, bareDefine.length(), versioned, 0);
+            versioned[bareDefine.length()] = '_';
+            for (int i = 0; i < version.length(); i++) {
+                char c = version.charAt(i);
+                versioned[bareDefine.length() + 1 + i] = c == '.' || c == '-' ? '_' : c;
+            }
+            defines.add(new String(versioned));
         }
         return defines;
     }

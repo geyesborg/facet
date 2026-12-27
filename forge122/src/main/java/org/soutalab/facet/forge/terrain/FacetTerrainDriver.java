@@ -11,6 +11,7 @@ import net.minecraft.util.BlockRenderLayer;
 import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
+import org.soutalab.facet.forge.FacetWorldCaches;
 import org.soutalab.facet.forge.ShadowFrustumCamera;
 import org.soutalab.facet.forge.light.MinecraftDynamicLightService;
 import org.soutalab.facet.vulkan.FacetBackend;
@@ -224,7 +225,13 @@ public final class FacetTerrainDriver {
     private ForgeBlockFaceData faceData;
     private AtlasSpriteIndex spriteIndex;
     /** Face-data build generation (R-125 instruments 1 and 4): 0 until the first build. */
-    private int faceDataGeneration;
+    private volatile int faceDataGeneration;
+    /**
+     * Monotonic world/atlas epoch stamped into each build's issue-time staging
+     * context. A worker that outlives a world switch or reload sees a changed epoch
+     * and leaves its buffers on the raw path instead of staging into a newer pool.
+     */
+    private volatile long geometryEpoch;
     private int pushedTextureCellCount = -1;
     private FluidloggedProbe fluids;
     /** LittleTiles form-A seat: inert (one cached boolean per call site) when LT is absent. */
@@ -327,6 +334,17 @@ public final class FacetTerrainDriver {
      * is untouched: the deferral never un-dirtied it.
      */
     static final long COLD_DEFER_COOLDOWN_FRAMES = 15L;
+    /**
+     * Frames a still-present section stays out of the build picker's window after
+     * its pending build completed exceptionally or was cancelled and the drain
+     * re-queued it (issue #6863). Event residency runs the diff only once per
+     * world, so the failed build must re-queue the section itself; without a
+     * cooldown a section whose build always fails would take a snapshot slot and
+     * pay a full scan every frame. Fifteen frames matches the cold-deferral
+     * window: long enough to break a per-frame exception loop, short enough to
+     * retry a genuinely transient failure promptly.
+     */
+    static final long BUILD_FAILURE_RETRY_COOLDOWN_FRAMES = 15L;
     static final long SLAB_EVICTED_COOLDOWN_FRAMES = 120L;
     static final long SLAB_REFUSED_RETRY_AFTER_EVICT_FRAMES = 4L;
     private final long[] evictKeysScratch = new long[MAX_SLAB_EVICTIONS_PER_FRAME];
@@ -979,6 +997,10 @@ public final class FacetTerrainDriver {
         if (this.world == world) {
             return;
         }
+        // Any build issued for the old world must not stage into the new world's pool.
+        geometryEpoch++;
+        // Drop caches retaining or deriving from the old world before new-world lookups seed.
+        FacetWorldCaches.resetWorldState();
         printWorldSetCensus();
         WorldJoinStateCensus.onWorldSet(world);
         FacetBackend backend = FacetBackends.current();
@@ -993,6 +1015,8 @@ public final class FacetTerrainDriver {
         lightFingerprints.clear();
         present.clear();
         loadedChunkColumns.clear();
+        populatedChunks.clear();
+        awaitingLight.clear();
         issuedAtLoadedEdge.clear();
         liquidAwaitingColumns.clear();
         tileEntitiesBySection.clear();
@@ -1005,6 +1029,7 @@ public final class FacetTerrainDriver {
         tileEntityIndexRebuildAttemptedFor = -1;
         dirty.clear();
         dirtySinceFrame.clear();
+        starvedUntil.clear();
         tickGate.reset();
         sweepKeysDirty = true;
         for (CompletableFuture<MeshBuffers> future : pending.values()) {
@@ -1053,8 +1078,8 @@ public final class FacetTerrainDriver {
     private void retireSchedulerIfThreadsChanged() {
         if (scheduler != null && scheduler.meshThreads() != resolvedMeshThreads()) {
             // The settings' thread count changed since this scheduler was built: retire
-            // it (in-flight builds finish on the old pools) so the next build recreates
-            // it at the new size in ensureBuildSide.
+            // it (close drains every in-flight build on the old pools before returning)
+            // so no old worker is still running when the next scheduler takes over.
             scheduler.close();
             scheduler = null;
         }
@@ -1072,6 +1097,7 @@ public final class FacetTerrainDriver {
 
     /** Resource reload: the atlas changed, so every resident section is stale. */
     public void reload() {
+        geometryEpoch++;
         if (org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled()) {
             setupStats.noteTerrainUpdateAll();
         }
@@ -1448,25 +1474,6 @@ public final class FacetTerrainDriver {
                     ? new TerrainBuildScheduler(resolvedMeshThreads())
                     : new TerrainBuildScheduler();
             fluids = FluidloggedProbe.resolve();
-            if (ZERO_COPY_STAGING) {
-                // Final-form Step 5: stage each finished build into the backend's
-                // chunk pool on the mesh worker itself. The pool is asked per build
-                // (the backend seat may not exist yet when the first builds run);
-                // no pool, no staging - the build travels the raw path.
-                scheduler.setBuildStager(buffers -> {
-                    if (LittleTilesTerrainAdapter.present()) {
-                        // The drain appends LittleTiles geometry after staging
-                        // would have frozen the bytes; those builds stay raw.
-                        return;
-                    }
-                    FacetBackend backend = FacetBackends.current();
-                    org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool pool =
-                            backend == null ? null : backend.facet$lane1StagingPool();
-                    if (pool != null) {
-                        ZeroCopyStaging.tryStage(buffers, pool);
-                    }
-                });
-            }
         }
         if (faceData != null && faceDataPackSettings != configuredPackBlockSettings) {
             // The pack changed under a built table (diagnosis T1-2f): the mc_Entity
@@ -2871,9 +2878,9 @@ public final class FacetTerrainDriver {
             // on, warm split included, so the span stays honest. A fill that throws
             // leaves the snapshot half-written: it is dropped, not returned to the
             // pool (the pre-pool code dropped it the same way). Once the build is
-            // handed off, the future's completion - success, failure, or the
-            // cancellation an unload triggers - returns both snapshot and raw to
-            // the pool.
+            // handed off, the scheduler's worker-release hook - success, failure, or
+            // the cancellation an unload triggers - returns both snapshot and raw to
+            // the pool only after the worker has finished using them.
             org.soutalab.facet.vulkan.FramePassTimings.begin("stAsync");
             try {
                 boolean warm;
@@ -2935,10 +2942,10 @@ public final class FacetTerrainDriver {
                         // Re-dirty it instead, the recovery the upload-refusal path
                         // uses, and surface what threw on the build failure
                         // surface. The half-written snapshot is dropped per the
-                        // discipline above. No starvedUntil cooldown: an exception
-                        // is not the expected-refusal case that cooldown exists
-                        // for, and the drain's exception path - the other recovery
-                        // this mirrors - has none either.
+                        // discipline above. No starvedUntil cooldown: the section
+                        // stays dirty and retries on the next pick (the drain's
+                        // failed-future path, #6863, has no dirty seat left and
+                        // adds one with a cooldown).
                         fillFailures++;
                         buildFailureSurface.note(sx, sy, sz, fillFailure);
                         markDirty(k);
@@ -2996,30 +3003,39 @@ public final class FacetTerrainDriver {
             }
             final WorldSectionSnapshot capturedSnapshot = snapshot;
             final ForgeBlockFaceData capturedFaceData = faceData;
-            CompletableFuture<MeshBuffers> future;
-            org.soutalab.facet.vulkan.FramePassTimings.begin("stBuildIssue");
-            try {
-                if (capturedRaw != null) {
-                    future = scheduler.build(capturedSnapshot, capturedFaceData, buildOptions(),
-                            () -> {
-                                rawFpBox[0] = ForgeSectionScanner.computeRawFingerprint(capturedRaw);
-                                ForgeSectionScanner.unpackRaw(capturedRaw, capturedSnapshot, capturedFaceData);
-                            });
-                } else {
-                    future = scheduler.build(capturedSnapshot, capturedFaceData, buildOptions());
-                }
-            } finally {
-                org.soutalab.facet.vulkan.FramePassTimings.end("stBuildIssue");
-            }
-            future.whenComplete((buffers, error) -> {
-                scheduler.releaseSnapshot(capturedSnapshot);
+            final TerrainBuildScheduler buildScheduler = scheduler;
+            final FacetBackend issueBackend = FacetBackends.current();
+            final int issueFaceGeneration = faceDataGeneration;
+            final long issueGeometryEpoch = geometryEpoch;
+            final Consumer<MeshBuffers> issueStager = ZERO_COPY_STAGING
+                    ? stagingConsumerForIssue(issueBackend, issueFaceGeneration, issueGeometryEpoch)
+                    : null;
+            final Runnable releaseBuildResources = () -> {
+                buildScheduler.releaseSnapshot(capturedSnapshot);
                 if (capturedRaw != null) {
                     if (capturedRaw.heldSlices != null) {
                         sharedRawCache.releaseAll(capturedRaw);
                     }
-                    scheduler.releaseRawNeighborhood(capturedRaw);
+                    buildScheduler.releaseRawNeighborhood(capturedRaw);
                 }
-            });
+            };
+            CompletableFuture<MeshBuffers> future;
+            org.soutalab.facet.vulkan.FramePassTimings.begin("stBuildIssue");
+            try {
+                if (capturedRaw != null) {
+                    future = buildScheduler.build(capturedSnapshot, capturedFaceData, buildOptions(),
+                            () -> {
+                                rawFpBox[0] = ForgeSectionScanner.computeRawFingerprint(capturedRaw);
+                                ForgeSectionScanner.unpackRaw(capturedRaw, capturedSnapshot, capturedFaceData);
+                            },
+                            releaseBuildResources, issueStager);
+                } else {
+                    future = buildScheduler.build(capturedSnapshot, capturedFaceData, buildOptions(),
+                            null, releaseBuildResources, issueStager);
+                }
+            } finally {
+                org.soutalab.facet.vulkan.FramePassTimings.end("stBuildIssue");
+            }
             pending.put(k, future);
             pendingSinceMillis.put(k, System.currentTimeMillis());
             pendingBuildGenerations.put(k, faceDataGeneration);
@@ -3281,11 +3297,43 @@ public final class FacetTerrainDriver {
     }
 
     /**
+     * The issue-time staging hook (final-form Step 5): captures the backend and the
+     * geometry generation a build was issued against, and stages only while that
+     * exact backend is still current and neither generation has moved. A stale
+     * build returns without touching any pool, so it travels the raw path (or is
+     * dropped by the drain) instead of writing into a successor backend's pool.
+     */
+    Consumer<MeshBuffers> stagingConsumerForIssue(
+            FacetBackend issuedBackend, int issuedFaceGeneration, long issuedGeometryEpoch) {
+        return buffers -> {
+            if (issuedBackend == null
+                    || FacetBackends.current() != issuedBackend
+                    || faceDataGeneration != issuedFaceGeneration
+                    || geometryEpoch != issuedGeometryEpoch) {
+                return;
+            }
+            if (LittleTilesTerrainAdapter.present()) {
+                // The drain appends LittleTiles geometry after staging would have
+                // frozen the bytes; those builds stay raw.
+                return;
+            }
+            org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool pool =
+                    issuedBackend.facet$lane1StagingPool();
+            if (pool != null && !pool.isClosed()) {
+                ZeroCopyStaging.tryStage(buffers, pool);
+            }
+        };
+    }
+
+    /**
      * Drops one pending build out of the drain's reach (a vanished section, a world
      * switch): cancels it, and returns its buffers when it had already finished (F-7).
      * A build still in flight keeps its buffers until it completes; the scheduler's
      * completion guarantee returns them when the late completion is refused, so no
-     * discard path strands a checked-out {@link MeshBuffers} outside the pool.
+     * discard path strands a checked-out {@link MeshBuffers} outside the pool. The
+     * build's snapshot and raw neighbourhood are not released here either: cancellation
+     * completes the future immediately, and the scheduler's worker-release hook returns
+     * them only after the worker has finished reading them.
      */
     void discardPendingBuild(CompletableFuture<MeshBuffers> future) {
         if (future.cancel(false)) {
@@ -3325,6 +3373,24 @@ public final class FacetTerrainDriver {
      */
     static boolean drainWithinFrameBudget(int processed, long elapsedNanos) {
         return processed < MAX_UPLOADS_PER_FRAME && elapsedNanos < UPLOAD_BUDGET_NANOS;
+    }
+
+    /**
+     * Re-queues one still-present section whose pending build was dropped as
+     * cancelled or exceptional (issue #6863). Event residency does not re-diff
+     * present sections after its one-time seed, so without this seat a section
+     * that was neither resident nor pending stayed a permanent visual hole until
+     * an edit or reload. The picker cooldown keeps a deterministically failing
+     * section off the per-frame snapshot walk. A section that left {@link #present}
+     * (an unload, a world switch) is not re-queued: its cancelled build was the
+     * vanish itself.
+     */
+    private void requeueFailedBuild(long k) {
+        if (!present.contains(k)) {
+            return;
+        }
+        markDirty(k);
+        starvedUntil.put(k, frameCounter + BUILD_FAILURE_RETRY_COOLDOWN_FRAMES);
     }
 
     private void drainFinishedBuilds() {
@@ -3372,17 +3438,25 @@ public final class FacetTerrainDriver {
                 // exception-completed build used to vanish here with no counter,
                 // no re-dirty and no log, so a section whose mesh always throws
                 // looped diff -> issue -> drop forever, invisible to every readout.
+                // Issue #6863: the drop must also re-queue a still-present section;
+                // event residency's diff runs only once per world, so there is no
+                // next-tick diff to notice the missing build.
                 noteBuildFailure(false);
+                requeueFailedBuild(k);
                 continue;
             }
             if (future.isCompletedExceptionally()) {
                 noteBuildFailure(true);
                 // The count alone could not say what threw: surface the exception
                 // itself (type, section, stack head) before dropping the build.
-                // The section is not lost - the next tick's diff re-queues every
-                // present section that is neither resident nor pending, which is
-                // the retry this failure is counted for.
+                // The section is not lost: a still-present one is re-queued here
+                // with a picker cooldown (issue #6863). Event residency's diff
+                // runs only once per world, so the old "next tick's diff re-queues
+                // every present section" premise left an exception-looping section
+                // a permanent hole until an edit or reload; the cooldown keeps the
+                // retry from taking a snapshot slot every frame.
                 buildFailureSurface.note(keyX(k), keyY(k), keyZ(k), buildError(future));
+                requeueFailedBuild(k);
                 continue;
             }
             MeshBuffers buffers = future.getNow(null);

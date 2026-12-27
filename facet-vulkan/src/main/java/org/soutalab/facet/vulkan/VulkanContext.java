@@ -197,7 +197,37 @@ public final class VulkanContext {
      * for the native path and tied the GL-less path to Linux fd semantics it never uses.
      */
     private boolean interopPath;
-    private VkDevice device;
+    private volatile VkDevice device;
+    /**
+     * Serialises deferred device-bound destruction (pack pipeline/module handles,
+     * the executor's deferred descriptor teardown) and in-flight device-use leases
+     * (pack pipeline/module creation) with the final vkDestroyDevice: deferred work
+     * runs under this lock only while the device is live, leases are counted under
+     * it without holding it across native calls, and {@link #delete()} closes new
+     * leases, waits for the active count to drain, drains deferred work, then marks
+     * teardown started and destroys the device under the same lock. Without it a
+     * worker inside vkCreateGraphicsPipelines/vkCreateShaderModule, or waking from
+     * one after the bounded close wait, could call the driver against a dying or
+     * destroyed device.
+     */
+    private final Object deviceTeardownLock = new Object();
+    /** Set under {@link #deviceTeardownLock} once final device destruction has begun. */
+    private boolean deviceTeardownStarted;
+    /**
+     * Set under {@link #deviceTeardownLock} when teardown starts: new device-use
+     * leases are refused from then on while already-acquired leases are allowed to
+     * finish before the device is destroyed.
+     */
+    private boolean deviceUseClosed;
+    /** In-flight {@link #facet$acquireDeviceUse()} leases, drained before vkDestroyDevice. */
+    private int activeDeviceUsers;
+    /**
+     * Deferred-teardown owners (pack pipeline factories) whose pending destruction
+     * {@link #delete()} drains before the final vkDestroyDevice, while the device is
+     * still alive. Entries leave the list as soon as their owner has nothing deferred.
+     */
+    private final java.util.concurrent.CopyOnWriteArrayList<Runnable> deviceTeardownDrains =
+            new java.util.concurrent.CopyOnWriteArrayList<Runnable>();
     /**
      * The one shared quad index buffer every immediate quad draw addresses (Stage 5 slice S5-0).
      * Created once at the end of {@link #initialize}, before the first frame whose batches can
@@ -216,6 +246,11 @@ public final class VulkanContext {
     // Once the driver reports device loss, even fence reset/destroy can crash natively.
     // Deliberately leak device-owned handles until the failed process exits.
     private volatile boolean deviceLost;
+    // Set when delete() could not confirm the queue idle and therefore left the device and its
+    // children to process teardown. A repeated delete() must not retry: the deferred submissions
+    // were already released as held, so a second teardown could destroy the pools and the device
+    // while the queue still owns that work.
+    private volatile boolean teardownDeferred;
     private VkQueue queue;
     private final org.soutalab.facet.vulkan.hal.QueueAccess queueAccess =
             new org.soutalab.facet.vulkan.hal.QueueAccess(FacetWindow::sdlPumpEvents);
@@ -492,10 +527,14 @@ public final class VulkanContext {
         private long uploadSlotMask;
         /**
          * Texture staging slices a texture batch handed to this entry, with the service
-         * that owns their pool: either a frame-riding batch (H6) recorded into this
-         * entry's frame buffer, or a coalesced standalone batch (q-facet-v040-1002) whose
-         * own one-shot buffer this entry carries. The batch's completion stamp is this
-         * entry's batch identity, resolved onto the slices at reclaim
+         * that owns their pool: a frame-riding batch (H6) recorded into this entry's frame
+         * buffer, a coalesced standalone batch whose own one-shot buffer this entry carries,
+         * or a drain whose flush/accounting threw and whose held slices the service kept
+         * {@code FRAME_RIDING}. A successful drain detaches its slices from the entry once
+         * the flush and accounting succeed ({@link #facet$detachDeferredTextureSlices}),
+         * so its reclaim cannot resolve a slice the service stamped {@code IN_FLIGHT} - by
+         * then that offset may belong to a newer frame-riding batch. At reclaim only slices
+         * still {@code FRAME_RIDING} are resolved
          * ({@link TextureStagingPool#resolveFrameRiding(long, long)}). Null for every entry
          * that carries no texture batch.
          */
@@ -1103,8 +1142,8 @@ public final class VulkanContext {
      * own submission carries it. The standalone form below: write every request's bytes into
      * its resolved staging slice, record the transitions and copies (and the mip chain where
      * asked) into one command buffer from the context's own one-shot pool, and submit it
-     * through the NORMAL deferred entry ({@link #facet$submitDeferred}) - the buffer is the
-     * context's own, so the D1 external entry, which exists for buffers another owner must
+     * through the NORMAL deferred entry ({@link #facet$submitDeferredTexture}) - the buffer is
+     * the context's own, so the D1 external entry, which exists for buffers another owner must
      * never see recycled or quarantined, does not apply.
      * <p>
      * The standalone form itself has two sub-forms (q-facet-v040-1002). The coalesced form -
@@ -1119,7 +1158,12 @@ public final class VulkanContext {
      * queue stream, which submission order already guarantees. The drain form - while a
      * wait-driving drain is active: the submission is flushed before the stamp is read,
      * because the timeline value is only allocated at flush time and the drain awaits the
-     * stamps it is handed, which a riding batch does not have until its reclaim.
+     * stamps it is handed, which a riding batch does not have until its reclaim. Its entry
+     * carries the slices while the flush and accounting run, so a throw there leaves every
+     * held FRAME_RIDING slice owned by a reclaimable entry; on success the entry's
+     * ownership is detached before the stamp is returned, because the service stamps the
+     * slices itself and a later reclaim must not resolve a recycled offset that now
+     * belongs to another frame-riding batch.
      *
      * @return the completion stamp: the batch's timeline value, or its serial on the fence
      *         path; {@link TextureUploadService.BatchSubmitter#FRAME_RIDING} for a batch that
@@ -1141,12 +1185,9 @@ public final class VulkanContext {
         }
         VkCommandBuffer commandBuffer = beginCommands();
         long batchBytes = facet$recordTextureBatchChunked(commandBuffer, batch, null);
-        UploadBudgetLedger ledger = facet$uploadBudget();
-        ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
-        for (TextureUploadService.ResolvedUpload resolved : batch) {
-            if (this.textureDeferredNoted.remove(resolved.request)) {
-                ledger.noteDeferredIssued(resolved.request.byteCount);
-            }
+        long[] slices = new long[batch.size()];
+        for (int i = 0; i < batch.size(); i++) {
+            slices[i] = batch.get(i).stagingOffset;
         }
         if (!this.textureDrainActive) {
             // Coalesced form (q-facet-v040-1002): no flush of our own. The entry joins
@@ -1154,17 +1195,38 @@ public final class VulkanContext {
             // the slices ride the entry and resolve at its reclaim - the frame-riding
             // ledger, one submission later than the drain form's own flush at the
             // earliest, never earlier than the submission that actually carries them.
-            long[] slices = new long[batch.size()];
-            for (int i = 0; i < batch.size(); i++) {
-                slices[i] = batch.get(i).stagingOffset;
-            }
             facet$submitDeferredTexture(commandBuffer, slices);
+            try {
+                facet$settleTextureBatchAccounting(batch, batchBytes);
+            } catch (RuntimeException | Error failure) {
+                facet$holdTextureBatchSlices(batch);
+                throw failure;
+            }
             return TextureUploadService.BatchSubmitter.FRAME_RIDING;
         }
         // Drain form: a drain awaits the stamps it is handed, and the timeline value is
         // only allocated at flush time, so this form still flushes before reading it.
-        long token = facet$submitDeferred(commandBuffer, 0L);
-        facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);
+        // The entry carries the slices while the flush and accounting run: if either
+        // throws after the entry was queued, the catch holds still-RESERVED slices as
+        // frame-riding and the entry's reclaim resolves them. On success the entry's
+        // ownership is detached below instead: the service stamps the slices itself, and
+        // a reclaim after an offset was freed and reallocated must not resolve the new
+        // frame-riding batch's slice with this older batch's identity.
+        long token = facet$submitDeferredTexture(commandBuffer, slices);
+        try {
+            facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);
+            facet$settleTextureBatchAccounting(batch, batchBytes);
+        } catch (RuntimeException | Error failure) {
+            // The entry may already be accepted or partially submitted; hold its slices
+            // rather than returning them to FREE for a retry to overwrite. The entry owns
+            // them, so its reclaim resolves them instead of leaving them frame-riding forever.
+            facet$holdTextureBatchSlices(batch);
+            throw failure;
+        }
+        // Flush and accounting succeeded: the service's own stamp now owns these slices.
+        // Detach them from the entry so a later reclaim cannot re-stamp or free an offset
+        // that has been recycled to a newer frame-riding batch.
+        facet$detachDeferredTextureSlices(token, slices);
         if (this.frameTimeline != null) {
             long value = facet$deferredBatchTimelineValue(token);
             if (value > 0L) {
@@ -1172,6 +1234,61 @@ public final class VulkanContext {
             }
         }
         return token;
+    }
+
+    /**
+     * Accounts one accepted texture batch: the bytes enter the budget window and every
+     * deferred note the batch carried settles. Called only after the batch's recording and
+     * submission succeeded, so a failed submit leaves the ledger (and the queue's retry)
+     * exactly as it found them instead of charging the bytes twice.
+     */
+    private void facet$settleTextureBatchAccounting(
+            java.util.List<TextureUploadService.ResolvedUpload> batch, long batchBytes) {
+        UploadBudgetLedger ledger = facet$uploadBudget();
+        ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
+        for (TextureUploadService.ResolvedUpload resolved : batch) {
+            if (this.textureDeferredNoted.remove(resolved.request)) {
+                ledger.noteDeferredIssued(resolved.request.byteCount);
+            }
+        }
+    }
+
+    /**
+     * Holds every slice in {@code batch} that is still RESERVED as frame-riding, for a path
+     * that may already have recorded or submitted commands reading it. A slice already
+     * IN_FLIGHT or FRAME_RIDING is left untouched.
+     */
+    private void facet$holdTextureBatchSlices(
+            java.util.List<TextureUploadService.ResolvedUpload> batch) {
+        TextureUploadService service = this.textureUploadService;
+        if (service == null) {
+            return;
+        }
+        TextureStagingPool pool = service.stagingPool();
+        for (TextureUploadService.ResolvedUpload resolved : batch) {
+            if (pool.isReserved(resolved.stagingOffset)) {
+                pool.markSubmittedFrameRiding(resolved.stagingOffset);
+            }
+        }
+    }
+
+    /**
+     * Holds the frame-prelude slices appended since {@code fromIndex}: a partial frame
+     * recording may already have emitted commands reading them, so they stay FRAME_RIDING
+     * and on the frame ledger until the frame's reclaim resolves them.
+     */
+    private void facet$holdFramePreludeSlices(int fromIndex) {
+        TextureUploadService service = this.textureUploadService;
+        if (service == null) {
+            return;
+        }
+        TextureStagingPool pool = service.stagingPool();
+        for (int i = fromIndex; i < this.framePreludeTextureSlices.size(); i++) {
+            long offset = this.framePreludeTextureSlices.get(i).longValue();
+            if (pool.isReserved(offset)) {
+                pool.markSubmittedFrameRiding(offset);
+            }
+        }
     }
 
     /**
@@ -1188,17 +1305,39 @@ public final class VulkanContext {
      */
     private long facet$recordTextureBatchIntoFrame(VkCommandBuffer frameBuffer,
             java.util.List<TextureUploadService.ResolvedUpload> batch) {
-        long batchBytes = facet$recordTextureBatchChunked(frameBuffer, batch,
-                stagingOffset -> this.framePreludeTextureSlices.add(Long.valueOf(stagingOffset)));
-        UploadBudgetLedger ledger = facet$uploadBudget();
-        ledger.noteFlushed(facet$uploadBudgetWindowKey(), batchBytes);
-        for (TextureUploadService.ResolvedUpload resolved : batch) {
-            if (this.textureDeferredNoted.remove(resolved.request)) {
-                ledger.noteDeferredIssued(resolved.request.byteCount);
-            }
+        return facet$recordTextureBatchIntoFrameWith(frameBuffer, batch, this::facet$recordTextureUpload);
+    }
+
+    /**
+     * Records one frame-riding batch through the chunk driver and accounts it only once the
+     * whole batch recorded. Slices are appended to {@link #framePreludeTextureSlices} before
+     * their upload records, so a recording that throws partway has already listed every slice
+     * whose upload may have emitted commands; the catch marks those slices FRAME_RIDING and
+     * leaves them on the ledger for the frame's reclaim, while slices the batch never reached
+     * stay RESERVED for the service's rollback.
+     */
+    long facet$recordTextureBatchIntoFrameWith(VkCommandBuffer frameBuffer,
+            java.util.List<TextureUploadService.ResolvedUpload> batch,
+            TextureUploadRecorder uploadRecorder) {
+        int firstSlice = this.framePreludeTextureSlices.size();
+        try {
+            long batchBytes = facet$recordTextureBatchChunked(frameBuffer, batch,
+                    stagingOffset -> this.framePreludeTextureSlices.add(Long.valueOf(stagingOffset)),
+                    uploadRecorder);
+            facet$settleTextureBatchAccounting(batch, batchBytes);
+            this.texturePreludeBatches++;
+            return TextureUploadService.BatchSubmitter.FRAME_RIDING;
+        } catch (RuntimeException | Error failure) {
+            facet$holdFramePreludeSlices(firstSlice);
+            throw failure;
         }
-        this.texturePreludeBatches++;
-        return TextureUploadService.BatchSubmitter.FRAME_RIDING;
+    }
+
+    /** The recording step of one upload inside a batch, isolated as a test seam. */
+    @FunctionalInterface
+    interface TextureUploadRecorder {
+        void record(VkCommandBuffer commandBuffer, MemoryStack stack,
+                TextureUploadService.ResolvedUpload resolved);
     }
 
     /**
@@ -1220,24 +1359,32 @@ public final class VulkanContext {
     /**
      * Records a whole texture batch in chunks of {@link #TEXTURE_UPLOAD_STACK_CHUNK_UPLOADS}
      * uploads per stack frame (see that constant for the budget). {@code sliceSink}, when
-     * non-null, receives each upload's staging offset right after its recording - the
-     * frame-riding form's slice ledger.
+     * non-null, receives each upload's staging offset immediately before its recording - the
+     * frame-riding form's slice ledger, so an upload whose recording throws is already listed
+     * and its slice can be held for the frame's reclaim.
      *
      * @return the batch's total byte count
      */
     private long facet$recordTextureBatchChunked(VkCommandBuffer commandBuffer,
             java.util.List<TextureUploadService.ResolvedUpload> batch,
             java.util.function.LongConsumer sliceSink) {
+        return facet$recordTextureBatchChunked(commandBuffer, batch, sliceSink,
+                this::facet$recordTextureUpload);
+    }
+
+    private long facet$recordTextureBatchChunked(VkCommandBuffer commandBuffer,
+            java.util.List<TextureUploadService.ResolvedUpload> batch,
+            java.util.function.LongConsumer sliceSink, TextureUploadRecorder uploadRecorder) {
         long batchBytes = 0L;
         for (int start = 0; start < batch.size(); start += TEXTURE_UPLOAD_STACK_CHUNK_UPLOADS) {
             int end = Math.min(batch.size(), start + TEXTURE_UPLOAD_STACK_CHUNK_UPLOADS);
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 for (int i = start; i < end; i++) {
                     TextureUploadService.ResolvedUpload resolved = batch.get(i);
-                    facet$recordTextureUpload(commandBuffer, stack, resolved);
                     if (sliceSink != null) {
                         sliceSink.accept(resolved.stagingOffset);
                     }
+                    uploadRecorder.record(commandBuffer, stack, resolved);
                     batchBytes += resolved.request.byteCount;
                 }
             }
@@ -2404,6 +2551,31 @@ public final class VulkanContext {
     }
 
     /**
+     * Drops a one-shot command buffer whose recording was opened by {@link #beginCommands()} but
+     * that was never submitted (the direct-GL sink's pending compute work is discarded at
+     * teardown). Teardown only: the buffer is not pending execution, so this submits no work,
+     * waits on no queue and stays safe on an unusable context. Its layout recording is abandoned
+     * because transitions recorded into it never execute. A buffer owned by another thread's lane
+     * is left to that lane's pool destruction so the pool is only freed by its owning thread.
+     */
+    void facet$discardUnsubmittedCommands(VkCommandBuffer commandBuffer) {
+        if (commandBuffer == null) {
+            return;
+        }
+        VulkanGlTexture.abandonLayoutRecording(commandBuffer, "unsubmitted commands discarded at teardown");
+        synchronized (this) {
+            if (this.device == null) {
+                return;
+            }
+            CommandLane lane = commandBuffer instanceof LaneCommandBuffer owned ? owned.lane : null;
+            if (lane != null && lane.owner != Thread.currentThread()) {
+                return;
+            }
+            vkFreeCommandBuffers(this.device, facet$poolOf(commandBuffer), commandBuffer);
+        }
+    }
+
+    /**
      * Names a Vulkan object in validation messages, so a layout or lifetime error says which texture it is about
      * instead of only a handle. A no-op unless validation (and with it debug utils) is on; never throws.
      */
@@ -2882,11 +3054,13 @@ public final class VulkanContext {
     }
 
     /**
-     * The coalesced texture batch's deferred entry (q-facet-v040-1002): the batch's
-     * staging slices ride the entry, and its reclaim stamps them with the carrying
-     * batch's completion identity ({@link #facet$resolveFrameRidingTextureSlices}) -
-     * the same ledger a frame-riding batch's slices use, so the pool retires them at
-     * the submission that actually carried the copies, never at a stamp read early.
+     * A standalone texture batch's deferred entry: the batch's staging slices ride the
+     * entry. A coalesced batch's reclaim stamps them with the carrying batch's completion
+     * identity ({@link #facet$resolveFrameRidingTextureSlices}); the same ledger resolves
+     * a failed drain's slices held FRAME_RIDING. A successful drain detaches its slices
+     * from the entry after its flush and accounting succeed
+     * ({@link #facet$detachDeferredTextureSlices}), because the service stamps them itself
+     * with the stamp it is handed.
      *
      * @return the carrying batch's serial, as {@link #facet$submitDeferred} returns
      */
@@ -3244,6 +3418,30 @@ public final class VulkanContext {
     }
 
     /**
+     * Detaches the staging slices a successful drain-form batch handed to its deferred
+     * entry: once the flush and accounting succeed, the service stamps the slices with
+     * the stamp the submitter returns, so the entry must stop owning them. Without the
+     * detach its reclaim would still walk these offsets and, if one had been freed and
+     * reallocated to a newer frame-riding batch, resolve that batch's slice with this
+     * older entry's stamp - retiring it while the new batch's commands still read it. A
+     * failed drain keeps its slices attached: its catch held them FRAME_RIDING and only
+     * this entry's reclaim can resolve them.
+     * <p>
+     * Matches the batch serial and the slice array identity: an entry already reclaimed
+     * (and possibly pooled for a newer batch) matches nothing and is left alone.
+     */
+    private synchronized void facet$detachDeferredTextureSlices(long serial, long[] slices) {
+        for (DeferredSubmit entry : this.deferredSubmits) {
+            if (entry.batch != null && entry.batch.serial == serial
+                    && entry.textureStagingSlices == slices) {
+                entry.textureStagingSlices = null;
+                entry.textureStagingService = null;
+                return;
+            }
+        }
+    }
+
+    /**
      * Final-form Step 3 / H6: a frame entry that carried texture batches riding its buffer
      * resolves their staging slices at its reclaim - the one point the batch's completion
      * identity (the timeline value on the timeline path, the batch serial on the fence path,
@@ -3264,8 +3462,16 @@ public final class VulkanContext {
         if (textureService != null && entry.batch != null) {
             long stamp = this.frameTimeline != null ? entry.batch.timelineValue : entry.batch.serial;
             if (stamp > 0L) {
+                TextureStagingPool pool = textureService.stagingPool();
                 for (int i = 0; i < textureSlices.length; i++) {
-                    textureService.stagingPool().resolveFrameRiding(textureSlices[i], stamp);
+                    // Only slices still frame-riding resolve here: a coalesced/frame
+                    // batch's riding slices and a failed drain's held rollback. A
+                    // successful drain detached its slices from this entry after its
+                    // flush and accounting succeeded, so it cannot steal a recycled
+                    // offset; a slice still RESERVED is left for the service's stamp.
+                    if (pool.isFrameRiding(textureSlices[i])) {
+                        pool.resolveFrameRiding(textureSlices[i], stamp);
+                    }
                 }
             }
         }
@@ -3717,9 +3923,7 @@ public final class VulkanContext {
     public void facet$enqueueAsyncBatchAndPresent(long swapchainHandle,
             org.soutalab.facet.vulkan.hal.PresentEngine.BorrowedImage borrowed, long renderFinished) {
         facet$detachBatchAndPresent(swapchainHandle, borrowed, renderFinished);
-        if (!Thread.holdsLock(this)) {
-            facet$runSubmittedHiZReductions();
-        }
+        facet$drainSubmittedHiZReductions();
     }
 
     private synchronized void facet$detachBatchAndPresent(long swapchainHandle,
@@ -3767,19 +3971,35 @@ public final class VulkanContext {
      * Detaches any pending deferred batch on the render thread and hands the batch submission,
      * the pre-recorded blit {@code vkQueueSubmit}, and {@code vkQueuePresentKHR} to the dedicated
      * FIFO worker thread so composed presents (e.g. under {@code FACET_BORROW_BYPASS reason=main-sampled})
-     * do not block the render thread on FIFO vsync.
+     * do not block the render thread on FIFO vsync. When {@code initVariant} is set, the worker's
+     * successful submission records an initialization confirmation verdict for the swapchain.
+     * <p>
+     * Only the detach and enqueue happen here. Callers drain submitted Hi-Z reductions separately through
+     * {@link #facet$drainSubmittedHiZReductions()} after their enqueue-failure handling, so a reduction failure
+     * cannot be misclassified as an enqueue failure after the present job is already queued on the worker.
      */
     public void facet$enqueueAsyncComposedPresent(long swapchainHandle, long recordedCommandBuffer,
-            int imageIndex, long acquireSemaphore, long renderFinished, long acquireWaitFence) {
+            int imageIndex, long acquireSemaphore, long renderFinished, long acquireWaitFence,
+            boolean initVariant) {
         facet$detachComposedPresent(swapchainHandle, recordedCommandBuffer, imageIndex, acquireSemaphore,
-                renderFinished, acquireWaitFence);
+                renderFinished, acquireWaitFence, initVariant);
+    }
+
+    /**
+     * Drains the Hi-Z reductions of batches already submitted, unless the caller holds this context's lock (the
+     * next unlocked flush or {@link #facet$flushPendingHiZSeed()} runs them then). Present enqueue callers invoke
+     * this outside their enqueue-failure handling: the present job is already queued on the worker, so a reduction
+     * failure must propagate as a Hi-Z failure instead of retiring the swapchain or abandoning the acquired image.
+     */
+    void facet$drainSubmittedHiZReductions() {
         if (!Thread.holdsLock(this)) {
             facet$runSubmittedHiZReductions();
         }
     }
 
     private synchronized void facet$detachComposedPresent(long swapchainHandle, long recordedCommandBuffer,
-            int imageIndex, long acquireSemaphore, long renderFinished, long acquireWaitFence) {
+            int imageIndex, long acquireSemaphore, long renderFinished, long acquireWaitFence,
+            boolean initVariant) {
         AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = ensureAsyncPresentSubmitter();
         SharedBatch batch = null;
         java.util.ArrayList<DeferredSubmit> entries = null;
@@ -3812,7 +4032,7 @@ public final class VulkanContext {
             batchTimelineValue = batch.timelineValue;
         }
         submitter.enqueueComposed(batch, entries, swapchainHandle, recordedCommandBuffer, imageIndex,
-                acquireSemaphore, renderFinished, acquireWaitFence, null);
+                acquireSemaphore, renderFinished, acquireWaitFence, initVariant, null);
         facet$queueHiZReduction(reduction, batchTimelineValue);
     }
 
@@ -5577,12 +5797,183 @@ public final class VulkanContext {
     }
 
     /**
-     * Destroys the command pool, the staging buffer, the device and the instance. Safe to call more than once, and
-     * safe to call on a context whose creation failed halfway through.
+     * Registers a deferred-teardown owner that {@link #delete()} asks to drain before the final
+     * device destruction. A factory whose prewarm compile is still active when close times out
+     * registers here so its retired handles and the executor's descriptor layouts are released
+     * (or the attempt skipped) while the device is still alive.
+     */
+    public void facet$registerDeviceTeardownDrain(Runnable drain) {
+        if (drain == null) {
+            throw new IllegalArgumentException("drain must not be null");
+        }
+        deviceTeardownDrains.addIfAbsent(drain);
+    }
+
+    /** Removes a drain registered with {@link #facet$registerDeviceTeardownDrain(Runnable)}. */
+    public void facet$unregisterDeviceTeardownDrain(Runnable drain) {
+        if (drain != null) {
+            deviceTeardownDrains.remove(drain);
+        }
+    }
+
+    /**
+     * Acquires a device-use lease for work that will call the native device (pack
+     * pipeline/module creation). The lease keeps {@link #facet$destroyDevice} and
+     * {@link #delete()} from destroying the device or its child objects until the
+     * matching {@link #facet$releaseDeviceUse()} runs; the lock is held only to
+     * count the lease, never across the native call, so a slow driver call delays
+     * teardown without blocking other users.
+     * <p>
+     * {@return true when the lease was acquired, false when device teardown has
+     * started or the device is already lost or gone} - a false answer means the
+     * caller must not touch the device.
+     */
+    public boolean facet$acquireDeviceUse() {
+        synchronized (deviceTeardownLock) {
+            if (deviceUseClosed || deviceTeardownStarted || deviceLost || this.device == null) {
+                return false;
+            }
+            activeDeviceUsers++;
+            return true;
+        }
+    }
+
+    /** Releases a lease acquired with {@link #facet$acquireDeviceUse()}. */
+    public void facet$releaseDeviceUse() {
+        synchronized (deviceTeardownLock) {
+            if (activeDeviceUsers <= 0) {
+                throw new IllegalStateException("device-use lease released without a matching acquire");
+            }
+            activeDeviceUsers--;
+            if (activeDeviceUsers == 0) {
+                deviceTeardownLock.notifyAll();
+            }
+        }
+    }
+
+    /**
+     * Refuses new device-use leases and waits until every active lease has been
+     * released. The wait is deliberately unbounded: a pack prewarm worker may still
+     * be inside vkCreateGraphicsPipelines/vkCreateShaderModule with a captured
+     * VkDevice, pipeline layout and pipeline-cache handle, and destroying those while
+     * it is active is undefined behaviour. A driver call that never returns therefore
+     * holds teardown here, but cannot deadlock with the worker: releasing the lease
+     * needs only this lock, which {@link Object#wait()} releases.
+     *
+     * {@return true when the waiting thread was interrupted (the flag is not yet
+     * restored; the caller restores it)}
+     */
+    private boolean awaitDeviceUsesDrained() {
+        boolean interrupted = false;
+        synchronized (deviceTeardownLock) {
+            deviceUseClosed = true;
+            while (activeDeviceUsers > 0) {
+                try {
+                    deviceTeardownLock.wait();
+                } catch (InterruptedException ignored) {
+                    interrupted = true;
+                }
+            }
+        }
+        return interrupted;
+    }
+
+    /**
+     * Runs {@code action} only while the logical device is live, under the lock
+     * {@link #delete()} and {@link #facet$destroyDevice(java.util.function.Consumer)} hold
+     * across the final vkDestroyDevice. New device-use leases
+     * ({@link #facet$acquireDeviceUse()}) are closed first and active ones are waited out, so
+     * deferred destruction either completes before the device is destroyed or is skipped once
+     * teardown has started; it can never run against a dying or destroyed device.
+     * <p>
+     * {@return true when the action ran, false when the device was already gone}
+     */
+    public boolean facet$runWhileDeviceLive(java.util.function.Consumer<VkDevice> action) {
+        if (action == null) {
+            throw new NullPointerException("action");
+        }
+        synchronized (deviceTeardownLock) {
+            if (deviceTeardownStarted || deviceLost || this.device == null) {
+                return false;
+            }
+            action.accept(this.device);
+            return true;
+        }
+    }
+
+    /** {@link #facet$runWhileDeviceLive(java.util.function.Consumer)} for actions that read {@link #device()}. */
+    public boolean facet$runWhileDeviceLive(Runnable action) {
+        if (action == null) {
+            throw new NullPointerException("action");
+        }
+        return facet$runWhileDeviceLive(ignored -> action.run());
+    }
+
+    /**
+     * Refuses new device uses, waits for every in-flight device-use lease to finish,
+     * drains registered deferred-teardown owners, then destroys the logical device through
+     * {@code nativeDestroyer} while holding the device-use guard, and clears the device
+     * reference. {@link #delete()} passes the native vkDestroyDevice; public so device-free
+     * tests can drive the same ordering with a recording destroyer.
+     * <p>
+     * The wait for active device uses is deliberate and unbounded: a pack prewarm call may
+     * still be inside the driver with a captured VkDevice, pipeline layout and pipeline-cache
+     * handle, and none of them can legally be destroyed while that call is active. A driver
+     * call that never returns holds teardown here (matching the driver's blocking behaviour);
+     * it cannot deadlock with the worker, because the worker never waits for device teardown.
+     * The worker releasing the last lease drains retired handles and deferred descriptor
+     * teardown before releasing it, so those run while the device is still live. An interrupt
+     * during the wait is remembered and restored after teardown rather than abandoning the
+     * destruction midway.
+     * <p>
+     * {@return true when a device was destroyed, false when there was none left}
+     */
+    public boolean facet$destroyDevice(java.util.function.Consumer<VkDevice> nativeDestroyer) {
+        if (nativeDestroyer == null) {
+            throw new NullPointerException("nativeDestroyer");
+        }
+        boolean interrupted = false;
+        try {
+            interrupted = awaitDeviceUsesDrained();
+            for (Runnable drain : deviceTeardownDrains) {
+                try {
+                    drain.run();
+                } catch (RuntimeException | Error failure) {
+                    System.err.println("[Facet] deferred device teardown drain failed: " + failure);
+                }
+            }
+            synchronized (deviceTeardownLock) {
+                deviceTeardownStarted = true;
+                VkDevice live = this.device;
+                if (live == null) {
+                    return false;
+                }
+                try {
+                    nativeDestroyer.accept(live);
+                } finally {
+                    this.device = null;
+                }
+                return true;
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /**
+     * Destroys the command pool, the staging buffer, the device and the instance. A teardown drain that cannot
+     * confirm the queue is idle leaves the device and its children to the process teardown instead of freeing them
+     * while the queue may still use them. Safe to call more than once, and safe to call on a context whose creation
+     * failed halfway through.
      * <p>
      * Render thread only.
      */
     public void delete() {
+        if (this.teardownDeferred) {
+            return;
+        }
         closeAsyncPresentSubmitter();
         if (this.deviceLost) {
             // Let the OS reclaim native resources when the process exits. A
@@ -5606,11 +5997,19 @@ public final class VulkanContext {
             }
             return;
         }
+        // A pack prewarm compile that outlived PackPipelineFactory.close's bounded wait
+        // still holds the device and the pipeline cache when delete starts; wait for
+        // every device-use lease before the first device-child destruction (the pipeline
+        // cache below), not just before the final vkDestroyDevice.
+        boolean interrupted = awaitDeviceUsesDrained();
         // The prewarm's background compiler stops before anything on the device is waited on or
         // destroyed (fixed teardown order): a compile in flight creates pipelines, and creating
         // against a device whose render passes are being destroyed is the race this ordering
         // exists to exclude.
         closePipelinePrewarm();
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
         if (this.device != null) {
             final long deviceHandle = this.device.address();
             System.out.println("[Facet] FACET_WAIT_CENSUS bootstrapQueueWaits=" + bootstrapQueueWaits
@@ -5674,9 +6073,9 @@ public final class VulkanContext {
                 this.readbackQuarantine.releaseAll(this.device);
                 // The retire queue's share of this device, drained at the same point and for the same reason: the
                 // wait above confirmed this device is idle, and this is the last moment its queued destructions
-                // can legally run - after vkDestroyDevice below, an entry left queued would be executed by a
-                // successor backend's drain against a dead handle (L06-01/BH10-09). Only this device's entries
-                // are drained; another live device's entries are not this wait's to release.
+                // can legally run - after vkDestroyDevice on the confirmed path, an entry left queued would be
+                // executed by a successor backend's drain against a dead handle (L06-01/BH10-09). Only this
+                // device's entries are drained; another live device's entries are not this wait's to release.
                 int drainedRetirements = VulkanRetireQueue.flushFor(deviceHandle);
                 if (drainedRetirements > 0) {
                     System.out.println("[Facet] FACET_TEARDOWN destroyed " + drainedRetirements
@@ -5757,10 +6156,11 @@ public final class VulkanContext {
             } else {
                 this.deferredHeldAtTeardown = this.deferredSubmits.size();
                 this.deferredSubmits.clear();
-                // The wait did not confirm idle, so this device's queued destructions may not run - and the
-                // device is destroyed below regardless, so they never legally can. They are dropped and counted,
-                // the same disposition as the held deferred submissions above, rather than left in the static
-                // queue for a successor backend's drain to execute against the dead handle (L06-01/BH10-09).
+                // The wait did not confirm idle, so this device's queued destructions may not run. The device
+                // and its children are left to the process teardown by the gate below, so these entries can
+                // never legally run either; they are dropped and counted, the same disposition as the held
+                // deferred submissions above, rather than left in the static queue for a successor backend's
+                // drain to execute against the abandoned handle (L06-01/BH10-09).
                 int droppedRetirements = VulkanRetireQueue.dropFor(deviceHandle);
                 if (droppedRetirements > 0) {
                     System.out.println("[Facet] FACET_TEARDOWN " + droppedRetirements
@@ -5769,27 +6169,72 @@ public final class VulkanContext {
                 }
             }
             if (ringDrained && this.directGlTeardown != null) {
-                this.directGlTeardown.run();
+                Runnable directGlTeardown = this.directGlTeardown;
                 this.directGlTeardown = null;
+                try {
+                    directGlTeardown.run();
+                } catch (RuntimeException | LinkageError failure) {
+                    // A failing direct-GL release must not abort the device teardown before the
+                    // command pools, slab allocators and device are destroyed; the remaining
+                    // context work proceeds and the device owns the unreleased children.
+                    System.err.println("[Facet] FACET_TEARDOWN direct-GL teardown failed; continuing context delete: "
+                            + describe(failure));
+                }
             }
             if (ringDrained && this.vanillaPostTeardown != null) {
                 this.vanillaPostTeardown.run();
                 this.vanillaPostTeardown = null;
             }
-            for (int i = 0; i < this.idleDeferredFenceCount; i++) {
-                vkDestroyFence(this.device, this.idleDeferredFences[i], null);
+            if (!ringDrained) {
+                // The post-flush drain did not confirm the queue is idle: the idle deferred fences,
+                // bindless binding, shared quad index buffer, staging backings, upload ring, command
+                // pools, slab allocators, frame-linear ring, frame timeline and the logical device
+                // are all resources the queue may still be executing against, so destroying any of
+                // them is the VUID use-after-free the gates above prevent. Leave them to the process
+                // teardown, the same disposition as the held deferred submissions; the instance is
+                // left alive too because the device is still its child.
+                //
+                // savePipelineCache() did not run, so the pipeline cache handle is still in the
+                // static per-device registry: drop the entry rather than let a successor device
+                // reusing this address be served this abandoned cache (BH10-06). Retirements queued
+                // since the earlier flush cannot legally run against the abandoned device either;
+                // drop them so no static queue entry survives the teardown (L06-01/BH10-09).
+                dropPipelineCache(deviceHandle);
+                int droppedRetirements = VulkanRetireQueue.dropFor(deviceHandle);
+                if (droppedRetirements > 0) {
+                    System.out.println("[Facet] FACET_TEARDOWN " + droppedRetirements
+                            + " retired destruction(s) of this device were NOT executed (the teardown"
+                            + " drain did not confirm idle) and were dropped; the resources are left to"
+                            + " the process teardown");
+                }
+                // These handles belong to the abandoned device: release the list without freeing
+                // them so a later context teardown on another device can never free them against
+                // its own handle.
+                EXPERIMENT_BALLAST.clear();
+                System.out.println("[Facet] FACET_TEARDOWN the idle deferred fences, bindless binding,"
+                        + " shared quad index buffer, staging backings, upload ring, command pools,"
+                        + " slab allocators, frame linear ring, frame timeline and device are NOT"
+                        + " destroyed (the teardown drain did not confirm idle); they are left to the"
+                        + " process teardown");
+                this.teardownDeferred = true;
+                return;
             }
-            this.idleDeferredFenceCount = 0;
             // The bindless binding dies before the shared quad index buffer and the frame-linear ring
-            // (plan section 2.1's fixed order). The whole group - bindless, quad index, both staging
-            // backings and the upload ring - is gated on ringDrained, the one confirmation that
-            // postdates the teardown flush: queued submissions read the staging bytes and the ring,
-            // so destroying any of them on an unconfirmed drain is the use-after-free the ring's own
-            // gate exists to prevent (DS audit L-4: the staging destroys used to run ungated, beside
-            // a comment claiming an idle confirmation that only ringDrained establishes). When the
-            // drain did not confirm, the group is left to the process teardown, the same disposition
-            // as the held deferred submissions above; the device is destroyed below regardless.
+            // (plan section 2.1's fixed order). The whole group - idle deferred fences, bindless,
+            // quad index, both staging backings and the upload ring - is gated on ringDrained, the
+            // one confirmation that postdates the teardown flush: queued submissions read the staging
+            // bytes and the ring, so destroying any of them on an unconfirmed drain is the
+            // use-after-free the ring's own gate exists to prevent (DS audit L-4: the staging
+            // destroys used to run ungated, beside a comment claiming an idle confirmation that only
+            // ringDrained establishes). The rest of the device's children - pipeline cache, command
+            // pools, slab allocators, frame ring, timeline and the device itself - live behind the
+            // same confirmed drain; the guard above leaves them to the process teardown when it
+            // does not confirm.
             if (ringDrained) {
+                for (int i = 0; i < this.idleDeferredFenceCount; i++) {
+                    vkDestroyFence(this.device, this.idleDeferredFences[i], null);
+                }
+                this.idleDeferredFenceCount = 0;
                 if (this.bindlessBinding != null) {
                     this.bindlessBinding.delete();
                     this.bindlessBinding = null;
@@ -5801,62 +6246,59 @@ public final class VulkanContext {
                 destroyStaging();
                 destroyTextureStagingBacking();
                 destroyUploadRing();
-            } else {
-                System.out.println("[Facet] FACET_TEARDOWN the bindless binding, shared quad index"
-                        + " buffer, staging backings and upload ring are NOT destroyed (the teardown"
-                        + " drain did not confirm idle); they are left to the process teardown");
-            }
-            savePipelineCache();
-            for (Long ballast : EXPERIMENT_BALLAST) {
-                freeMemory(this.device, ballast.longValue());
-            }
-            EXPERIMENT_BALLAST.clear();
-            for (CommandLane lane : this.commandLanes) {
-                if (lane.pool != this.commandPool) {
-                    vkDestroyCommandPool(this.device, lane.pool, null);
+                savePipelineCache();
+                for (Long ballast : EXPERIMENT_BALLAST) {
+                    freeMemory(this.device, ballast.longValue());
                 }
+                EXPERIMENT_BALLAST.clear();
+                for (CommandLane lane : this.commandLanes) {
+                    if (lane.pool != this.commandPool) {
+                        vkDestroyCommandPool(this.device, lane.pool, null);
+                    }
+                }
+                this.commandLanes.clear();
+                if (this.commandPool != VK_NULL_HANDLE) {
+                    vkDestroyCommandPool(this.device, this.commandPool, null);
+                    this.commandPool = VK_NULL_HANDLE;
+                }
+                // The slab pools' device memory goes with the device: every slab is freed here (one
+                // vkFreeMemory per slab through the census-counted path), before the device itself is destroyed.
+                for (SlabAllocator allocator : this.deviceLocalSlabsByType.values()) {
+                    allocator.delete();
+                }
+                this.deviceLocalSlabsByType.clear();
+                for (SlabAllocator allocator : this.hostVisibleSlabsByType.values()) {
+                    allocator.delete();
+                }
+                this.hostVisibleSlabsByType.clear();
+                for (SlabAllocator allocator : this.deviceLocalImageSlabsByType.values()) {
+                    allocator.delete();
+                }
+                this.deviceLocalImageSlabsByType.clear();
+                for (SlabAllocator allocator : this.frameTargetImageSlabsByType.values()) {
+                    allocator.delete();
+                }
+                this.frameTargetImageSlabsByType.clear();
+                // Stage 2's device children die with the drains above complete and before the device
+                // itself: the ring's buffers first (they are ordinary allocations), then the timeline
+                // semaphore. The timeline dies last of the three groups because slab collection reads
+                // the completed timeline value (the merged completion currency).
+                if (this.frameLinearRing != null) {
+                    this.frameLinearRing.delete();
+                    this.frameLinearRing = null;
+                }
+                if (this.asyncComputeQueue != null) {
+                    this.asyncComputeQueue.delete(ringDrained);
+                    this.asyncComputeQueue = null;
+                }
+                if (this.frameTimeline != null) {
+                    this.frameTimeline.delete();
+                    this.frameTimeline = null;
+                }
+                facet$destroyDevice(ignored -> {
+                    vkDestroyDevice(this.device, null);
+                });
             }
-            this.commandLanes.clear();
-            if (this.commandPool != VK_NULL_HANDLE) {
-                vkDestroyCommandPool(this.device, this.commandPool, null);
-                this.commandPool = VK_NULL_HANDLE;
-            }
-            // The slab pools' device memory goes with the device: every slab is freed here (one
-            // vkFreeMemory per slab through the census-counted path), before the device itself is destroyed.
-            for (SlabAllocator allocator : this.deviceLocalSlabsByType.values()) {
-                allocator.delete();
-            }
-            this.deviceLocalSlabsByType.clear();
-            for (SlabAllocator allocator : this.hostVisibleSlabsByType.values()) {
-                allocator.delete();
-            }
-            this.hostVisibleSlabsByType.clear();
-            for (SlabAllocator allocator : this.deviceLocalImageSlabsByType.values()) {
-                allocator.delete();
-            }
-            this.deviceLocalImageSlabsByType.clear();
-            for (SlabAllocator allocator : this.frameTargetImageSlabsByType.values()) {
-                allocator.delete();
-            }
-            this.frameTargetImageSlabsByType.clear();
-            // Stage 2's device children die with the drains above complete and before the device itself:
-            // the ring's buffers first (they are ordinary allocations), then the timeline semaphore.
-            // The timeline dies last of the three groups because slab collection reads the completed
-            // timeline value (the merged completion currency).
-            if (this.frameLinearRing != null) {
-                this.frameLinearRing.delete();
-                this.frameLinearRing = null;
-            }
-            if (this.asyncComputeQueue != null) {
-                this.asyncComputeQueue.delete(ringDrained);
-                this.asyncComputeQueue = null;
-            }
-            if (this.frameTimeline != null) {
-                this.frameTimeline.delete();
-                this.frameTimeline = null;
-            }
-            vkDestroyDevice(this.device, null);
-            this.device = null;
         }
         this.queue = null;
         this.physicalDevice = null;
@@ -6820,6 +7262,8 @@ public final class VulkanContext {
     private int requiredSubgroupSizeStages;
     /** Whether depthBounds (core VkPhysicalDeviceFeatures) was reported and enabled on the device. */
     private boolean depthBoundsSupported;
+    /** Whether dualSrcBlend (core VkPhysicalDeviceFeatures) was reported and enabled on the device. */
+    private boolean dualSrcBlendSupported;
     /** Whether this Intel GPU supports fragment-stage {@code requiredSubgroupSize = 16}. */
     private boolean intelFragmentSimd16Preferred;
     /** The memory profile the frame's upload path is built against (UMA zero-copy / ReBAR / staged). */
@@ -6935,6 +7379,11 @@ public final class VulkanContext {
     /** {@return whether VkPhysicalDeviceFeatures.depthBounds is enabled on this device}. */
     public boolean depthBoundsEnabled() {
         return depthBoundsSupported;
+    }
+
+    /** {@return whether VkPhysicalDeviceFeatures.dualSrcBlend is enabled on this device}. */
+    public boolean dualSrcBlendEnabled() {
+        return dualSrcBlendSupported;
     }
 
     /**
@@ -7834,6 +8283,10 @@ public final class VulkanContext {
             this.vertexPipelineStoresAndAtomicsSupported = supportedFeatures.vertexPipelineStoresAndAtomics();
             this.fragmentStoresAndAtomicsSupported = supportedFeatures.fragmentStoresAndAtomics();
             this.depthBoundsSupported = supportedFeatures.depthBounds();
+            // Dual-source blend factors (GL_SRC1_* and their one-minus siblings) are
+            // accepted by the direct-GL tracker and mapped to Vulkan blend factors;
+            // using them in a pipeline is only legal when this feature is enabled.
+            this.dualSrcBlendSupported = supportedFeatures.dualSrcBlend();
             enabledFeatures.multiDrawIndirect(this.multiDrawIndirectSupported);
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
@@ -7853,6 +8306,7 @@ public final class VulkanContext {
             enabledFeatures.vertexPipelineStoresAndAtomics(this.vertexPipelineStoresAndAtomicsSupported);
             enabledFeatures.fragmentStoresAndAtomics(this.fragmentStoresAndAtomicsSupported);
             enabledFeatures.depthBounds(this.depthBoundsSupported);
+            enabledFeatures.dualSrcBlend(this.dualSrcBlendSupported);
             org.lwjgl.vulkan.VkPhysicalDeviceProperties deviceProperties =
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(this.physicalDevice, deviceProperties);

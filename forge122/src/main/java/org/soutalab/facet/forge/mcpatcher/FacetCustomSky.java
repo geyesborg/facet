@@ -79,6 +79,16 @@ public final class FacetCustomSky {
         lastWorld = null;
     }
 
+    /**
+     * Drops the installed layers' world-local smoothing state and releases the last
+     * rendered world at a client world boundary (switch or unload). The installed
+     * pack result is kept: it is world-independent and only changes on reload.
+     */
+    public static void resetWorldState() {
+        smoothStates.clear();
+        lastWorld = null;
+    }
+
     /** Scans the active pack resource tree and installs all valid Custom Sky layers. */
     public static void install(PackResourceSource source) {
         if (source == null) {
@@ -417,22 +427,52 @@ public final class FacetCustomSky {
         }
     }
 
-    /** Converts a pack-relative path ({@code assets/<ns>/<path>}) to a {@link ResourceLocation}. */
+    /**
+     * Converts a pack-relative path ({@code assets/<ns>/<path>}) to a
+     * {@link ResourceLocation}. The scanners keep the pack's actual folder
+     * spelling, so the leading {@code assets} segment is recognised in any
+     * ASCII case (a Windows-authored {@code ASSETS/...} root); namespace and
+     * path spelling stay the author's, matching CIT armor textures.
+     */
     static ResourceLocation toResourceLocation(String packPath) {
         if (packPath == null || isAsciiBlank(packPath)) {
             return null;
         }
         String normalized = packPath.replace('\\', '/');
-        if (normalized.startsWith("assets/")) {
-            int slash = normalized.indexOf('/', "assets/".length());
-            if (slash > "assets/".length() && slash + 1 < normalized.length()) {
+        int assetsPrefix = "assets/".length();
+        if (normalized.length() > "assets".length()
+                && normalized.charAt("assets".length()) == '/'
+                && regionMatchesAsciiIgnoreCase(normalized, 0, "assets")) {
+            int slash = normalized.indexOf('/', assetsPrefix);
+            if (slash > assetsPrefix && slash + 1 < normalized.length()) {
                 return new ResourceLocation(
-                        normalized.substring("assets/".length(), slash),
+                        normalized.substring(assetsPrefix, slash),
                         normalized.substring(slash + 1));
             }
             return null;
         }
         return new ResourceLocation("minecraft", normalized);
+    }
+
+    /** ASCII case-insensitive match, so a Unicode fold spelling is not an assets root. */
+    private static boolean regionMatchesAsciiIgnoreCase(String s, int offset, String word) {
+        if (offset < 0 || offset + word.length() > s.length()) {
+            return false;
+        }
+        for (int i = 0; i < word.length(); i++) {
+            char a = s.charAt(offset + i);
+            char b = word.charAt(i);
+            if (a >= 'A' && a <= 'Z') {
+                a = (char) (a + ('a' - 'A'));
+            }
+            if (b >= 'A' && b <= 'Z') {
+                b = (char) (b + ('a' - 'A'));
+            }
+            if (a != b) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

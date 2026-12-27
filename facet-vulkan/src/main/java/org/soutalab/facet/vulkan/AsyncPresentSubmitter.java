@@ -33,8 +33,9 @@ import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
  *   <li>Every synchronous {@code VkQueue} / {@code VkDevice} / swapchain-lifecycle caller
  *       drains {@link #awaitIdle()} first, guaranteeing exclusive {@code VkQueue} ownership
  *       (zero {@code VUID-vkQueueSubmit-queue-00063} / {@code VUID-vkQueuePresentKHR-queue-00063}).</li>
- *   <li>Every non-success present verdict carries the {@code swapchainHandle} it was issued
- *       against; verdicts from an already-retired swapchain generation are discarded cleanly.</li>
+ *   <li>Every non-success present verdict and every composed initialization confirmation
+ *       carries the {@code swapchainHandle} it was issued against; verdicts from an
+ *       already-retired swapchain generation are discarded cleanly.</li>
  *   <li>A job whose borrowed image's generation was retired while the job sat in the queue
  *       (a swapchain / frame-target recreation landed between enqueue and execution) is never
  *       submitted: submitting it would hand the GPU command buffers recorded against images
@@ -186,18 +187,25 @@ final class AsyncPresentSubmitter<B, E> {
      */
     static final long SLOW_WAIT_MILLIS = 200L;
 
-    /** Non-success verdict from an async submit or present, tagged with its swapchain handle. */
+    /**
+     * Verdict from an async submit or present, tagged with its swapchain handle: either a
+     * non-success verdict or the initialization confirmation of a composed submission that
+     * reached the queue ({@code initializedImageIndex >= 0}, -1 otherwise).
+     */
     static final class Verdict {
         final long swapchainHandle;
         final int presentResult;
         final long renderFinishedSemaphore;
         final Throwable submitFailure;
+        final int initializedImageIndex;
 
-        Verdict(long swapchainHandle, int presentResult, long renderFinishedSemaphore, Throwable submitFailure) {
+        Verdict(long swapchainHandle, int presentResult, long renderFinishedSemaphore,
+                Throwable submitFailure, int initializedImageIndex) {
             this.swapchainHandle = swapchainHandle;
             this.presentResult = presentResult;
             this.renderFinishedSemaphore = renderFinishedSemaphore;
             this.submitFailure = submitFailure;
+            this.initializedImageIndex = initializedImageIndex;
         }
     }
 
@@ -212,6 +220,7 @@ final class AsyncPresentSubmitter<B, E> {
         int composedImageIndex = -1;
         long composedAcquireSemaphore;
         long composedAcquireWaitFence;
+        boolean composedInitVariant;
 
         void reset() {
             this.batch = null;
@@ -224,6 +233,7 @@ final class AsyncPresentSubmitter<B, E> {
             this.composedImageIndex = -1;
             this.composedAcquireSemaphore = VK_NULL_HANDLE;
             this.composedAcquireWaitFence = VK_NULL_HANDLE;
+            this.composedInitVariant = false;
         }
     }
 
@@ -347,7 +357,7 @@ final class AsyncPresentSubmitter<B, E> {
     void enqueue(B batch, ArrayList<E> entries, long swapchainHandle,
             PresentEngine.BorrowedImage borrowed, long renderFinished, Runnable postSubmitHook) {
         enqueueInternal(batch, entries, swapchainHandle, borrowed, renderFinished, postSubmitHook,
-                VK_NULL_HANDLE, -1, VK_NULL_HANDLE, VK_NULL_HANDLE);
+                VK_NULL_HANDLE, -1, VK_NULL_HANDLE, VK_NULL_HANDLE, false);
     }
 
     /**
@@ -357,15 +367,16 @@ final class AsyncPresentSubmitter<B, E> {
      */
     void enqueueComposed(B batch, ArrayList<E> entries, long swapchainHandle,
             long recordedCommandBuffer, int imageIndex, long acquireSemaphore,
-            long renderFinished, long acquireWaitFence, Runnable postSubmitHook) {
+            long renderFinished, long acquireWaitFence, boolean initVariant, Runnable postSubmitHook) {
         enqueueInternal(batch, entries, swapchainHandle, null, renderFinished, postSubmitHook,
-                recordedCommandBuffer, imageIndex, acquireSemaphore, acquireWaitFence);
+                recordedCommandBuffer, imageIndex, acquireSemaphore, acquireWaitFence, initVariant);
     }
 
     private void enqueueInternal(B batch, ArrayList<E> entries, long swapchainHandle,
             PresentEngine.BorrowedImage borrowed, long renderFinished, Runnable postSubmitHook,
             long composedCommandBuffer, int composedImageIndex,
-            long composedAcquireSemaphore, long composedAcquireWaitFence) {
+            long composedAcquireSemaphore, long composedAcquireWaitFence,
+            boolean composedInitVariant) {
         synchronized (this.lock) {
             long bound = this.waitBoundMillis;
             long startNanos = System.nanoTime();
@@ -432,6 +443,7 @@ final class AsyncPresentSubmitter<B, E> {
             job.composedImageIndex = composedImageIndex;
             job.composedAcquireSemaphore = composedAcquireSemaphore;
             job.composedAcquireWaitFence = composedAcquireWaitFence;
+            job.composedInitVariant = composedInitVariant;
             this.queue.addLast(job);
             this.inFlight++;
             this.asyncEnqueues.incrementAndGet();
@@ -589,7 +601,7 @@ final class AsyncPresentSubmitter<B, E> {
         return "none";
     }
 
-    /** Drains all recorded non-success verdicts since the last call. */
+    /** Drains all recorded verdicts since the last call. */
     List<Verdict> drainVerdicts() {
         synchronized (this.lock) {
             if (this.verdicts.isEmpty()) {
@@ -795,6 +807,7 @@ final class AsyncPresentSubmitter<B, E> {
         boolean recordVerdict = false;
         boolean directPresentSucceeded = false;
         boolean submitFailureNotified = false;
+        int initializedImageIndex = -1;
         try {
             if (job.borrowed != null && job.borrowed.isGenerationRetired()) {
                 // Generation fence (item 23): a recreation retired this borrow's swapchain
@@ -865,6 +878,9 @@ final class AsyncPresentSubmitter<B, E> {
                         reportSubmitFailure(submitFailure, job.batch, job.entries, job);
                         recordVerdict = true;
                     } else {
+                        if (job.composedInitVariant) {
+                            initializedImageIndex = job.composedImageIndex;
+                        }
                         long t1 = System.nanoTime();
                         presentResult = this.composedOps.present(job.swapchainHandle,
                                 job.composedImageIndex, job.renderFinished);
@@ -905,8 +921,9 @@ final class AsyncPresentSubmitter<B, E> {
             long rf = job.renderFinished;
             job.reset();
             synchronized (this.lock) {
-                if (recordVerdict) {
-                    this.verdicts.addLast(new Verdict(swHandle, presentResult, rf, submitFailure));
+                if (recordVerdict || initializedImageIndex >= 0) {
+                    this.verdicts.addLast(new Verdict(swHandle, presentResult, rf, submitFailure,
+                            initializedImageIndex));
                     if (presentResult == VK_ERROR_DEVICE_LOST) {
                         this.deviceLostSeen.set(true);
                     }

@@ -95,6 +95,32 @@ class UnusedOptionsDumpContractTest {
     }
 
     @Test
+    void equalContentStarScreensBothReceiveTheUnusedDump(@TempDir Path root) throws IOException {
+        // Both screens queue a list with identical content ([BLOOM]); a map
+        // keyed by the list collapsed them to one entry, so only one screen
+        // received the unused options.
+        OptionMenuContainer container = container(root,
+                "screen=[A] [B]\nscreen.A=BLOOM *\nscreen.B=BLOOM *\n");
+
+        List<String> expected = List.of("BLOOM", "SHADOWS", "QUALITY");
+        assertEquals(expected, optionIds(container.subScreens.get("A")));
+        assertEquals(expected, optionIds(container.subScreens.get("B")));
+    }
+
+    @Test
+    void starDumpsLandAtEachScreensSlotInDeclarationOrder(@TempDir Path root) throws IOException {
+        OptionMenuContainer container = container(root,
+                "screen=[A] [B]\nscreen.A=* BLOOM\nscreen.B=BLOOM *\n");
+
+        // The dump is inserted at each screen's own "*" position, with the
+        // pool order preserved and neither screen's dump consuming the other.
+        assertEquals(List.of("SHADOWS", "QUALITY", "BLOOM"),
+                optionIds(container.subScreens.get("A")));
+        assertEquals(List.of("BLOOM", "SHADOWS", "QUALITY"),
+                optionIds(container.subScreens.get("B")));
+    }
+
+    @Test
     void sliderFlagStillResolvesForListedOptions(@TempDir Path root) throws IOException {
         OptionMenuContainer container = container(root, "screen=*\nsliders=BLOOM QUALITY\n");
 

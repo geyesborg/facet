@@ -255,7 +255,12 @@ public final class PerfSampler {
         String key = source + "/mode=" + drawMode;
         BUFFER_SOURCES.addTo(key, 1);
         if ((Stage.BUFFERBUILDER_STREAM_DRAW.observed & SAMPLE_MASK) == 0) {
-            BUFFER_CALLERS.addTo(key + "/" + caller(false) + "/vertices~" + sizeBucket(vertexCount), 1);
+            // Presized so the sampled key never grows (and copies) mid-build:
+            // the batch benchmark measured the seeded builder at 0.61x of the
+            // concat it replaced, and this shape faster than both.
+            StringBuilder sampled = new StringBuilder(key.length() + 64).append(key).append('/');
+            appendCaller(sampled, false);
+            BUFFER_CALLERS.addTo(sampled.append("/vertices~").append(sizeBucket(vertexCount)).toString(), 1);
         }
     }
 
@@ -264,20 +269,36 @@ public final class PerfSampler {
         if (!enabled) return;
 
         if ((Stage.GL_CLIENT_ARRAY_UPLOAD.observed & SAMPLE_MASK) == 0) {
-            CLIENT_ARRAY_CALLERS.addTo(caller(true) + "/bytes~" + sizeBucket(totalBytes), 1);
+            StringBuilder sampled = new StringBuilder(64);
+            appendCaller(sampled, true);
+            CLIENT_ARRAY_CALLERS.addTo(sampled.append("/bytes~").append(sizeBucket(totalBytes)).toString(), 1);
         }
     }
 
-    private static String caller(boolean clientArray) {
+    private static void appendCaller(StringBuilder out, boolean clientArray) {
         String internalPrefix = clientArray ? "org.soutalab.facet.glcompat." : "org.soutalab.facet.glcompat.debug.";
         for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
             String owner = frame.getClassName();
             String method = frame.getMethodName();
             if (owner.equals("java.lang.Thread") || owner.startsWith(internalPrefix)) continue;
             if (!clientArray && isUploaderBridge(owner, method)) continue;
-            return owner.substring(owner.lastIndexOf('.') + 1) + "#" + method;
+            appendCallerName(out, owner, method);
+            return;
         }
-        return "unknown";
+        out.append("unknown");
+    }
+
+    /**
+     * Appends {@code owner}'s simple name and {@code #method} to {@code out}
+     * from bounds, instead of copying the simple name with
+     * {@code substring(lastIndexOf('.') + 1)} and concatenating it into a
+     * throwaway caller string the sampled key then concatenated again. The
+     * grammar is exactly what the substring ruled: everything after the last
+     * dot, the whole name when it has none, and nothing after a trailing dot.
+     * Package-visible so the contract test can drive it.
+     */
+    static void appendCallerName(StringBuilder out, String owner, String method) {
+        out.append(owner, owner.lastIndexOf('.') + 1, owner.length()).append('#').append(method);
     }
 
     private static boolean isUploaderBridge(String owner, String method) {

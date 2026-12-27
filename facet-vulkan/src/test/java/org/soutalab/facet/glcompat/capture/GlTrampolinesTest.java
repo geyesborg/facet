@@ -1,5 +1,7 @@
 package org.soutalab.facet.glcompat.capture;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import org.soutalab.facet.glcompat.capture.GlFunctionTable;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.system.Callback;
@@ -78,6 +80,8 @@ class GlTrampolinesTest {
                 new byte[] {GlFunctionTable.A_FLOAT, GlFunctionTable.A_DOUBLE}));
         assertSame(GlTrampolines.GlTrampolineFloatI.class,
                 GlTrampolines.trampolineType(new byte[] {GlFunctionTable.A_FLOAT, GlFunctionTable.A_FLOAT}));
+        assertSame(GlTrampolines.GlTrampolineIntFloatI.class,
+                GlTrampolines.trampolineType(new byte[] {GlFunctionTable.A_INT, GlFunctionTable.A_FLOAT}));
         assertSame(GlTrampolines.GlTrampolineI.class,
                 GlTrampolines.trampolineType(new byte[] {GlFunctionTable.A_INT, GlFunctionTable.A_PTR}));
         assertSame(GlTrampolines.GlTrampolineI.class, GlTrampolines.trampolineType(new byte[0]));
@@ -134,6 +138,63 @@ class GlTrampolinesTest {
         assertEquals(Double.doubleToRawLongBits(0.5), dispatch.slots[0]);
         assertEquals(11L, dispatch.slots[1]);
         assertEquals(0L, dispatch.slots[8]);
+    }
+
+    @Test
+    void mixedIntFloatTrampolineMarshalsEnumInSlotZeroAndReferenceBitsInSlotOne() throws Exception {
+        byte[] args = {GlFunctionTable.A_INT, GlFunctionTable.A_FLOAT};
+        assertFalse(GlTrampolines.facet$ffmCompatible(args),
+                "an int/float row stays on the callback path, whose CIF carries the SSE float");
+
+        Class<?> type = GlTrampolines.trampolineType(args);
+        assertSame(GlTrampolines.GlTrampolineIntFloatI.class, type);
+        Method invoke = null;
+        for (Method candidate : type.getDeclaredMethods()) {
+            if (candidate.getName().equals("invoke")) {
+                invoke = candidate;
+                break;
+            }
+        }
+        assertTrue(invoke != null, "the mixed SAM declares invoke");
+        Class<?>[] parameters = invoke.getParameterTypes();
+        assertEquals(GlTrampolines.SLOTS, parameters.length,
+                "the mixed upcall carries the uniform slot count, like the other shapes");
+        assertEquals(int.class, parameters[0], "the GL enum arrives in the first GP slot as an int");
+        assertEquals(float.class, parameters[1], "the reference arrives in the first SSE slot as a float");
+        for (int slot = 2; slot < parameters.length; slot++) {
+            assertEquals(long.class, parameters[slot], "remaining slots are the uniform long shape");
+        }
+
+        Callback.Descriptor descriptor = GlTrampolines.descriptorFor(args);
+        Field descriptorType = Callback.Descriptor.class.getDeclaredField("type");
+        descriptorType.setAccessible(true);
+        assertSame(GlTrampolines.GlTrampolineIntFloatI.class, descriptorType.get(descriptor),
+                "the descriptor names the int-then-float SAM, not the all-float one");
+        assertSame(descriptor, GlTrampolines.descriptorFor(args.clone()));
+
+        RecordingDispatch dispatch = new RecordingDispatch();
+        RecordingLegacy legacy = new RecordingLegacy();
+        GlTrampolines trampolines = new GlTrampolines(dispatch, legacy);
+        long glGreater = 0x0204L;
+        float reference = 0.5f;
+        Callback callback = trampolines.libffiTrampoline("glAlphaFunc", 13, args);
+        assertTrue(callback instanceof GlTrampolines.GlTrampolineIntFloatI);
+        GlTrampolines.GlTrampolineIntFloatI entry = (GlTrampolines.GlTrampolineIntFloatI) callback;
+        assertEquals(4242L, entry.invoke((int) glGreater, reference,
+                7L, 8L, 9L, 10L, 11L, 12L, 13L, 14L, 15L, 16L));
+        assertEquals(1, dispatch.calls);
+        assertEquals(13, dispatch.functionId);
+        assertEquals(glGreater, dispatch.slots[0], "func stays in slot 0, not converted as a float");
+        assertEquals(Float.floatToRawIntBits(reference) & 0xFFFFFFFFL, dispatch.slots[1],
+                "the reference float carries as raw IEEE-754 bits in slot 1");
+        assertEquals(7L, dispatch.slots[2]);
+        assertEquals(16L, dispatch.slots[11]);
+
+        entry.callback(999L, 1000L);
+        assertEquals(1, legacy.calls);
+        assertEquals(13, legacy.functionId);
+        assertEquals(999L, legacy.result);
+        assertEquals(1000L, legacy.args);
     }
 
     @Test

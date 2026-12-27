@@ -57,7 +57,8 @@ class TextureStandaloneCoalesceContractTest {
         assertTrue(guard >= 0 && ride > guard && report > ride,
                 "outside a drain, the batch's entry carries its slices and the submitter"
                         + " reports the ride, so the service marks the slices unstamped");
-        assertTrue(submit.substring(guard, ride).contains("slices[i] = batch.get(i).stagingOffset;"),
+        int build = submit.indexOf("slices[i] = batch.get(i).stagingOffset;");
+        assertTrue(build >= 0 && build < ride,
                 "every resolved upload's staging slice rides the entry");
     }
 
@@ -66,14 +67,14 @@ class TextureStandaloneCoalesceContractTest {
         String submit = methodBody(read(CONTEXT), "private long facet$submitTextureBatch(",
                 "private long facet$recordTextureBatchIntoFrame");
         int coalesced = submit.indexOf("facet$submitDeferredTexture(commandBuffer, slices);");
-        int plain = submit.indexOf("facet$submitDeferred(commandBuffer, 0L);");
+        int drain = submit.indexOf("long token = facet$submitDeferredTexture(commandBuffer, slices);");
         int flush = submit.indexOf(
                 "facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);");
         int stamp = submit.indexOf("facet$deferredBatchTimelineValue(token)");
-        assertTrue(plain > coalesced && flush > plain && stamp > flush,
-                "past the coalesced form's return, the drain form still submits, flushes"
-                        + " under the TEXTURE_STANDALONE caller tag, and only then reads"
-                        + " the batch's timeline value");
+        assertTrue(drain > coalesced && flush > drain && stamp > flush,
+                "past the coalesced form's return, the drain form still submits through an entry"
+                        + " carrying its slices, flushes under the TEXTURE_STANDALONE caller tag,"
+                        + " and only then reads the batch's timeline value");
     }
 
     @Test
@@ -93,6 +94,42 @@ class TextureStandaloneCoalesceContractTest {
                         + " only a frame entry's");
         assertTrue(reclaim.contains("resolveFrameRiding(textureSlices[i], stamp)"),
                 "the resolution stamps each slice with the carrying batch's identity");
+        assertTrue(reclaim.contains("if (pool.isFrameRiding(textureSlices[i]))"),
+                "it resolves only slices still frame-riding: a coalesced/frame batch's"
+                        + " riding slices or a failed drain's held rollback, never a"
+                        + " successful drain's detached service-stamped slices");
+    }
+
+    @Test
+    void aSuccessfulDrainDetachesItsSlicesWhileAFailedDrainKeepsThem() throws IOException {
+        String context = read(CONTEXT);
+        String submit = methodBody(context, "private long facet$submitTextureBatch(",
+                "private long facet$recordTextureBatchIntoFrame");
+        int coalesced = submit.indexOf("facet$submitDeferredTexture(commandBuffer, slices);");
+        int drain = submit.indexOf("long token = facet$submitDeferredTexture(commandBuffer, slices);");
+        int flush = submit.indexOf(
+                "facet$flushBatchedSubmits(FlushSubmitCaller.TEXTURE_STANDALONE);");
+        int settle = submit.indexOf("facet$settleTextureBatchAccounting(batch, batchBytes);", flush);
+        int hold = submit.indexOf("facet$holdTextureBatchSlices(batch);", settle);
+        int rethrow = submit.indexOf("throw failure;", hold);
+        int detach = submit.indexOf("facet$detachDeferredTextureSlices(token, slices);", rethrow);
+        int stamp = submit.indexOf("facet$deferredBatchTimelineValue(token)", detach);
+        assertTrue(coalesced >= 0 && drain > coalesced && flush > drain && settle > flush
+                        && hold > settle && rethrow > hold && detach > rethrow && stamp > detach,
+                "the drain form flushes and settles in its try, holds a failed drain's"
+                        + " slices before rethrowing in the catch, and detaches a successful"
+                        + " drain's slices after the catch and before reading its timeline value");
+        String detachBody = methodBody(context,
+                "private synchronized void facet$detachDeferredTextureSlices(",
+                "private void facet$resolveFrameRidingTextureSlices(");
+        assertTrue(detachBody.contains("entry.batch.serial == serial"),
+                "the detach matches the carrying batch's serial");
+        assertTrue(detachBody.contains("entry.textureStagingSlices == slices"),
+                "and the slice array identity, so a pooled entry or a recycled offset"
+                        + " from another batch never matches");
+        assertTrue(detachBody.contains("entry.textureStagingSlices = null;")
+                        && detachBody.contains("entry.textureStagingService = null;"),
+                "the detach clears both ownership fields so a later reclaim resolves nothing");
     }
 
     private static TextureUploadService.UploadRequest request(long image, long bytes) {

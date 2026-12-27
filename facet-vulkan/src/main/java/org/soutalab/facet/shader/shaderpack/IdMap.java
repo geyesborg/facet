@@ -330,17 +330,22 @@ public class IdMap {
     }
 
     /**
-     * The case spellings of a fixed {@code <stem>.properties} name in
-     * precedence order: exact, uppercase extension, uppercase stem,
-     * both uppercase. A name without the extension has only itself.
+     * The fallback case spellings of a fixed {@code <stem>.properties}
+     * name in precedence order after the exact name: uppercase
+     * extension, uppercase stem, both uppercase. A name without the
+     * extension has no fallback. Built only once the exact name has
+     * missed, so the usual exact hit cuts no stem copy, upper-cases
+     * nothing, and builds no spelling list it never reads.
      */
-    private static List<String> propertiesSpellings(String name) {
+    // Package-private pure seat so the contract test judges the
+    // fallback order without a pack.
+    static List<String> propertiesFallbackSpellings(String name) {
         if (!name.endsWith(".properties")) {
-            return List.of(name);
+            return List.of();
         }
         String stem = name.substring(0, name.length() - ".properties".length());
         String upperStem = stem.toUpperCase(Locale.ROOT);
-        return List.of(name, stem + ".PROPERTIES", upperStem + ".properties",
+        return List.of(stem + ".PROPERTIES", upperStem + ".properties",
                 upperStem + ".PROPERTIES");
     }
 
@@ -356,7 +361,10 @@ public class IdMap {
             // absence falls through - a present but unreadable file
             // still errors below.
             NoSuchFileException missing = null;
-            for (String candidate : propertiesSpellings(name)) {
+            String candidate = name;
+            List<String> fallbacks = null;
+            int fallbackIndex = 0;
+            while (true) {
                 try {
                     byte[] bytes = Files.readAllBytes(shaderPath.resolve(candidate));
                     // An editor that saves UTF-8 with a signature puts EF BB BF
@@ -370,6 +378,13 @@ public class IdMap {
                             StandardCharsets.ISO_8859_1);
                 } catch (NoSuchFileException e) {
                     missing = e;
+                    if (fallbacks == null) {
+                        fallbacks = propertiesFallbackSpellings(name);
+                    }
+                    if (fallbackIndex >= fallbacks.size()) {
+                        break;
+                    }
+                    candidate = fallbacks.get(fallbackIndex++);
                 }
             }
             throw missing;
@@ -438,7 +453,8 @@ public class IdMap {
     }
 
     static List<String> parseIdentifierList(String value, String fileName, String key) {
-        if (value.indexOf('"') == -1 && value.indexOf('[') == -1) {
+        boolean hasQuote = value.indexOf('"') != -1;
+        if (!hasQuote && value.indexOf('[') == -1) {
             // The old reading split on \s+ and dropped the empty parts,
             // which is exactly the maximal non-whitespace runs; scan for
             // those in place instead of compiling the regex and allocating
@@ -466,6 +482,51 @@ public class IdMap {
         // are one identifier each. Bracket depth and single-quoted
         // literals inside brackets therefore hold the token together;
         // the bracket text itself is kept verbatim for BlockEntry.
+        if (!hasQuote && value.indexOf('\\') == -1) {
+            // No double quote to strip and no escape to resolve, so
+            // every token is a verbatim run of the value: scan the
+            // bracket/single-quote state and cut each token out once
+            // instead of appending it character by character into a
+            // builder and copying it back out. Values carrying a
+            // double quote or a backslash keep the builder reading
+            // below whole, warnings included.
+            List<String> result = new ArrayList<>();
+            boolean inSingleQuotes = false;
+            int bracketDepth = 0;
+            char previousNonSpace = 0;
+            int tokenStart = -1;
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (inSingleQuotes) {
+                    if (c == '\'') {
+                        inSingleQuotes = false;
+                    }
+                } else if (bracketDepth > 0 && c == '\'' && previousNonSpace == '=') {
+                    inSingleQuotes = true;
+                } else if (c == '[') {
+                    bracketDepth++;
+                } else if (c == ']' && bracketDepth > 0) {
+                    bracketDepth--;
+                } else if (isAsciiWhitespace(c) && bracketDepth == 0) {
+                    if (tokenStart >= 0) {
+                        result.add(value.substring(tokenStart, i));
+                        tokenStart = -1;
+                    }
+                    continue;
+                }
+                if (tokenStart < 0) {
+                    tokenStart = i;
+                }
+                if (!isAsciiWhitespace(c)) {
+                    previousNonSpace = c;
+                }
+            }
+            if (tokenStart >= 0) {
+                result.add(value.substring(tokenStart));
+            }
+            return result;
+        }
+
         List<String> result = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         boolean inQuotes = false;

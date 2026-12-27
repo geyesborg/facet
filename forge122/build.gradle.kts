@@ -449,6 +449,18 @@ dependencies {
         else -> "natives-linux"
     }
     "testRuntimeOnly"("org.lwjgl:lwjgl:$lwjglTestVersion:$lwjglTestNatives")
+    // Shader-pack compilation (the production ShaderPackAccess contract tests
+    // drive ShaderPackRuntime.activate) runs the preprocessor, the GLSL AST
+    // transformer and shaderc inside the test JVM. The mod embeds jcpp, ANTLR
+    // and the GLSL transformation library in the shadow jar and gets the shaderc
+    // binding/natives from Cleanroom; the offline test runtime has neither, so
+    // the same artifacts are named here and the natives are staged below. Test
+    // classpath only; nothing here ships in the mod jar.
+    "testImplementation"("org.anarres:jcpp:1.4.14")
+    "testImplementation"("org.antlr:antlr4-runtime:4.13.2")
+    "testImplementation"("org.taumc:glsl-transformation-lib:0.2.0-32.g7dd88a4-GTNH") { isTransitive = false }
+    "testRuntimeOnly"("org.lwjgl:lwjgl-shaderc:$lwjglTestVersion")
+    "testRuntimeOnly"("org.lwjgl:lwjgl-shaderc:$lwjglTestVersion:$lwjglTestNatives")
 }
 tasks.named<JavaCompile>("compileTestJava") {
     options.release = 25
@@ -463,6 +475,33 @@ tasks.named<Test>("test") {
     javaLauncher.set(javaToolchains.launcherFor {
         languageVersion.set(JavaLanguageVersion.of(25))
     })
+    // LWJGL only extracts a native from the classpath when java.library.path is
+    // unset, and a Gradle test JVM sets it. Stage the natives this suite carries
+    // (core, OpenGL and shaderc) flat into one directory and point LWJGL's own
+    // loader at it; otherwise the shaderc binding's initialiser fails with
+    // NoClassDefFoundError and every shader-pack compile reports unavailable.
+    val lwjglNatives = layout.buildDirectory.dir("lwjgl-natives")
+    doFirst {
+        val dir = lwjglNatives.get().asFile
+        dir.mkdirs()
+        configurations["testRuntimeClasspath"].resolve()
+            .filter { it.name.startsWith("lwjgl") && it.name.contains("natives") }
+            .forEach { jar ->
+                copy {
+                    from(zipTree(jar))
+                    include("**/*.so", "**/*.dylib", "**/*.dll")
+                    into(dir)
+                    eachFile {
+                        path = name
+                    }
+                    includeEmptyDirs = false
+                }
+            }
+    }
+    // Keep the shader compiler's disk cache out of the source tree and within
+    // the scope of clean, matching :facet-vulkan's test task.
+    systemProperty("facet.spirvCache.dir", layout.buildDirectory.dir("test-spirv-cache").get().asFile.absolutePath)
+    systemProperty("org.lwjgl.librarypath", lwjglNatives.get().asFile.absolutePath)
 }
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()

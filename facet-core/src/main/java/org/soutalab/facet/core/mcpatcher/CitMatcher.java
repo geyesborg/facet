@@ -129,9 +129,10 @@ public final class CitMatcher {
         // and each with the glob forms' DOTALL), so one map per combination
         // keys by the pattern text itself. Keying a single map by
         // flags + "\0" + regex built a fresh key string on every
-        // evaluation that reached a regex, hit or miss. Any other flags
-        // compile uncached, exactly what a cache miss did before; the
-        // 512 cap now bounds each combination's map.
+        // evaluation that reached a regex, hit or miss. No caller passes
+        // any other flags (the regex forms use plain/case-insensitive,
+        // the glob forms add DOTALL), so there is no fallback map for
+        // forms nothing can ask for; the 512 cap bounds each map.
         ConcurrentHashMap<String, Pattern> cache = switch (flags) {
             case 0 -> COMPILED_PATTERNS;
             case Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE ->
@@ -1591,8 +1592,35 @@ public final class CitMatcher {
         return globMatches(glob, 0, value, false);
     }
 
+    /**
+     * The last glob patterns built, in eight identity slots (four per
+     * case form). A {@code pattern:}/{@code ipattern:} evaluation rebuilt
+     * the glob's regex text character by character — a builder, a
+     * {@code Pattern.quote} per literal character and a fresh key string
+     * for the compile cache — on every call, even though the rule hands
+     * over the same condition string instance every time and the compiled
+     * pattern was already cached behind that rebuilt text. Identity plus
+     * body offset plus case form pins the exact glob text and flags, so
+     * a hit returns the pattern that text built; a different instance,
+     * offset or form rebuilds exactly as before and replaces its slot.
+     * Eight entries bound what is retained to eight rule condition
+     * strings, and alternating rules land in their own slots instead of
+     * evicting each other every call.
+     */
+    private record LastGlob(String source, int start, Pattern pattern) {
+    }
+
+    private static final AtomicReferenceArray<LastGlob> LAST_GLOBS =
+            new AtomicReferenceArray<>(8);
+
     private static boolean globMatches(String glob, int start, String value,
                                        boolean caseInsensitive) {
+        int slot = ((System.identityHashCode(glob) >>> 3) & 3)
+                | (caseInsensitive ? 4 : 0);
+        LastGlob last = LAST_GLOBS.get(slot);
+        if (last != null && last.source() == glob && last.start() == start) {
+            return last.pattern().matcher(value).matches();
+        }
         // Scan the glob in place instead of copying it with toCharArray
         // on every pattern:/ipattern: evaluation: the regex built below
         // is character-for-character the one the copy produced.
@@ -1610,6 +1638,8 @@ public final class CitMatcher {
         // at line terminators and left multi-line values unmatchable.
         int flags = Pattern.DOTALL
                 | (caseInsensitive ? Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE : 0);
-        return compileCached(regex.toString(), flags).matcher(value).matches();
+        Pattern pattern = compileCached(regex.toString(), flags);
+        LAST_GLOBS.set(slot, new LastGlob(glob, start, pattern));
+        return pattern.matcher(value).matches();
     }
 }

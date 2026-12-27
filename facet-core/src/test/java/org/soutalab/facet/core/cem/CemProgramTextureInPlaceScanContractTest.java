@@ -133,4 +133,15 @@ class CemProgramTextureInPlaceScanContractTest {
     private static boolean isAsciiWhitespace(char c) {
         return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
     }
+
+    @Test
+    void backslashAndPlainPathsResolveAlike() {
+        assertEquals("assets/minecraft/skins/zombie.png",
+                CemProgram.resolveTexturePath("skins/zombie"));
+        assertEquals("assets/minecraft/skins/zombie.png",
+                CemProgram.resolveTexturePath("skins\\zombie"));
+        assertEquals("assets/minecraft/optifine/cem/zombie.PNG",
+                CemProgram.resolveTexturePath("zombie.PNG"));
+    }
+
 }

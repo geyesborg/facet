@@ -190,6 +190,21 @@ public final class FacetTerrainFetch {
         if (stripped.contains("iris_LightTexCoord")) {
             stripped = LIGHT_DECL_PATTERN.matcher(stripped).replaceAll("");
         }
+        // A large body referencing none of the fetched names (no facet_
+        // name and no iris_LightTexCoord) cannot set any flag: the token
+        // scan below would walk every character to learn that, while two
+        // intrinsic contains scans prove it. The batch benchmark
+        // (seats 426-475) measured the unguarded scan at 0.41x of the old
+        // contains guards on a ~20KB name-free body; this guard measured
+        // ~3.5x faster than the unguarded scan there and even on normal
+        // ~6KB bodies, which skip the guard entirely. A large body that
+        // does use the names pays the contains scans on top of the token
+        // scan (~7% on the benchmark's ~20KB some-names body).
+        if (stripped.length() > 8192
+                && !stripped.contains("facet_")
+                && !stripped.contains("iris_LightTexCoord")) {
+            return new FetchUsage(false, false, false, false, false);
+        }
         boolean color = false;
         boolean texCoord = false;
         boolean lightCoord = false;

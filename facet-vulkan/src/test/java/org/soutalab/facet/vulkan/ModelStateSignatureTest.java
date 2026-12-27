@@ -207,13 +207,16 @@ class ModelStateSignatureTest {
                 case Lane2ImmediateRecorder.SIGNATURE_DST_RGB:
                 case Lane2ImmediateRecorder.SIGNATURE_SRC_ALPHA:
                 case Lane2ImmediateRecorder.SIGNATURE_DST_ALPHA:
-                case Lane2ImmediateRecorder.SIGNATURE_EQ_RGB:
-                case Lane2ImmediateRecorder.SIGNATURE_EQ_ALPHA:
                     if (slot != Lane2ImmediateRecorder.SIGNATURE_BLEND) {
                         changed[Lane2ImmediateRecorder.SIGNATURE_BLEND] = 1;
                     }
                     changed[slot] = changed[slot] == Lane2ImmediateState.BLEND_ONE
                             ? Lane2ImmediateState.BLEND_DST_COLOR : Lane2ImmediateState.BLEND_ONE;
+                    break;
+                case Lane2ImmediateRecorder.SIGNATURE_EQ_RGB:
+                case Lane2ImmediateRecorder.SIGNATURE_EQ_ALPHA:
+                    changed[Lane2ImmediateRecorder.SIGNATURE_BLEND] = 1;
+                    changed[slot] = Lane2ImmediateState.BLEND_FUNC_SUBTRACT;
                     break;
                 case Lane2ImmediateRecorder.SIGNATURE_COLOR_MASK:
                     changed[slot] = Lane2ImmediateState.COLOR_CHANNEL_ALL & ~0x8;

@@ -85,9 +85,24 @@ public abstract class ForgeCloudCellsMixin {
     private static final int FACET_HEIGHT = 4;
     @Unique
     private static final float FACET_ALPHA = 0.8F;
-    /** Forge's vertex alpha is 0.8 and its alpha test passes above 0.1, so a texel counts when its alpha is over 0.125. */
+    /**
+     * Forge draws cloud vertices at alpha {@link #FACET_ALPHA} (0.8) and tests the fragment alpha with
+     * {@code GL_GREATER} 0.1, so a texel survives when {@code (alpha / 255f) * 0.8f > 0.1f}. The first 8-bit
+     * alpha that passes is 32 ({@code 32 / 255f * 0.8f = 0.100392}) and 31 fails
+     * ({@code 31 / 255f * 0.8f = 0.097255}), so this is the lowest kept alpha and the comparison is inclusive.
+     */
     @Unique
     private static final int FACET_TEXEL_ALPHA_MIN = 32;
+
+    /**
+     * {@return whether an 8-bit mask texel survives Forge's cloud alpha test}: its alpha is at least
+     * {@link #FACET_TEXEL_ALPHA_MIN}. Pure; {@code @Unique} and private per the mixin visibility contract, so
+     * the contract test drives it by reflection.
+     */
+    @Unique
+    private static boolean facet$texelPresent(int alpha) {
+        return alpha >= FACET_TEXEL_ALPHA_MIN;
+    }
 
     @Shadow(remap = false)
     private int cloudMode;
@@ -162,7 +177,7 @@ public abstract class ForgeCloudCellsMixin {
         // colour-mask passes) and the bracket sums them. Forge's own mesh draw above is not bracketed:
         // it is not the cell path.
         // Every quad in facet$cells is emitted exclusively for occupied cloud texels
-        // (alpha > FACET_TEXEL_ALPHA_MIN, sampled at texel center), so alpha testing never
+        // (alpha >= FACET_TEXEL_ALPHA_MIN, sampled at texel center), so alpha testing never
         // discards any fragment here. Temporarily disabling GL_ALPHA_TEST lets the GPU use
         // a vertex-only depth prepass (colorMask=0) and Early-Z opaque fragment shading.
         boolean restoreAlpha = GL11.glIsEnabled(GL11.GL_ALPHA_TEST);
@@ -222,7 +237,7 @@ public abstract class ForgeCloudCellsMixin {
             int[] argb = image.getRGB(0, 0, w, h, null, 0, w);
             boolean[] mask = new boolean[w * h];
             for (int i = 0; i < argb.length; i++) {
-                mask[i] = (argb[i] >>> 24) > FACET_TEXEL_ALPHA_MIN;
+                mask[i] = facet$texelPresent(argb[i] >>> 24);
             }
             this.facet$mask = mask;
             this.facet$maskW = w;

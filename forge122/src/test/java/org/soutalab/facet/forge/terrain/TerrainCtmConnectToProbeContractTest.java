@@ -44,6 +44,10 @@ class TerrainCtmConnectToProbeContractTest {
     private final int[] neighbourNameCalls = {0};
 
     private TerrainCtm ctm(ModCtmTexture.Joins joins) {
+        return ctm(Map.of(SPRITE, joins));
+    }
+
+    private TerrainCtm ctm(Map<Integer, ModCtmTexture.Joins> joinsBySprite) {
         var tiles = new HashMap<TileRef, TerrainCtm.Tile>();
         var composed = new ArrayList<TileRef>();
         for (int slot = 0; slot < CtmNeighbourhood.distinctTiles(); slot++) {
@@ -51,11 +55,15 @@ class TerrainCtmConnectToProbeContractTest {
             composed.add(ref);
             tiles.put(ref, new TerrainCtm.Tile(100 + slot, slot));
         }
-        var joined = new ModCtmTexture(ModCtmTexture.Type.CTM, "twilightforest:blocks/castle_rune", 1, 1, List.of(),
-                joins);
-        var mods = Map.of(SPRITE, new TerrainCtm.ModTexture(joined, composed,
-                new CtmResolver(new McPatcherPackIndex(List.of(joined.rule(composed)), List.of(), List.of())),
-                new CtmResolver(new McPatcherPackIndex(List.of(joined.rule(composed, true)), List.of(), List.of()))));
+        var mods = new HashMap<Integer, TerrainCtm.ModTexture>();
+        joinsBySprite.forEach((sprite, joins) -> {
+            var joined = new ModCtmTexture(ModCtmTexture.Type.CTM, "twilightforest:blocks/castle_rune",
+                    1, 1, List.of(), joins);
+            mods.put(sprite, new TerrainCtm.ModTexture(joined, composed,
+                    new CtmResolver(new McPatcherPackIndex(List.of(joined.rule(composed)), List.of(), List.of())),
+                    new CtmResolver(new McPatcherPackIndex(List.of(joined.rule(composed, true)),
+                            List.of(), List.of()))));
+        });
         var settings = new TerrainCtm.ModSettings() {
             @Override
             public boolean disabled() {
@@ -68,7 +76,8 @@ class TerrainCtmConnectToProbeContractTest {
             }
         };
         return new TerrainCtm(new McPatcherPackIndex(List.of(), List.of(), List.of()),
-                i -> i == SPRITE ? "twilightforest:blocks/castle_rune" : "minecraft:blocks/stone",
+                i -> joinsBySprite.containsKey(i)
+                        ? "twilightforest:blocks/castle_rune" : "minecraft:blocks/stone",
                 i -> {
                     if (i != FACTORY) {
                         neighbourNameCalls[0]++;
@@ -137,6 +146,34 @@ class TerrainCtmConnectToProbeContractTest {
         assertEquals(tile(WEST), south(ctm, row(FACTORY_OTHER, FACTORY, FACTORY)));
         assertEquals(tile(EAST), south(ctm, row(FACTORY, FACTORY, FACTORY_OTHER)));
         assertEquals(1, neighbourNameCalls[0]);
+    }
+
+    @Test
+    void connectToCachesStaySeparatePerListAndKeyNeighbourStatesPrimitively() {
+        int otherSprite = SPRITE + 1;
+        var doorJoins = new ModCtmTexture.Joins(false, null,
+                List.of(new ModCtmTexture.ConnectTo("twilightforest:castle_door", Map.of())));
+        var stoneJoins = new ModCtmTexture.Joins(false, null,
+                List.of(new ModCtmTexture.ConnectTo("minecraft:stone", Map.of())));
+        TerrainCtm ctm = ctm(Map.of(SPRITE, doorJoins, otherSprite, stoneJoins));
+        int large = 0x7FFF_ABCD;
+        int negative = -0x1234_5678;
+        WorldSectionSnapshot snap = row(large, FACTORY, DOOR);
+
+        assertEquals(tile(EAST), ctm.replacement(snap, new FakeBlockData(), MIDDLE, SOUTH, SPRITE));
+        assertEquals(tile(WEST), ctm.replacement(snap, new FakeBlockData(), MIDDLE, SOUTH, otherSprite));
+        int calls = neighbourNameCalls[0];
+        assertEquals(tile(EAST), ctm.replacement(snap, new FakeBlockData(), MIDDLE, SOUTH, SPRITE));
+        assertEquals(tile(WEST), ctm.replacement(snap, new FakeBlockData(), MIDDLE, SOUTH, otherSprite));
+        assertEquals(calls, neighbourNameCalls[0], "recorded answers serve both lists without recomputing");
+
+        WorldSectionSnapshot negativeSnap = row(negative, FACTORY, DOOR);
+        assertEquals(tile(EAST), ctm.replacement(negativeSnap, new FakeBlockData(), MIDDLE, SOUTH, SPRITE));
+        assertEquals(tile(WEST), ctm.replacement(negativeSnap, new FakeBlockData(), MIDDLE, SOUTH, otherSprite));
+        int afterNegative = neighbourNameCalls[0];
+        assertEquals(tile(EAST), ctm.replacement(negativeSnap, new FakeBlockData(), MIDDLE, SOUTH, SPRITE));
+        assertEquals(tile(WEST), ctm.replacement(negativeSnap, new FakeBlockData(), MIDDLE, SOUTH, otherSprite));
+        assertEquals(afterNegative, neighbourNameCalls[0], "the negative state is recorded primitively too");
     }
 
     /** Full opaque cubes everywhere but air (state 0). */

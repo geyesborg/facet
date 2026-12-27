@@ -188,7 +188,7 @@ class FrameTargetPoolSeparationTest {
         assertTrue(collect.contains("this.frameTargetImageSlabsByType"),
                 "deferred slab releases are collected from the dedicated pool too");
         assertTrue(context.contains("for (SlabAllocator allocator : this.frameTargetImageSlabsByType.values()) {\n"
-                        + "                allocator.delete();"),
+                        + "                    allocator.delete();"),
                 "the dedicated pool's slabs are freed with the device, like the other pools'");
     }
 

@@ -1,5 +1,6 @@
 package org.soutalab.facet.forge.terrain;
 
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -1397,6 +1398,104 @@ class FacetTerrainDriverTest {
     }
 
     @Test
+    void drainRequeuesPresentSectionsWhoseBuildFailedOrCancelled() throws Exception {
+        // Issue #6863: event residency runs the diff only once per world, so a
+        // present section whose pending build completed exceptionally or was
+        // cancelled stayed neither resident nor pending and was never queued
+        // again - a permanent visual hole. The drain re-dirties it behind the
+        // picker cooldown so a deterministic failure cannot retry every frame.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        org.soutalab.facet.vulkan.FacetBackend previous =
+                org.soutalab.facet.vulkan.FacetBackends.current();
+        org.soutalab.facet.vulkan.FacetBackends.install(new DrainBackend());
+        try {
+            setLongField(driver, "frameCounter", 100L);
+            LongOpenHashSet present = longSet(driver, "present");
+            LongOpenHashSet dirty = longSet(driver, "dirty");
+            Long2LongOpenHashMap starvedUntil =
+                    (Long2LongOpenHashMap) field(driver, "starvedUntil");
+            @SuppressWarnings("unchecked")
+            Map<Long, CompletableFuture<MeshBuffers>> pending =
+                    (Map<Long, CompletableFuture<MeshBuffers>>) field(driver, "pending");
+            Long2LongOpenHashMap stamps =
+                    (Long2LongOpenHashMap) field(driver, "pendingSinceMillis");
+            Long2IntOpenHashMap generations =
+                    (Long2IntOpenHashMap) field(driver, "pendingBuildGenerations");
+            @SuppressWarnings("unchecked")
+            Long2ObjectMap<int[]> fingerprints =
+                    (Long2ObjectMap<int[]>) field(driver, "pendingRawFingerprints");
+
+            long exceptionalKey = key(2, 0, 2);
+            CompletableFuture<MeshBuffers> failed = new CompletableFuture<>();
+            failed.completeExceptionally(new IllegalStateException("mesh blew up"));
+            present.add(exceptionalKey);
+            pending.put(exceptionalKey, failed);
+            stamps.put(exceptionalKey, System.currentTimeMillis());
+            generations.put(exceptionalKey, 0);
+            fingerprints.put(exceptionalKey, new int[] {1});
+
+            long cancelledKey = key(3, 0, 3);
+            CompletableFuture<MeshBuffers> cancelled = new CompletableFuture<>();
+            cancelled.cancel(false);
+            present.add(cancelledKey);
+            pending.put(cancelledKey, cancelled);
+            stamps.put(cancelledKey, System.currentTimeMillis());
+            generations.put(cancelledKey, 0);
+            fingerprints.put(cancelledKey, new int[] {2});
+
+            // A vanished section's cancelled build is the unload itself: it must
+            // not leave a ghost in dirty or a cooldown stamp behind.
+            long goneKey = key(4, 0, 4);
+            CompletableFuture<MeshBuffers> gone = new CompletableFuture<>();
+            gone.cancel(false);
+            pending.put(goneKey, gone);
+            stamps.put(goneKey, System.currentTimeMillis());
+            generations.put(goneKey, 0);
+            fingerprints.put(goneKey, new int[] {3});
+
+            Method drain = FacetTerrainDriver.class.getDeclaredMethod("drainFinishedBuilds");
+            drain.setAccessible(true);
+            for (int frame = 0; frame < 8 && !pending.isEmpty(); frame++) {
+                drain.invoke(driver);
+            }
+
+            assertTrue(pending.isEmpty(), "all three completed builds drained");
+            assertTrue(stamps.isEmpty() && generations.isEmpty() && fingerprints.isEmpty(),
+                    "the per-build stamps leave with the pending entries");
+            assertEquals(2, dirty.size(), "only the two still-present sections are re-queued");
+            assertTrue(dirty.contains(exceptionalKey), "the exceptional section is re-queued");
+            assertTrue(dirty.contains(cancelledKey), "the cancelled section is re-queued");
+            assertFalse(dirty.contains(goneKey), "a vanished section is not re-queued");
+            long expectedCooldown =
+                    100L + FacetTerrainDriver.BUILD_FAILURE_RETRY_COOLDOWN_FRAMES;
+            assertEquals(expectedCooldown, starvedUntil.get(exceptionalKey),
+                    "the exceptional section retries after the failure cooldown");
+            assertEquals(expectedCooldown, starvedUntil.get(cancelledKey),
+                    "the cancelled section retries after the failure cooldown");
+            assertFalse(starvedUntil.containsKey(goneKey),
+                    "no cooldown stamp for a vanished section");
+
+            long[] keys = new long[4];
+            double[] distances = new double[4];
+            assertEquals(0, FacetTerrainDriver.pickNearestBuilds(dirty, starvedUntil,
+                            new LongOpenHashSet(), 100L, 0, 0, 0, 2, keys, distances),
+                    "the failure cooldown keeps the re-queued sections out of the picker");
+            assertEquals(2, FacetTerrainDriver.pickNearestBuilds(dirty, starvedUntil,
+                            new LongOpenHashSet(), expectedCooldown, 0, 0, 0, 2,
+                            keys, distances),
+                    "both sections become schedulable once the cooldown expires");
+
+            String line = driver.censusLine();
+            assertTrue(line.contains("buildFailuresExceptional=1"), line);
+            assertTrue(line.contains("buildFailuresCancelled=2"), line);
+            assertTrue(line.contains("buildFailureTypes=1"), line);
+            assertTrue(line.contains("buildFailureTop=java.lang.IllegalStateException:1"), line);
+        } finally {
+            org.soutalab.facet.vulkan.FacetBackends.install(previous);
+        }
+    }
+
+    @Test
     void scheduleBuildsLeavesAnInFlightSectionQueuedAndUntouched() throws Exception {
         // R2-7 executed: a re-dirtied section whose build is still in flight
         // is not issued a second build; it stays dirty and the in-flight
@@ -1440,6 +1539,109 @@ class FacetTerrainDriverTest {
         assertTrue(inFlight.isCancelled(), "setWorld discards the pending build");
         assertTrue(pending.isEmpty(), "pending is cleared with the world");
         assertTrue(generations.isEmpty(), "the generation stamps are cleared too");
+    }
+
+    @Test
+    void setWorldClearsEveryPerWorldSectionMapOnSwitchAndExit() throws Exception {
+        // Every coordinate-keyed collection describes the world it was filled in;
+        // a switch or exit must drop all of them before the new world's diff seeds.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        driver.setWorld(org.soutalab.facet.vulkan.TestInstances.allocate(
+                net.minecraft.client.multiplayer.WorldClient.class));
+        long section = key(1, 2, 3);
+        long column = net.minecraft.util.math.ChunkPos.asLong(1, 3);
+        seedPerWorldSectionState(driver, section, column);
+
+        driver.setWorld(org.soutalab.facet.vulkan.TestInstances.allocate(
+                net.minecraft.client.multiplayer.WorldClient.class));
+        assertPerWorldSectionMapsEmpty(driver);
+
+        seedPerWorldSectionState(driver, section, column);
+        driver.setWorld(null);
+        assertPerWorldSectionMapsEmpty(driver);
+    }
+
+    @Test
+    void setWorldLeavesNoOldCooldownOrLightAwaitingStateForTheNewWorld() throws Exception {
+        // A section at the same coordinates in the new world must not inherit the
+        // old world's refusal cooldown, nor promote on the old world's light flags.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        driver.setWorld(org.soutalab.facet.vulkan.TestInstances.allocate(
+                net.minecraft.client.multiplayer.WorldClient.class));
+        setLongField(driver, "frameCounter", 100L);
+        long section = key(4, 0, 4);
+        long column = net.minecraft.util.math.ChunkPos.asLong(4, 4);
+        longSet(driver, "dirty").add(section);
+        longSet(driver, "present").add(section);
+        longSet(driver, "awaitingLight").add(section);
+        longSet(driver, "populatedChunks").add(column);
+        ((Long2LongOpenHashMap) field(driver, "starvedUntil")).put(section, 1_000_000L);
+
+        driver.setWorld(org.soutalab.facet.vulkan.TestInstances.allocate(
+                net.minecraft.client.multiplayer.WorldClient.class));
+        assertTrue(longSet(driver, "dirty").isEmpty(), "the old queue drops with the world");
+
+        // The old awaitingLight/populatedChunks pair must not promote a section
+        // that is present in the new world before its own light arrives.
+        longSet(driver, "present").add(section);
+        Method promote = FacetTerrainDriver.class.getDeclaredMethod("promoteAwaitingLight");
+        promote.setAccessible(true);
+        promote.invoke(driver);
+        assertTrue(longSet(driver, "dirty").isEmpty(),
+                "old light flags do not queue a rebuild in the new world");
+        assertTrue(((Long2LongOpenHashMap) field(driver, "starvedUntil")).isEmpty(),
+                "no old-world cooldown survives the switch");
+        assertTrue(longSet(driver, "populatedChunks").isEmpty(),
+                "no old-world light-populated column survives the switch");
+
+        // The new world queues a section at the old coordinates: the old refusal
+        // cooldown must not keep it out of the picker's window.
+        longSet(driver, "dirty").add(section);
+        long[] keys = new long[12];
+        double[] distances = new double[12];
+        int picks = FacetTerrainDriver.pickNearestBuilds(
+                longSet(driver, "dirty"),
+                (Long2LongOpenHashMap) field(driver, "starvedUntil"),
+                new LongOpenHashSet(), 100L, 8, 8, 8, 1, keys, distances);
+        assertEquals(1, picks, "the old world's cooldown does not block the new section");
+        assertEquals(section, keys[0]);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void seedPerWorldSectionState(FacetTerrainDriver driver, long section, long column) {
+        longSet(driver, "awaitingLight").add(section);
+        longSet(driver, "populatedChunks").add(column);
+        longSet(driver, "loadedChunkColumns").add(column);
+        longSet(driver, "issuedAtLoadedEdge").add(section);
+        longSet(driver, "liquidAwaitingColumns").add(section);
+        longSet(driver, "dirty").add(section);
+        longSet(driver, "present").add(section);
+        ((Long2LongOpenHashMap) field(driver, "starvedUntil")).put(section, 1_000_000L);
+        ((Long2LongOpenHashMap) field(driver, "dirtySinceFrame")).put(section, 4L);
+        ((Long2IntOpenHashMap) field(driver, "lightFingerprints")).put(section, 7);
+        ((Long2IntOpenHashMap) field(driver, "tileEntityPopulationByColumn")).put(column, 2);
+        ((Long2ObjectMap<int[]>) field(driver, "pendingRawFingerprints"))
+                .put(section, new int[] {1});
+    }
+
+    private static void assertPerWorldSectionMapsEmpty(FacetTerrainDriver driver) {
+        assertTrue(longSet(driver, "awaitingLight").isEmpty(),
+                "old-world awaiting-light sections do not survive");
+        assertTrue(longSet(driver, "populatedChunks").isEmpty(),
+                "old-world light-populated columns do not survive");
+        assertTrue(((Long2LongOpenHashMap) field(driver, "starvedUntil")).isEmpty(),
+                "old-world refusal/deferral cooldowns do not survive");
+        assertTrue(longSet(driver, "loadedChunkColumns").isEmpty());
+        assertTrue(longSet(driver, "issuedAtLoadedEdge").isEmpty());
+        assertTrue(longSet(driver, "liquidAwaitingColumns").isEmpty());
+        assertTrue(longSet(driver, "dirty").isEmpty());
+        assertTrue(longSet(driver, "present").isEmpty());
+        assertTrue(((Long2LongOpenHashMap) field(driver, "dirtySinceFrame")).isEmpty());
+        assertTrue(((Long2IntOpenHashMap) field(driver, "lightFingerprints")).isEmpty());
+        assertTrue(((Long2IntOpenHashMap) field(driver, "tileEntityPopulationByColumn")).isEmpty());
+        assertTrue(((Long2ObjectMap<?>) field(driver, "pendingRawFingerprints")).isEmpty());
+        assertTrue(driver.censusLine().contains("awaitingLight=0"),
+                driver.censusLine());
     }
 
     @Test

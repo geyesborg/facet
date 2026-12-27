@@ -25,8 +25,8 @@ public final class CommandBufferBuilder {
 
     /**
      * Copies every raw command to the final buffer, emitting each accumulated draw range
-     * immediately after the raw command it was recorded against. Draws recorded past the
-     * last raw command are emitted at the end, in list order.
+     * immediately before the raw command at its recorded command index. Draws recorded past
+     * the last raw command are emitted at the end, in list order.
      */
     public static void buildFromRawBuffer(
             CommandBuffer rawBuffer,
@@ -35,34 +35,43 @@ public final class CommandBufferBuilder {
 
         rawBuffer.resetRead();
         int rangeIndex = 0;
+        // VBO indices count compiled draws, not accumulated draws: one that
+        // spans a draw-mode change compiles to one VBO draw per same-mode
+        // run, in list order, so the index base advances by each draw's run
+        // count rather than by one per accumulated draw.
+        int vboIndex = 0;
         for (int cmdIndex = 0; rawBuffer.hasRemaining(); cmdIndex++) {
+            // The draw's command index names the raw-command slot it precedes: a draw recorded
+            // before the next raw command must replay before that command, while a draw whose
+            // matrix barrier wrote a raw command at its prior slot was indexed after it.
+            while (rangeIndex < accumulatedDraws.size()
+                    && accumulatedDraws.get(rangeIndex).commandIndex == cmdIndex) {
+                vboIndex += appendDrawRange(accumulatedDraws.get(rangeIndex), finalBuffer, vboIndex);
+                rangeIndex++;
+            }
             CommandBufferProcessor.copyCommand(rawBuffer, finalBuffer);
-            rangeIndex = emitDrawsRecordedAt(accumulatedDraws, finalBuffer, rangeIndex, cmdIndex);
         }
         while (rangeIndex < accumulatedDraws.size()) {
-            appendDrawRange(accumulatedDraws.get(rangeIndex), finalBuffer, rangeIndex);
+            vboIndex += appendDrawRange(accumulatedDraws.get(rangeIndex), finalBuffer, vboIndex);
             rangeIndex++;
         }
     }
 
-    /** Emits the draws recorded against {@code cmdIndex}; returns the next unemitted index. */
-    private static int emitDrawsRecordedAt(
-            List<AccumulatedDraw> accumulatedDraws, CommandBuffer out, int rangeIndex, int cmdIndex) {
-        while (rangeIndex < accumulatedDraws.size()
-                && accumulatedDraws.get(rangeIndex).commandIndex == cmdIndex) {
-            appendDrawRange(accumulatedDraws.get(rangeIndex), out, rangeIndex);
-            rangeIndex++;
-        }
-        return rangeIndex;
-    }
-
-    /** Appends one draw range; draws carrying restore data go through the restore variant. */
-    private static void appendDrawRange(AccumulatedDraw draw, CommandBuffer out, int vboIdx) {
+    /**
+     * Appends one draw range per same-mode run of {@code draw}, starting at
+     * {@code vboIdx}; the restore variant rides the last range, where the
+     * last-vertex state it restores was captured. Returns the run count.
+     */
+    private static int appendDrawRange(AccumulatedDraw draw, CommandBuffer out, int vboIdx) {
         final AccumulatedDraw.RestoreData restore = draw.restoreData;
-        if (restore == null) {
-            out.writeDrawRange(vboIdx);
-            return;
+        int runs = draw.modeRunCount();
+        for (int run = 0; run < runs; run++) {
+            if (restore == null || run < runs - 1) {
+                out.writeDrawRange(vboIdx + run);
+            } else {
+                out.writeDrawRangeRestore(vboIdx + run, restore);
+            }
         }
-        out.writeDrawRangeRestore(vboIdx, restore);
+        return runs;
     }
 }

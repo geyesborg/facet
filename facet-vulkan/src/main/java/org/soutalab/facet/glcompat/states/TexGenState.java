@@ -12,6 +12,7 @@ package org.soutalab.facet.glcompat.states;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL13;
 
 /**
  * Per-texture-unit storage for texgen mode and plane coefficients. Based on Mesa's texgen.c storage model.
@@ -42,13 +43,33 @@ public class TexGenState {
         };
     }
 
-    public void setMode(int coord, int mode) {
+    /**
+     * Records a {@code GL_TEXTURE_GEN_MODE} write, returning whether it landed.
+     * Only the five generation modes GL defines are accepted; any other value
+     * (including the 0 a NaN float/double parameter casts to) is
+     * GL_INVALID_ENUM and leaves the recorded mode unchanged, as an unknown
+     * coord already did. Recording a refused mode made glGetTexGen answer it
+     * back and bumped the texgen generation on a GL no-op.
+     */
+    public boolean setMode(int coord, int mode) {
+        switch (mode) {
+            case GL11.GL_EYE_LINEAR, GL11.GL_OBJECT_LINEAR, GL11.GL_SPHERE_MAP,
+                 GL13.GL_NORMAL_MAP, GL13.GL_REFLECTION_MAP -> {
+            }
+            default -> {
+                return false;
+            }
+        }
         switch (coord) {
             case GL11.GL_S -> modeS = mode;
             case GL11.GL_T -> modeT = mode;
             case GL11.GL_R -> modeR = mode;
             case GL11.GL_Q -> modeQ = mode;
+            default -> {
+                return false;
+            }
         }
+        return true;
     }
 
     public float[] getObjectPlane(int coord) {

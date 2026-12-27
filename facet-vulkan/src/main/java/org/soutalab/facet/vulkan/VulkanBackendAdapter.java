@@ -2293,6 +2293,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             this.windowBackend = true;
             return;
         }
+        // The HUD cache target's images and slab belong to this device: release them while the device
+        // is still live and settled, before the rest of the release sequence runs. The window-owned
+        // exit above keeps the backend and its device, so its HUD cache stays bound.
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.unbind(this.context);
         this.loadingSurface.delete();
         // The model meshes belong to this backend and hold buffers this device owns. settleGpu succeeded just above, so
         // the last submission has completed and nothing more will be recorded: the release is immediate and counted as
@@ -2373,6 +2377,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         // quad's pipeline and mesh are one set: everything the immediate path built against a render pass. They are
         // released by the same call the world-leave path makes, so the two lifetimes cannot drift apart.
         released += this.funnel.facet$releaseImmediatePipelines();
+        // The direct-GL converter sink and its attachment slab die after the settle above and before the
+        // registry/device they reference (#6773): this releases its attachments, sampled images, framebuffers,
+        // held draws/buffers and shader resources, closes the slab, and clears the static converter seats and
+        // funnel fields so no later draw can reach a sink whose device children are gone.
+        this.funnel.facet$teardownDirectGlSink();
         if (this.funnel.textureRegistry != null) {
             this.funnel.textureRegistry.delete();
             this.funnel.textureRegistry = null;

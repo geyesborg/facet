@@ -21,6 +21,7 @@ import org.soutalab.facet.glcompat.hooks.DeferredDepthColorHandler;
 import org.soutalab.facet.glcompat.hooks.GLSMConfig;
 import org.soutalab.facet.glcompat.hooks.GLSMHooks;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL14;
 
 import static org.soutalab.facet.glcompat.GLStateManager.BYPASS_CACHE;
 import static org.soutalab.facet.glcompat.GLStateManager.beforeUncapturedStateChange;
@@ -34,8 +35,73 @@ public final class GLSMDepthStencilAlpha {
 
     private GLSMDepthStencilAlpha() {}
 
+    // GL defines eight comparison functions, GL_NEVER..GL_ALWAYS, for the depth,
+    // alpha and stencil tests; anything else is GL_INVALID_ENUM and leaves the
+    // recorded function (and, for stencil/alpha, its ref/mask/reference) unchanged.
+    private static boolean isComparisonFunc(int func) {
+        return func >= GL11.GL_NEVER && func <= GL11.GL_ALWAYS;
+    }
+
+    // GL defines eight stencil actions for glStencilOp/glStencilOpSeparate;
+    // anything else is GL_INVALID_ENUM and leaves every recorded action
+    // unchanged. The DirectGl tracker already refuses these, but this seat
+    // recorded them first, so the GL_STENCIL_FAIL / pass queries answered a
+    // refused action back and the Lane 2 ledger carried it (mapped to
+    // GL_KEEP at capture) while the executor kept the old actions.
+    private static boolean isStencilOp(int op) {
+        return switch (op) {
+            case GL11.GL_ZERO, GL11.GL_KEEP, GL11.GL_REPLACE, GL11.GL_INCR,
+                    GL14.GL_INCR_WRAP, GL11.GL_DECR, GL14.GL_DECR_WRAP,
+                    GL11.GL_INVERT -> true;
+            default -> false;
+        };
+    }
+
+    // GL defines three faces for the Separate stencil setters, GL_FRONT,
+    // GL_BACK and GL_FRONT_AND_BACK; anything else is GL_INVALID_ENUM and
+    // leaves both faces unchanged. The DirectGl tracker already refuses
+    // these, but the Separate setters below dual-write the Lane 2 ledger
+    // unconditionally and the ledger reads an undefined face as
+    // front-and-back, so a refused call moved both ledger faces (and its
+    // version) while the cache and executor kept the old state.
+    private static boolean isStencilFace(int face) {
+        return face == GL11.GL_FRONT || face == GL11.GL_BACK
+                || face == GL11.GL_FRONT_AND_BACK;
+    }
+
+    // A refused undefined enum still records GL_INVALID_ENUM: returning
+    // silently would make glGetError report GL_NO_ERROR, where the DirectGl
+    // tracker this front forwards to records 0x0500 for the same call. Every
+    // guard below sits after display-list recording (a COMPILE-only call
+    // returns before it and records nothing; a recorded call re-enters here
+    // on replay and is refused, with the error, there) and before the cache,
+    // the Lane 2 ledger and the executor, so no state moves in either cache
+    // mode.
+    private static void recordInvalidEnum() {
+        EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+    }
+
+    private static boolean areStencilOps(int fail, int zfail, int zpass) {
+        return isStencilOp(fail) && isStencilOp(zfail) && isStencilOp(zpass);
+    }
+
+    // GL clamps the clear depth, the alpha reference and both depth-range
+    // ends to [0, 1] before recording them. These setters recorded the raw
+    // value instead (only the FramebufferClearState ledger clamped the
+    // clear depth), so an out-of-range call left the query answering a
+    // value the clear never used, and NaN -- which no clamp orders --
+    // poisoned the recorded state outright. Clamp once here, refuse NaN,
+    // and every mirror (cache, ledger, executor, deferred handler) sees
+    // the same value.
+    private static double clamp01(double value) {
+        return Math.max(0.0D, Math.min(1.0D, value));
+    }
+
+    private static float clamp01(float value) {
+        return Math.max(0.0F, Math.min(1.0F, value));
+    }
+
     public static void glDepthFunc(int func) {
-        ctx().exitCapture.write(ExitStateCapture.DEPTH_FUNC);
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordDepthFunc(func);
@@ -43,6 +109,13 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        // Recorded display-list calls re-enter here on replay, so a refused
+        // function stays refused there too.
+        if (!isComparisonFunc(func)) {
+            recordInvalidEnum();
+            return;
+        }
+        ctx().exitCapture.write(ExitStateCapture.DEPTH_FUNC);
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || func != ctx().depthState.getFunc()) {
             if (caching) mod(ctx().depthState).setFunc(func);
@@ -86,14 +159,17 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        if (Double.isNaN(depth)) {
+            return;
+        }
+        final double clamped = clamp01(depth);
         org.soutalab.facet.vulkan.FramebufferClearState.current()
-                .clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
-        if (isCachingEnabled()) mod(ctx().depthState).setClearValue(depth);
-        EXECUTOR.clearDepth(depth);
+                .clearDepth(clamped);
+        if (isCachingEnabled()) mod(ctx().depthState).setClearValue(clamped);
+        EXECUTOR.clearDepth(clamped);
     }
 
     public static void glAlphaFunc(int function, float reference) {
-        ctx().exitCapture.writeAlpha();
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordAlphaFunc(function, reference);
@@ -101,6 +177,15 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        if (!isComparisonFunc(function)) {
+            recordInvalidEnum();
+            return;
+        }
+        if (Float.isNaN(reference)) {
+            return;
+        }
+        reference = clamp01(reference);
+        ctx().exitCapture.writeAlpha();
         final DeferredAlphaHandler ah = GLSMHooks.alphaHandler;
         if (ah != null && ah.isAlphaTestLocked()) {
             ctx().alphaState.beforeModify();
@@ -124,6 +209,10 @@ public final class GLSMDepthStencilAlpha {
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!isComparisonFunc(func)) {
+            recordInvalidEnum();
+            return;
         }
         // Lane 2 ledger, unconditional (#1822): the executor mirror below runs only on a
         // cache change, and a cache hit must still repair a value another route wrote -
@@ -173,6 +262,12 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        // Recorded display-list calls re-enter here on replay, so a refused
+        // action stays refused there too.
+        if (!areStencilOps(fail, zfail, zpass)) {
+            recordInvalidEnum();
+            return;
+        }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
         org.soutalab.facet.vulkan.NativeRasterState.current().stencilOp(GL11.GL_FRONT_AND_BACK, fail, zfail, zpass);
         final boolean caching = isCachingEnabled();
@@ -213,6 +308,10 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        if (!isStencilFace(face) || !isComparisonFunc(func)) {
+            recordInvalidEnum();
+            return;
+        }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
         org.soutalab.facet.vulkan.NativeRasterState.current().stencilFunc(face, func, ref, mask);
         final boolean caching = isCachingEnabled();
@@ -251,6 +350,10 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        if (!isStencilFace(face)) {
+            recordInvalidEnum();
+            return;
+        }
         // Lane 2 ledger, unconditional (#1822): the front mask governs clears (q-1167)
         // and the back mask is the stencil test's; both land, face as given.
         org.soutalab.facet.vulkan.NativeRasterState.current().stencilWriteMask(face, mask);
@@ -285,6 +388,10 @@ public final class GLSMDepthStencilAlpha {
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!isStencilFace(face) || !areStencilOps(sfail, dpfail, dppass)) {
+            recordInvalidEnum();
+            return;
         }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
         org.soutalab.facet.vulkan.NativeRasterState.current().stencilOp(face, sfail, dpfail, dppass);
@@ -390,6 +497,11 @@ public final class GLSMDepthStencilAlpha {
 
     public static void glDepthRange(double near, double far) {
         rejectExitCapture();
+        if (Double.isNaN(near) || Double.isNaN(far)) {
+            return;
+        }
+        near = clamp01(near);
+        far = clamp01(far);
         if (!isCachingEnabled() || ctx().viewportState.depthRangeNear != near || ctx().viewportState.depthRangeFar != far) {
             beforeUncapturedStateChange();
         }

@@ -449,6 +449,14 @@ public final class RenderStateTable {
     }
 
     public void setAlphaFunc(int glFunc, float reference) {
+        // GL clamps the alpha reference to [0, 1]; NaN, which no clamp orders, is refused
+        // without moving the recorded pair. Clamping at this owner (and the other alpha
+        // mirrors) keeps every route -- GLSM, raw capture, the GlStateManager funnel --
+        // reporting the same value instead of only the GLSM record being clamped.
+        if (Float.isNaN(reference)) {
+            return;
+        }
+        reference = Math.max(0.0f, Math.min(1.0f, reference));
         if (this.alphaFunc == glFunc && this.alphaRef == reference) {
             return;
         }
@@ -1326,7 +1334,10 @@ public final class RenderStateTable {
 
     /** {@code GlStateManager.rotate}: angle in degrees around the (unnormalised) axis. */
     public void rotate(float angleDegrees, float x, float y, float z) {
-        if (angleDegrees == 0.0f) {
+        // Non-finite angle/axis: no-op before the dirty mark, as in
+        // LightStateRegister.rotateCurrentMatrix - NaN would poison the stack top.
+        if (angleDegrees == 0.0f || !Float.isFinite(angleDegrees) || !Float.isFinite(x)
+                || !Float.isFinite(y) || !Float.isFinite(z)) {
             return;
         }
         float[] stack = activeStack();

@@ -1060,51 +1060,35 @@ public final class FacetGllessHint {
 
     /**
      * Indexed blend/colour-mask state: index 0 is the single target this renderer has.
-     * Index 0 writes both seats, exactly as the capture route's unindexed cases do
-     * (DirectGlCaptureEntry SEM_BLEND_*): the GLSM seat feeds the executor, the native
-     * raster seat feeds this entry's own queries and the attrib snapshot. Writing only
-     * the native seat left the executor on stale blend state for transformer-routed
-     * callers (q-1171).
+     * Every indexed call goes through the same production capture route the raw dispatch
+     * uses (DirectGlCaptureEntry's indexed helpers), so display-list recording and replay
+     * see the indexed command rather than the unindexed broadcast, and the native/table
+     * mirrors follow execution only: inside GL_COMPILE the call is recorded and the live
+     * seats stay untouched. Index 0 writes both seats, exactly as the capture route's
+     * unindexed cases do (DirectGlCaptureEntry SEM_BLEND_*): the GLSM seat feeds the
+     * executor, the native raster seat feeds this entry's own queries and the attrib
+     * snapshot. Writing only the native seat left the executor on stale blend state for
+     * transformer-routed callers (q-1171). Indices above 0 affect only their own draw
+     * buffer in the executor and never move the scalar buffer-0 seats.
      */
     public static void glBlendFuncIndexed(int index, int src, int dst) {
-        if (index == 0) {
-            org.soutalab.facet.glcompat.GLSMBlend.glBlendFunc(src, dst);
-            org.soutalab.facet.vulkan.NativeRasterState.current().blendFunc(src, dst, src, dst);
-            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendFunc(src, dst);
-            }
-        }
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry
+                .blendFuncSeparateIndexed(index, src, dst, src, dst);
     }
 
     public static void glBlendFuncSeparateIndexed(int index, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
-        if (index == 0) {
-            org.soutalab.facet.glcompat.GLSMBlend.glBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
-            org.soutalab.facet.vulkan.NativeRasterState.current().blendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
-            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-                org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
-                        .setBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
-            }
-        }
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry
+                .blendFuncSeparateIndexed(index, srcRgb, dstRgb, srcAlpha, dstAlpha);
     }
 
     public static void glBlendEquationIndexed(int index, int mode) {
-        if (index == 0) {
-            org.soutalab.facet.glcompat.GLSMBlend.glBlendEquation(mode);
-            org.soutalab.facet.vulkan.NativeRasterState.current().blendEquation(mode, mode);
-            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEquation(mode, mode);
-            }
-        }
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry
+                .blendEquationIndexed(index, mode, mode);
     }
 
     public static void glBlendEquationSeparateIndexed(int index, int modeRgb, int modeAlpha) {
-        if (index == 0) {
-            org.soutalab.facet.glcompat.GLSMBlend.glBlendEquationSeparate(modeRgb, modeAlpha);
-            org.soutalab.facet.vulkan.NativeRasterState.current().blendEquation(modeRgb, modeAlpha);
-            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEquation(modeRgb, modeAlpha);
-            }
-        }
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry
+                .blendEquationIndexed(index, modeRgb, modeAlpha);
     }
 
     public static void glColorMaskIndexed(int index, boolean red, boolean green, boolean blue, boolean alpha) {
@@ -3900,9 +3884,15 @@ public final class FacetGllessHint {
     public static void glAlphaFunc(int func, float reference) {
         var backend = org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setAlphaFunc(func, reference);
+        }
         // Same reason as glDepthFunc: glPushAttrib(GL_COLOR_BUFFER_BIT) saves the comparison, and the stack that puts
         // it back is the stub's.
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.noteAlphaFunc(func, reference);
+        // GLSM owns the alpha comparison and enable the FFP fragment keys and CompatUniformManager read; the
+        // backend mirror above is the Lane 2 draw seat and does not move it.
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glAlphaFunc(func, reference);
     }
 
         /** Releases a sync id, as {@code glDeleteSync} does; the transformer used to answer this with a zero. */
@@ -5390,8 +5380,11 @@ public final class FacetGllessHint {
 
     /** Minimum sample shading fraction (glMinSampleShading, q-1182). */
     public static void glMinSampleShading(float value) {
-        org.soutalab.facet.vulkan.GlsmIndexedRasterState.current().minSampleShading(value);
-        org.soutalab.facet.glcompat.GLSMRasterizer.glMinSampleShading(value);
+        // Only an accepted (finite) write reaches the GLSM scalar seat; a
+        // refused NaN/Infinity moves no state on either record.
+        if (org.soutalab.facet.vulkan.GlsmIndexedRasterState.current().minSampleShading(value)) {
+            org.soutalab.facet.glcompat.GLSMRasterizer.glMinSampleShading(value);
+        }
     }
 
     // Indexed array/vector spellings (q-1209): the scalar indexed seats above existed

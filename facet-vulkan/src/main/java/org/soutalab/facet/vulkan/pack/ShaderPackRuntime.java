@@ -20,6 +20,7 @@ import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.shader.compiler.FacetPackCompiler;
 import org.soutalab.facet.shader.compiler.CompiledShaderPack;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
+import org.soutalab.facet.shader.shaderpack.DimensionId;
 import org.soutalab.facet.shader.shaderpack.ShaderPack;
 import org.soutalab.facet.shader.texture.AtlasPbrCompanionSource;
 import org.soutalab.facet.shader.shaderpack.discovery.ShaderpackDirectoryManager;
@@ -53,7 +54,10 @@ import static org.lwjgl.vulkan.VK13.*;
  * verification summary.
  *
  * <p>Option wiring (the S5-a handover): the runtime owns the pending-values map the option
- * menu edits; applying it recompiles the pack with those values as option overrides.
+ * menu edits and the applied/persisted overrides the active pack was compiled with.
+ * Automatic recompiles (dimension change, file-change retry, reload) compile only the
+ * applied/persisted values; pending menu edits stay pending untouched until an explicit
+ * {@link #applyPendingOptions()}, which commits them as the applied set and recompiles.
  */
 public final class ShaderPackRuntime {
 
@@ -80,28 +84,59 @@ public final class ShaderPackRuntime {
     private PackFrameBracket.PreparedSeat pendingPreparedSeat;
     private PackFrameSink pendingPackSink;
     private long pendingPackMainStartNanos;
-    private final java.util.concurrent.atomic.AtomicReference<Long> asyncPackFailureFrame =
-            new java.util.concurrent.atomic.AtomicReference<>();
 
     private final Path shaderpacksRoot;
     /**
      * Per-slot frozen frame states for the pipelined packet path (#1822 alloc8): the live
      * pack state is copied into the slot's own instance via {@code copyInto} instead of a
      * fresh {@code deepCopy()} (28 objects) every frame. A slot's instance is only reused
-     * when that slot seats a new frame, which happens after the previous frame on the slot
-     * was drained in {@link #finishSeatedCapture} / {@link #drainPendingPackFrame}, so the
-     * worker never sees its packet's state overwritten mid-flight.
+     * when no worker ticket still owns it: {@link #frozenFrameState} joins the slot's
+     * recorded owner ticket before handing the state back for the next copy, so an
+     * unresolved deferred or pending worker never sees its packet's state overwritten
+     * mid-flight.
      */
     private final ShaderFrameState[] frozenFrameStates = new ShaderFrameState[FRAMES_IN_FLIGHT];
+    /** Worker ticket that last owned each slot's frozen state, null once joined. */
+    private final PackRenderWorker.Ticket[] frozenStateOwnerTickets =
+            new PackRenderWorker.Ticket[FRAMES_IN_FLIGHT];
 
     private ShaderFrameState frozenFrameState(int frameSlot) {
         int idx = Math.floorMod(frameSlot, frozenFrameStates.length);
+        joinFrozenStateOwner(idx);
         ShaderFrameState frozen = frozenFrameStates[idx];
         if (frozen == null) {
             frozen = new ShaderFrameState();
             frozenFrameStates[idx] = frozen;
         }
         return frozen;
+    }
+
+    /**
+     * Waits for the worker ticket still owning {@code idx}'s frozen frame state, if any.
+     * The slot's state may not be copied over while the worker is reading its packet.
+     */
+    private void joinFrozenStateOwner(int idx) {
+        PackRenderWorker.Ticket owner = frozenStateOwnerTickets[idx];
+        if (owner == null) {
+            return;
+        }
+        while (!owner.isDone()) {
+            owner.await();
+        }
+        frozenStateOwnerTickets[idx] = null;
+    }
+
+    /** Records which worker ticket owns {@code frameSlot}'s frozen frame state. */
+    private void ownFrozenState(int frameSlot, PackRenderWorker.Ticket ticket) {
+        frozenStateOwnerTickets[Math.floorMod(frameSlot, frozenStateOwnerTickets.length)] = ticket;
+    }
+
+    /** Releases the slot ownership of {@code ticket} once its outcome has been joined. */
+    private void releaseFrozenState(int frameSlot, PackRenderWorker.Ticket ticket) {
+        int idx = Math.floorMod(frameSlot, frozenStateOwnerTickets.length);
+        if (frozenStateOwnerTickets[idx] == ticket) {
+            frozenStateOwnerTickets[idx] = null;
+        }
     }
     private java.util.function.Supplier<PackLoadProgress> progress = () -> null;
 
@@ -111,6 +146,13 @@ public final class ShaderPackRuntime {
 
     private final FacetPackCompiler compiler = new FacetPackCompiler();
     private final Map<String, String> pendingOptionValues = new LinkedHashMap<>();
+    /**
+     * The applied/persisted option overrides automatic recompiles compile from.
+     * Null until seeded by {@link #resetOptionValues(Map)} or by the first
+     * successful compile (a direct activation without a persisted seed uses the
+     * pending map as its baseline and snapshots the compiled result here).
+     */
+    private Map<String, String> appliedOptionOverrides;
     /** (pack, option) pairs whose dropped null override was already warned about. */
     static final java.util.Set<String> NULL_OVERRIDE_WARNED =
             java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -125,6 +167,15 @@ public final class ShaderPackRuntime {
      * state, not pack-selection state, so {@link #deactivate()} keeps it.
      */
     private String activeDimensionName = "overworld";
+    /**
+     * The dimension whose recompile failed (#6881), or null when no dimension
+     * failure is pending. Set only by {@link #noteDimension(String)} and
+     * {@link #retryFailedDimension(String)}; cleared by a successful activation,
+     * {@link #deactivate()} (pack switch / packs off) and explicit option apply.
+     * When the world moves to another dimension this lets the runtime reactivate
+     * the selected pack without polling the same failing dimension.
+     */
+    private String failedDimensionName;
     private PackFrameExecutor executor;
     /** The device the live executor was built on; its destruction is retired against it. */
     private long executorDevice;
@@ -327,33 +378,19 @@ public final class ShaderPackRuntime {
                 && new ShaderpackDirectoryManager(shaderpacksRoot).isValidShaderpack(candidate);
     }
 
-    /**
-     * The on-disk entry for a configured pack name, or null when the name is not a
-     * single segment under the shaderpacks root. The config documents a pack name
-     * from that directory and the GUI only writes names {@code enumerate()} found
-     * there, so a separator, {@code .}/{@code ..}, an absolute or drive-relative
-     * form, or a NUL can only come from a hand-edited or tool-written config:
-     * resolving it anyway would activate a pack outside the managed folder, and
-     * a NUL-bearing name throws {@code InvalidPathException} out of
-     * {@link #activate} instead of landing in the compile-failed state.
-     */
     private Path resolvePackEntry(String packName) {
-        if (shaderpacksRoot == null || packName == null || packName.isEmpty()
-                || packName.equals(".") || packName.equals("..")
-                || packName.indexOf('/') >= 0 || packName.indexOf('\\') >= 0
-                || packName.indexOf('\0') >= 0) {
-            return null;
-        }
-        Path candidate;
-        try {
-            candidate = shaderpacksRoot.resolve(packName);
-        } catch (java.nio.file.InvalidPathException e) {
-            return null;
-        }
-        // Single-segment names resolve to a direct child; anything else (an
-        // absolute or drive-relative form the separator check cannot see on
-        // every platform) has a different parent and is refused the same way.
-        return shaderpacksRoot.equals(candidate.getParent()) ? candidate : null;
+        return resolvePackEntry(shaderpacksRoot, packName);
+    }
+
+    /**
+     * The on-disk entry for a configured pack name under {@code shaderpacksRoot},
+     * or null when the name is not a single segment under that root or an
+     * existing entry resolves outside the root's real path. Shared with the
+     * directory manager and the forge retry fingerprint so activation, listing
+     * and fingerprinting use the same name and symlink-containment rule.
+     */
+    public static Path resolvePackEntry(Path shaderpacksRoot, String packName) {
+        return ShaderpackDirectoryManager.resolvePackEntry(shaderpacksRoot, packName);
     }
 
     public String activePackName() {
@@ -368,23 +405,61 @@ public final class ShaderPackRuntime {
         return compiledPack;
     }
 
-    /** The pending option overrides the menu edits; applied on {@link #applyPendingOptions()}. */
+    /**
+     * The pending option overrides the menu edits; they are not compiled by
+     * automatic recompiles and stay pending until {@link #applyPendingOptions()}.
+     */
     public Map<String, String> pendingOptionValues() {
         return pendingOptionValues;
     }
 
     /**
-     * The overrides handed to the compiler, with null entries dropped.
+     * A snapshot of the applied/persisted option overrides automatic recompiles
+     * compile from (empty before any baseline is seeded or compiled). The pending
+     * menu edits in {@link #pendingOptionValues()} are a separate map.
+     */
+    public Map<String, String> appliedOptionOverrides() {
+        if (appliedOptionOverrides == null) {
+            return Map.of();
+        }
+        return java.util.Collections.unmodifiableMap(new LinkedHashMap<>(appliedOptionOverrides));
+    }
+
+    /**
+     * Seeds both option maps from the selected pack's persisted override entry:
+     * the applied baseline automatic recompiles compile from and the pending
+     * overlay the menu edits. Called on a fresh selection / pack switch; the
+     * file-change retry path deliberately leaves both untouched so pending menu
+     * edits neither get dropped nor compiled early.
+     */
+    public void resetOptionValues(Map<String, String> persistedOverrides) {
+        Map<String, String> copy = persistedOverrides == null
+                ? new LinkedHashMap<>() : new LinkedHashMap<>(persistedOverrides);
+        this.appliedOptionOverrides = new LinkedHashMap<>(copy);
+        this.pendingOptionValues.clear();
+        this.pendingOptionValues.putAll(copy);
+    }
+
+    /**
+     * The overrides handed to the compiler for an automatic recompile, with null
+     * entries dropped. The source is the applied/persisted set (falling back to
+     * the pending map only before any baseline was ever seeded or compiled, so a
+     * direct activation with pre-seeded overrides keeps its old meaning).
      * {@link Map#copyOf} refuses null keys and values, so a {@code "NAME": null}
-     * entry saved in facet-options.json (or otherwise written into the pending
-     * map) used to throw a bare NPE out of {@link #activate} and park the pack
-     * in COMPILE_FAILED without naming the key. A null entry now falls back to
-     * the pack's own default for that option and is named in a one-time
-     * warning, so one malformed override cannot take the whole pack down.
+     * entry saved in facet-options.json (or otherwise written into an option map)
+     * used to throw a bare NPE out of {@link #activate} and park the pack in
+     * COMPILE_FAILED without naming the key. A null entry now falls back to the
+     * pack's own default for that option and is named in a one-time warning, so
+     * one malformed override cannot take the whole pack down.
      */
     Map<String, String> optionOverridesForCompile(String packName) {
-        Map<String, String> filtered = new LinkedHashMap<>(pendingOptionValues.size());
-        for (Map.Entry<String, String> entry : pendingOptionValues.entrySet()) {
+        return optionOverridesForCompile(packName,
+                appliedOptionOverrides != null ? appliedOptionOverrides : pendingOptionValues);
+    }
+
+    private Map<String, String> optionOverridesForCompile(String packName, Map<String, String> source) {
+        Map<String, String> filtered = new LinkedHashMap<>(source.size());
+        for (Map.Entry<String, String> entry : source.entrySet()) {
             if (entry.getKey() == null || entry.getValue() == null) {
                 warnNullOverrideOnce(packName, entry.getKey());
             } else {
@@ -476,17 +551,23 @@ public final class ShaderPackRuntime {
 
     /**
      * Compiles and activates a pack by directory-manager name, for one dimension.
-     * Both pack forms the directory manager enumerates are compiled: a folder
-     * pack through its {@code shaders/} directory, and a zip pack through the
-     * {@code shaders/} directory inside the archive (R-204: the zip form used to
-     * fail activation outright because no on-disk {@code shaders/} directory
-     * exists for it). The archive filesystem is only held for the compile:
-     * {@code ShaderPack} completes all of its disk I/O inside its constructor,
-     * so nothing reads through the path once compilation returns.
+     * This is the automatic-recompile path: it compiles the applied/persisted
+     * option overrides, never the pending menu edits. Both pack forms the
+     * directory manager enumerates are compiled: a folder pack through its
+     * {@code shaders/} directory, and a zip pack through the {@code shaders/}
+     * directory inside the archive (R-204: the zip form used to fail activation
+     * outright because no on-disk {@code shaders/} directory exists for it). The
+     * archive filesystem is only held for the compile: {@code ShaderPack}
+     * completes all of its disk I/O inside its constructor, so nothing reads
+     * through the path once compilation returns.
      *
      * @return true when the pack compiled and is now active
      */
     public boolean activate(String packName, String dimensionName) {
+        return activate(packName, dimensionName, optionOverridesForCompile(packName));
+    }
+
+    private boolean activate(String packName, String dimensionName, Map<String, String> optionOverrides) {
         invalidateAvailablePacks();
         deactivate();
         String dimension = dimensionName == null ? "overworld" : dimensionName;
@@ -503,15 +584,14 @@ public final class ShaderPackRuntime {
         try {
             if (Files.isDirectory(packEntry)) {
                 shadersRoot = findShadersRoot(packEntry);
-            } else if (Files.isRegularFile(packEntry)
-                    && packEntry.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".zip")) {
+            } else if (ShaderpackDirectoryManager.isZipPack(packEntry)) {
                 zipSystem = FileSystems.newFileSystem(packEntry,
                         ShaderPackRuntime.class.getClassLoader());
-                shadersRoot = findShadersRoot(zipSystem);
+                shadersRoot = ShaderpackDirectoryManager.findShadersRoot(zipSystem);
             } else {
                 shadersRoot = null;
             }
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | RuntimeException | java.util.zip.ZipError e) {
             closeQuietly(zipSystem);
             machine.compileFailed(packName, seatState.seatFrameId);
             ShaderLogger.LOGGER.warn("Failed to open shader pack '{}'", packName, e);
@@ -535,14 +615,15 @@ public final class ShaderPackRuntime {
             // for any device whose clip/cull limits or geometry support differ
             // from the defaults. Before a device exists the floor still applies.
             PackCompilerCapabilities caps = PackCompilerCapabilities.deviceOrDefault();
-            var options = optionOverridesForCompile(packName);
             var defines = FacetPackCompiler.defaultEnvironmentDefines(caps);
             CompiledShaderPack compiled = PackLoadProgress.run(progress.get(), compiler::loadStage,
-                    () -> compiler.compile(shadersRoot, options, defines, dimension, caps));
+                    () -> compiler.compile(shadersRoot, optionOverrides, defines, dimension, caps));
             this.compiledPack = compiled;
+            this.appliedOptionOverrides = new LinkedHashMap<>(optionOverrides);
             this.activePackName = packName;
             this.activePackShadersRoot = shadersRoot;
             this.activeDimensionName = dimension;
+            this.failedDimensionName = null;
             this.frameAttempts = 0L;
             this.faultInjectAt = faultInjectAtFromProperty(
                     System.getProperty("facet.vulkan.packFaultInject"));
@@ -561,125 +642,18 @@ public final class ShaderPackRuntime {
     }
 
     /**
-     * The shallowest {@code shaders} directory inside an opened pack archive, or
-     * null when the archive holds none - the same predicate the directory
-     * manager's validity check walks for.
-     */
-    private static Path findShadersRoot(FileSystem fileSystem) throws IOException {
-        Path best = null;
-        for (Path root : fileSystem.getRootDirectories()) {
-            Path candidate = findShadersRoot(root);
-            if (candidate != null
-                    && (best == null || candidate.getNameCount() < best.getNameCount())) {
-                best = candidate;
-            }
-        }
-        return best;
-    }
-
-    /**
      * The shallowest {@code shaders} directory under a folder pack (or a zip
      * archive root, which reaches this same search), or null when it holds
-     * none. A double-nested unzip ({@code MyPack/MyPack/shaders}) is listed
-     * as valid by the directory manager's walk, so activation must resolve
-     * the same nested root the zip form does; a top-level {@code shaders/}
-     * wins by depth. The pack folder itself never counts, mirroring the
-     * validity check.
+     * none. Delegates to the directory manager's shared resolution so listing,
+     * activation and the forge retry fingerprint resolve the same nested root
+     * ({@code MyPack/MyPack/shaders}, case-variant {@code SHADERS/}, deep
+     * wrapper trees within the shared directory budget) the zip form does.
      *
-     * <p>The search is bounded by the answer's depth, not the pack's size:
-     * a top-level {@code shaders/} is unbeatable, so it returns without
-     * touching any sibling folder, and otherwise directories are scanned
-     * breadth-first by increasing depth, returning the first {@code shaders}
-     * directory found - the shallowest one, with same-depth ties settled in
-     * directory-listing order as the old whole-tree walk settled them. A
-     * huge sibling tree is therefore only ever listed down to the depth of
-     * the root it sits beside, and an unreadable sibling subtree is skipped
-     * instead of failing a pack whose {@code shaders/} is fine. Only the
-     * pack entry itself failing to list still propagates, as before.
-     * Symlinked directories are not descended into, matching the old walk
-     * without {@code FOLLOW_LINKS}; a symlink named {@code shaders} pointing
-     * at a directory still counts, as it did.
+     * <p>Public so the forge retry fingerprint resolves the same root the
+     * activation compiles ({@code ShaderPackAccess.packFingerprint}).
      */
-    static Path findShadersRoot(Path packEntry) throws IOException {
-        Path direct = packEntry.resolve("shaders");
-        if (Files.isDirectory(direct)) {
-            return direct;
-        }
-        if (Files.exists(packEntry) && !Files.isDirectory(packEntry)) {
-            // The old walk yielded a non-directory entry itself and filtered
-            // it out; keep resolving that to no root instead of listing it.
-            return null;
-        }
-        java.util.ArrayDeque<Path> level = new java.util.ArrayDeque<>();
-        level.add(packEntry);
-        boolean entryLevel = true;
-        while (!level.isEmpty()) {
-            java.util.ArrayDeque<Path> nextLevel = new java.util.ArrayDeque<>();
-            // A non-canonical spelling (SHADERS) at this depth is only a
-            // fallback: an exact shaders at the same depth still wins, so
-            // the rest of the level is scanned before settling for it. A
-            // shallower fallback still beats a deeper exact root.
-            Path caseFallback = null;
-            for (Path dir : level) {
-                try (java.util.stream.Stream<Path> children = Files.list(dir)) {
-                    java.util.Iterator<Path> it = children.iterator();
-                    while (it.hasNext()) {
-                        Path child = it.next();
-                        Path fileName = child.getFileName();
-                        if (fileName != null && isShadersFolderName(fileName.toString())
-                                && Files.isDirectory(child)) {
-                            if (fileName.toString().equals("shaders")) {
-                                return child;
-                            }
-                            if (caseFallback == null) {
-                                caseFallback = child;
-                            }
-                        }
-                        if (Files.isDirectory(child,
-                                java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                            nextLevel.add(child);
-                        }
-                    }
-                } catch (IOException | java.nio.file.DirectoryIteratorException e) {
-                    if (entryLevel) {
-                        throw e;
-                    }
-                    // An unreadable sibling subtree holds no root this search
-                    // could use; skip it rather than fail the whole pack.
-                }
-            }
-            if (caseFallback != null) {
-                return caseFallback;
-            }
-            entryLevel = false;
-            level = nextLevel;
-        }
-        return null;
-    }
-
-    /**
-     * Whether {@code name} is the {@code shaders} folder in any ASCII
-     * case: a Windows-authored pack shipping {@code SHADERS/} resolves
-     * as a fallback below an exact same-depth {@code shaders}. ASCII
-     * only: {@code equalsIgnoreCase} also folds Unicode case, so a
-     * long-s spelling of the folder resolved as the pack root (and a
-     * shallow one beat a deeper exact root) instead of staying
-     * unresolved like any other mistyped folder name.
-     */
-    private static boolean isShadersFolderName(String name) {
-        if (name.length() != "shaders".length()) {
-            return false;
-        }
-        for (int i = 0; i < name.length(); i++) {
-            if (asciiLower(name.charAt(i)) != "shaders".charAt(i)) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static char asciiLower(char c) {
-        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
+    public static Path findShadersRoot(Path packEntry) throws IOException {
+        return ShaderpackDirectoryManager.findShadersRoot(packEntry);
     }
 
     private static void closeQuietly(FileSystem fileSystem) {
@@ -697,21 +671,46 @@ public final class ShaderPackRuntime {
         return activeDimensionName;
     }
 
+    /** The dimension whose recompile last failed, or null when none is pending. */
+    public String failedDimensionName() {
+        return failedDimensionName;
+    }
+
+    /**
+     * Whether two dimension names denote the same dimension. Known vanilla
+     * spellings and aliases fold onto their canonical key ("overworld" and
+     * "minecraft:overworld"), while custom dimension names are compared as
+     * supplied; the stored dimension names keep the caller's spelling.
+     */
+    public static boolean sameDimensionName(String first, String second) {
+        if (first == null || second == null) {
+            return first == second;
+        }
+        return first.equals(second)
+                || DimensionId.canonicalize(first).equals(DimensionId.canonicalize(second));
+    }
+
     /**
      * Supplies the world's current dimension (R-203: dimension switching was
      * unwired - every pack compiled for the overworld and stayed there). When
      * the new dimension resolves to a different shader folder than the compiled
-     * one, the active pack is recompiled for it; a dimension that resolves to
-     * the same folder (or the base shaders) needs no recompile, because the
-     * compiled program set is already the one it resolves to.
+     * one, the active pack is recompiled for it with the applied/persisted
+     * option overrides (pending menu edits stay pending); a dimension that
+     * resolves to the same folder (or the base shaders) needs no recompile,
+     * because the compiled program set is already the one it resolves to.
      *
      * @return true when the pack was recompiled and the caller must re-supply
      *         the fresh compiled pack's seats (block settings, vertex
      *         requirements)
      */
     public boolean noteDimension(String dimensionName) {
-        if (compiledPack == null || activePackName == null || dimensionName == null
-                || dimensionName.equals(activeDimensionName)) {
+        if (dimensionName == null) {
+            return false;
+        }
+        if (compiledPack == null || activePackName == null) {
+            return retryFailedDimension(dimensionName);
+        }
+        if (dimensionName.equals(activeDimensionName)) {
             return false;
         }
         String compiledFolder = compiledPack.sourcePack().folderForDimension(activeDimensionName);
@@ -725,35 +724,78 @@ public final class ShaderPackRuntime {
         }
         ShaderLogger.LOGGER.info("Shader pack '{}': dimension {} -> {}, recompiling",
                 activePackName, activeDimensionName, dimensionName);
-        return activate(activePackName, dimensionName);
+        String packName = activePackName;
+        boolean activated = activate(packName, dimensionName);
+        if (!activated && machine.state() == PackActivationMachine.State.COMPILE_FAILED) {
+            failedDimensionName = dimensionName;
+        }
+        return activated;
     }
 
     /**
-     * Recompiles the selected pack with the pending option values as overrides. An
-     * option apply is one of the three explicit releases of FAILED / COMPILE_FAILED,
-     * so the name comes from the machine's retained selection when no compiled pack
-     * is currently held.
+     * Failed-dimension recovery (#6881): reactivates the selected pack for
+     * {@code dimensionName} when its last dimension recompile failed in a
+     * different dimension. A failure in the same dimension is never retried
+     * here - that stays the job of the explicit re-selection and the
+     * file-change fingerprint retry, so an unchanged failing dimension cannot
+     * poll. Alias spellings of the same vanilla dimension ("overworld" and
+     * "minecraft:overworld") count as the same dimension. The retry uses the
+     * applied/persisted option overrides exactly like every other automatic
+     * recompile, leaving pending menu edits pending.
+     *
+     * @return true when the pack recompiled and is now active for the dimension
+     */
+    public boolean retryFailedDimension(String dimensionName) {
+        if (dimensionName == null || compiledPack != null || activePackName != null
+                || failedDimensionName == null || sameDimensionName(dimensionName, failedDimensionName)
+                || machine.state() != PackActivationMachine.State.COMPILE_FAILED) {
+            return false;
+        }
+        String packName = machine.selectedName();
+        if (packName == null || packName.isEmpty()) {
+            failedDimensionName = null;
+            return false;
+        }
+        boolean activated = activate(packName, dimensionName);
+        if (!activated && machine.state() == PackActivationMachine.State.COMPILE_FAILED) {
+            failedDimensionName = dimensionName;
+        }
+        return activated;
+    }
+
+    /**
+     * Explicit Apply: recompiles the selected pack with the pending option values,
+     * committing them as the applied/persisted overrides only when the compile
+     * succeeds (a failed apply leaves the old applied set and the pending edits in
+     * place for retry). An option apply is one of the three explicit releases of
+     * FAILED / COMPILE_FAILED, so the name comes from the machine's retained
+     * selection when no compiled pack is currently held.
      */
     public boolean applyPendingOptions() {
         String name = activePackName != null ? activePackName : machine.selectedName();
         if (name == null) {
             return false;
         }
-        return activate(name);
+        return activate(name, activeDimensionName, optionOverridesForCompile(name, pendingOptionValues));
     }
 
     public void deactivate() {
         invalidateAvailablePacks();
+        // Drain the pending worker frame before clearing the machine: the drain settles
+        // the old activation's frame through its own outcome, so a late failure can never
+        // be charged to the OFF machine (which would move it to BACKOFF/FAILED with no
+        // selection) and no pending ticket survives into the next activation.
+        retireExecutor();
         machine.cleared(seatState.seatFrameId);
         seatState.suppressWeatherParticles = false;
         seatState.suppressVanillaEntityShadows = false;
-        retireExecutor();
         if (compiledPack != null) {
             compiledPack.close();
             compiledPack = null;
         }
         activePackName = null;
         activePackShadersRoot = null;
+        failedDimensionName = null;
     }
 
     /**
@@ -776,6 +818,7 @@ public final class ShaderPackRuntime {
             doomed.setWorkerOwnerThread(null);
             org.soutalab.facet.vulkan.VulkanRetireQueue.retire(executorDevice, doomed::close);
         }
+        java.util.Arrays.fill(frozenStateOwnerTickets, null);
     }
 
     /**
@@ -841,7 +884,19 @@ public final class ShaderPackRuntime {
         pendingPackSink = null;
         PackFrameBracket.RecordingOutcome outcome =
                 PackRenderWorker.awaitAndRecordOverlap(ticket, mainStart, System.nanoTime());
-        PackFrameBracket.commitOutcome(prepared, outcome, sink, machine, activePackName);
+        if (prepared != null) {
+            releaseFrozenState(prepared.frameSlot(), ticket);
+        }
+        if (executor != null) {
+            executor.setWorkerOwnerThread(null);
+        }
+        if (machine.selectedName() == null) {
+            // The activation this frame belonged to was cleared before the drain: settle the
+            // sink work without driving the OFF machine into BACKOFF/FAILED.
+            PackFrameBracket.commitOutcome(prepared, outcome, sink, null, activePackName);
+        } else {
+            PackFrameBracket.commitOutcome(prepared, outcome, sink, machine, activePackName);
+        }
         return true;
     }
 
@@ -849,7 +904,11 @@ public final class ShaderPackRuntime {
      * Stage 1 pipelined finish (flag {@code facet.vulkan.packWorkerStage1}, default OFF):
      * freezes this frame's inputs into a {@link PackWorkerPacket} (environment snapshot,
      * terrain snapshot, depth-seed snapshot and a deep copy of {@code ShaderFrameState}),
-     * prepares the seat on the main thread and submits recording to {@link PackRenderWorker};
+     * prepares the seat on the main thread and submits recording to {@link PackRenderWorker}.
+     * When the sink supports deferred batches, the ticket is joined on this thread first and
+     * {@link #completeDeferredPackFrame} decides promotion/settlement from the actual outcome
+     * (the sink's same-frame window and capture are only safe to touch on the recording
+     * thread/frame, so the resolver receives the already-resolved batch); otherwise
      * settlement happens one frame later in {@link #drainPendingPackFrame}. Returns null when
      * the frame is not pipeline-eligible (held Lane 3 synchronous drain, or a terrain driver
      * that cannot snapshot) so the caller falls back to the synchronous path unchanged.
@@ -886,24 +945,32 @@ public final class ShaderPackRuntime {
                             + " recording: beginPackRecording refused ({})",
                     activePackName, frameId,
                     refusal != null ? refusal : "the sink gave no reason");
-            machine.frameFailed(frameId);
+            if (machine.selectedName() != null) {
+                machine.frameFailed(frameId);
+            }
             if (session != null && sink != null) {
                 sink.settleCapture(frameId, false);
             }
             return false;
         }
-        Long priorAsyncFailure = asyncPackFailureFrame.getAndSet(null);
-        if (priorAsyncFailure != null) {
-            ShaderLogger.LOGGER.warn("Shader pack '{}' async worker frame {} failed; backing off",
-                    activePackName, priorAsyncFailure);
+        try {
+            configureExecutorForFrame();
+        } catch (Throwable e) {
+            boolean firstFailure = machine.frameFailed(frameId);
+            if (firstFailure) {
+                ShaderLogger.LOGGER.warn("Shader pack '{}' frame failed (activation failures={})",
+                        activePackName, machine.cumulativeFailures(), e);
+            } else {
+                ShaderLogger.LOGGER.warn("Shader pack '{}' frame failed (activation failures={}): {}",
+                        activePackName, machine.cumulativeFailures(), e.toString());
+            }
+            retireExecutor();
             if (sink != null) {
                 sink.endPackRecording();
-                if (session != null) {
-                    sink.settleCapture(frameId, false);
-                }
             }
-            machine.frameFailed(priorAsyncFailure);
-            retireExecutor();
+            if (session != null && sink != null) {
+                sink.settleCapture(frameId, false);
+            }
             return false;
         }
         // Advance evaluation of shadow reuse for THIS frame, before the packet is frozen:
@@ -917,6 +984,9 @@ public final class ShaderPackRuntime {
             if (sink != null) {
                 sink.endPackRecording();
             }
+            // The synchronous fallback below runs configureExecutorForFrame() itself:
+            // return this frame's attempt charge so the frame is counted exactly once.
+            frameAttempts--;
             return null;
         }
         ShaderFrameState frozenState = frozenFrameState(frameSlot);
@@ -926,36 +996,19 @@ public final class ShaderPackRuntime {
                 terrainSnapshot, depthSeed, frozenState);
         long mainStart = System.nanoTime();
         PackRenderWorker.Ticket ticket = ensurePackWorker(context).submit(packet);
+        ownFrozenState(frameSlot, ticket);
         if (sink != null && sink.supportsDeferredPackBatch()) {
-            java.util.function.Supplier<java.util.List<VkCommandBuffer>> resolver = () -> {
-                PackFrameBracket.RecordingOutcome outcome =
-                        PackRenderWorker.awaitAndRecordOverlap(ticket, mainStart, System.nanoTime());
-                if (outcome == null || outcome.fatalError() != null || !outcome.succeeded()) {
-                    if (outcome != null && outcome.fatalError() != null) {
-                        ShaderLogger.LOGGER.warn("Shader pack '{}' async worker frame {} threw",
-                                activePackName, frameId, outcome.fatalError());
-                    }
-                    asyncPackFailureFrame.compareAndSet(null, frameId);
-                    return java.util.Collections.emptyList();
-                }
-                PackCommandBatch batch = outcome.commandBatch();
-                return batch != null ? batch.primaryBuffers() : java.util.Collections.emptyList();
-            };
-            if (sink.submitDeferredPackBatch(resolver)) {
-                sink.endPackRecording();
-                sink.promote(frameId);
-                if (session != null) {
-                    sink.settleCapture(frameId, true);
-                }
-                machine.frameSucceeded(frameId);
-                return true;
-            }
-            // Aux CB pool exhausted on this frame: finish synchronously on this frame.
+            // Same-frame promotion, capture settlement and activation accounting mutate the
+            // sink's live frame state and its recording command buffer; none of them may be
+            // decided before the worker's actual outcome exists. Join the ticket on this
+            // thread first, then let the outcome (not the mere submission) choose the path.
             PackFrameBracket.RecordingOutcome outcome =
                     PackRenderWorker.awaitAndRecordOverlap(ticket, mainStart, System.nanoTime());
-            PackFrameBracket.CommitResult result =
-                    PackFrameBracket.commitOutcome(prepared, outcome, sink, machine, activePackName);
-            return result.packSucceeded();
+            releaseFrozenState(frameSlot, ticket);
+            if (executor != null) {
+                executor.setWorkerOwnerThread(null);
+            }
+            return completeDeferredPackFrame(prepared, outcome, sink);
         }
         pendingPackTicket = ticket;
         pendingPreparedSeat = prepared;
@@ -964,20 +1017,114 @@ public final class ShaderPackRuntime {
         return true;
     }
 
+    /**
+     * Terminal accounting for a deferred pack frame, run only once the worker's outcome
+     * exists. Success submits the worker batch through the sink's deferred resolver and
+     * settles/promotes once; a failed, mismatched or empty outcome settles the capture and
+     * the machine as a frame failure and never promotes. Returns true when the frame
+     * succeeded.
+     */
+    boolean completeDeferredPackFrame(PackFrameBracket.PreparedSeat prepared,
+                                      PackFrameBracket.RecordingOutcome outcome,
+                                      PackFrameSink sink) {
+        long frameId = prepared.frameId();
+        PackCommandBatch batch = outcome != null && outcome.fatalError() == null
+                ? outcome.commandBatch() : null;
+        boolean outcomeMismatch = outcome != null
+                && (outcome.frameId() != frameId
+                        || outcome.frameSlot() != prepared.frameSlot()
+                        || (batch != null && batch.frameId() != frameId));
+        boolean accepted = outcome != null
+                && !outcomeMismatch
+                && outcome.fatalError() == null
+                && outcome.succeeded()
+                && batch != null
+                && !batch.isEmpty()
+                && sink != null;
+        if (!accepted) {
+            failDeferredPackFrame(prepared, outcome, outcomeMismatch, sink);
+            return false;
+        }
+        if (sink.supportsDeferredPackBatch()) {
+            java.util.function.Supplier<java.util.List<VkCommandBuffer>> resolver =
+                    batch::primaryBuffers;
+            if (sink.submitDeferredPackBatch(resolver)) {
+                sink.endPackRecording();
+                if (prepared.captureSession() != null) {
+                    sink.settleCapture(frameId, true);
+                }
+                sink.promote(frameId);
+                if (machine.selectedName() != null) {
+                    machine.frameSucceeded(frameId);
+                }
+                return true;
+            }
+        }
+        // Aux CB pool exhausted on this frame: commit the resolved outcome synchronously.
+        PackActivationMachine accounting = machine.selectedName() != null ? machine : null;
+        PackFrameBracket.CommitResult result =
+                PackFrameBracket.commitOutcome(prepared, outcome, sink, accounting, activePackName);
+        return result.packSucceeded();
+    }
+
+    private void failDeferredPackFrame(PackFrameBracket.PreparedSeat prepared,
+                                       PackFrameBracket.RecordingOutcome outcome,
+                                       boolean outcomeMismatch, PackFrameSink sink) {
+        long frameId = prepared.frameId();
+        if (outcomeMismatch) {
+            ShaderLogger.LOGGER.warn("Shader pack '{}' seated frame {} slot {} "
+                            + "refusing deferred outcome for frame {} slot {}: frame mismatch",
+                    activePackName, frameId, prepared.frameSlot(),
+                    outcome.frameId(), outcome.frameSlot());
+        } else if (outcome != null && outcome.fatalError() != null) {
+            ShaderLogger.LOGGER.warn("Shader pack '{}' async worker frame {} threw",
+                    activePackName, frameId, outcome.fatalError());
+        } else if (outcome != null) {
+            ShaderLogger.LOGGER.warn("Shader pack '{}' async worker frame {} failed without"
+                    + " a completed command batch", activePackName, frameId);
+        }
+        if (prepared.recordingBegun() && sink != null) {
+            sink.endPackRecording();
+            if (prepared.captureSession() != null) {
+                sink.settleCapture(frameId, false);
+            }
+        } else if (prepared.captureSession() != null && sink != null) {
+            sink.settleCapture(frameId, false);
+        }
+        if (machine.selectedName() != null) {
+            machine.frameFailed(frameId);
+        }
+        if (outcome != null && outcome.fatalError() != null) {
+            retireExecutor();
+        }
+    }
+
+    /**
+     * Shared per-frame executor setup for both recording routes (synchronous
+     * {@link #recordFrame} and Stage 1 {@link #tryPipelinedFinish}): charges the
+     * activation's frame attempt and fault injection first (the synchronous order),
+     * then installs the active pack identity and the Lane 4 pack driver before
+     * shadow-reuse prediction or worker hand-off. Must run once per attempted frame.
+     */
+    void configureExecutorForFrame() {
+        frameAttempts++;
+        if (faultInjectAt > 0 && frameAttempts == faultInjectAt) {
+            throw new IllegalStateException(
+                    "injected pack frame fault (facet.vulkan.packFaultInject=" + faultInjectAt + ")");
+        }
+        executor.notePackIdentity(activePackName);
+        org.soutalab.facet.vulkan.FacetBackend activeBackend =
+                org.soutalab.facet.vulkan.FacetBackends.current();
+        executor.setLodDriver(activeBackend == null ? null : activeBackend.facet$lane4PackDriver());
+    }
+
     private boolean recordFrame(VulkanContext context, VkCommandBuffer cmd, FrameContext ctx,
                                 PackFrameEnvironment env,
                                 Function<VulkanContext, PackTerrainDriver> terrainDriverFactory,
                                 long seatFrameId, int seatFrameSlot) {
         try {
             ensureExecutor(context, terrainDriverFactory);
-            frameAttempts++;
-            if (faultInjectAt > 0 && frameAttempts == faultInjectAt) {
-                throw new IllegalStateException(
-                        "injected pack frame fault (facet.vulkan.packFaultInject=" + faultInjectAt + ")");
-            }
-            executor.notePackIdentity(activePackName);
-            org.soutalab.facet.vulkan.FacetBackend activeBackend = org.soutalab.facet.vulkan.FacetBackends.current();
-            executor.setLodDriver(activeBackend == null ? null : activeBackend.facet$lane4PackDriver());
+            configureExecutorForFrame();
             executor.setActiveFrameSink(seatState.seatSink);
             boolean recorded = executor.executeFrame(cmd, ctx, env, seatFrameId, seatFrameSlot);
             executor.reportTimings(ctx.frameId());

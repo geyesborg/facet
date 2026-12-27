@@ -8,6 +8,8 @@ import org.soutalab.facet.shader.model.Tri;
 import org.soutalab.facet.shader.transform.Patch;
 import org.soutalab.facet.shader.shaderpack.texture.TextureStage;
 
+import java.util.Objects;
+
 public class AttributeParameters extends Parameters {
 	public final boolean hasGeometry;
 	/**
@@ -80,7 +82,16 @@ public class AttributeParameters extends Parameters {
 		this.hasGeometry = hasGeometry;
 		this.hasTesselation = hasTesselation;
 		this.inputs = inputs;
-		this.instancing = instancing;
+		// Every producer names a mode (the short forms default to NONE,
+		// the instanced entry passes its contract explicitly), and the
+		// readers disagree about a null: hashCode() dereferences the
+		// ordinal, so a null-instancing set died unnamed the moment the
+		// transform cache hashed its snapshot, while equals() compared
+		// it happily and the attribute transformer read it as instanced
+		// (!= NONE) with no cube/particle/weather shape. Refuse it here,
+		// where the parameter set freezes, naming the field. A null
+		// inputs stays legal: hashCode/equals already carry it.
+		this.instancing = Objects.requireNonNull(instancing, "instancing");
 		this.clipDiscard = clipDiscard;
 		this.clipPlaneEmulation = clipPlaneEmulation;
 	}

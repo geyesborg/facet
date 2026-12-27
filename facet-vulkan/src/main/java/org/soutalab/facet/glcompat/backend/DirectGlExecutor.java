@@ -220,17 +220,32 @@ public final class DirectGlExecutor {
 
     public void colorMask(boolean red, boolean green, boolean blue, boolean alpha) {
         this.runtime.stateTracker.colorMask(red, green, blue, alpha);
-        // Lane 2 ledger mirror (#1822), the blendColor precedent below: attrib-stack restores
-        // call the executor directly, bypassing the GLSM setters, and the Lane 2 clear seats
-        // (FramebufferClearState) read the mask from NativeRasterState alone.
-        org.soutalab.facet.vulkan.NativeRasterState.current().colorMask(
-                (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));
+        mirrorColorMask(red, green, blue, alpha);
     }
 
     /** Indexed colour mask: buffer 0 lands on the live mask; higher indices are
      * recorded per buffer (q-1224) instead of being dropped or clobbering buffer 0. */
     public void colorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
         this.runtime.stateTracker.colorMaski(index, red, green, blue, alpha);
+        if (index == 0) {
+            mirrorColorMask(red, green, blue, alpha);
+        }
+    }
+
+    /**
+     * Lane 2 ledger mirror for buffer 0's colour mask (#1822 and display-list replay):
+     * attrib-stack restores and display-list replay call the executor directly, bypassing
+     * the GLSM setters, and the Lane 2 clear seats (FramebufferClearState) read the mask
+     * from NativeRasterState alone. In SINGLE_TABLE mode the table is the write-through
+     * owner, so keep it consistent with the raw NativeRasterState.glColorMask route too.
+     */
+    private static void mirrorColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
+        org.soutalab.facet.vulkan.NativeRasterState.current().colorMask(
+                (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                    .setColorMask(red, green, blue, alpha);
+        }
     }
 
     public void cullFace(int mode) {

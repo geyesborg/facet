@@ -1422,7 +1422,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * a refusal recorded no copy that reads it.
      */
     public boolean uploadSectionStaged(int x, int y, int z, StagedSectionUpload staged, long timeline) {
-        if (stagingPool == null) {
+        if (stagingPool == null || stagingPool.isClosed()
+                || staged.chunk().pool() != stagingPool) {
             staged.discard();
             return false;
         }
@@ -6524,15 +6525,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .depthBoundsTestEnable(false)
                     .stencilTestEnable(false);
             AttachmentBlendSpec blendSpec = program.blendSpec().forAttachment(0);
+            boolean dualSrc = this.context != null && this.context.dualSrcBlendEnabled();
             VkPipelineColorBlendAttachmentState.Buffer attachment =
                     VkPipelineColorBlendAttachmentState.calloc(1, stack);
             attachment.get(0)
                     .blendEnable(blendSpec.blendEnabled())
-                    .srcColorBlendFactor(blendFactor(blendSpec.srcColorFactor()))
-                    .dstColorBlendFactor(blendFactor(blendSpec.dstColorFactor()))
+                    .srcColorBlendFactor(blendFactor(blendSpec.srcColorFactor(), dualSrc))
+                    .dstColorBlendFactor(blendFactor(blendSpec.dstColorFactor(), dualSrc))
                     .colorBlendOp(blendOp(blendSpec.colorOp()))
-                    .srcAlphaBlendFactor(blendFactor(blendSpec.srcAlphaFactor()))
-                    .dstAlphaBlendFactor(blendFactor(blendSpec.dstAlphaFactor()))
+                    .srcAlphaBlendFactor(blendFactor(blendSpec.srcAlphaFactor(), dualSrc))
+                    .dstAlphaBlendFactor(blendFactor(blendSpec.dstAlphaFactor(), dualSrc))
                     .alphaBlendOp(blendOp(blendSpec.alphaOp()))
                     .colorWriteMask(blendSpec.colorWriteMask());
             VkPipelineColorBlendStateCreateInfo blend = VkPipelineColorBlendStateCreateInfo
@@ -6581,7 +6583,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
     }
 
-    private static int blendFactor(BlendFactor factor) {
+    static int blendFactor(BlendFactor factor, boolean dualSrcBlendEnabled) {
         return switch (factor) {
             case ZERO -> VK10.VK_BLEND_FACTOR_ZERO;
             case ONE -> VK10.VK_BLEND_FACTOR_ONE;
@@ -6598,10 +6600,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             case ONE_MINUS_CONSTANT_COLOR -> VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
             case CONSTANT_ALPHA -> VK10.VK_BLEND_FACTOR_CONSTANT_ALPHA;
             case ONE_MINUS_CONSTANT_ALPHA -> VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
-            case SRC1_COLOR -> VK10.VK_BLEND_FACTOR_SRC1_COLOR;
-            case ONE_MINUS_SRC1_COLOR -> VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
-            case SRC1_ALPHA -> VK10.VK_BLEND_FACTOR_SRC1_ALPHA;
-            case ONE_MINUS_SRC1_ALPHA -> VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+            case SRC1_COLOR -> dualSrcBlendEnabled
+                    ? VK10.VK_BLEND_FACTOR_SRC1_COLOR : VK10.VK_BLEND_FACTOR_ONE;
+            case ONE_MINUS_SRC1_COLOR -> dualSrcBlendEnabled
+                    ? VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR : VK10.VK_BLEND_FACTOR_ONE;
+            case SRC1_ALPHA -> dualSrcBlendEnabled
+                    ? VK10.VK_BLEND_FACTOR_SRC1_ALPHA : VK10.VK_BLEND_FACTOR_ONE;
+            case ONE_MINUS_SRC1_ALPHA -> dualSrcBlendEnabled
+                    ? VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA : VK10.VK_BLEND_FACTOR_ONE;
         };
     }
 
@@ -7061,6 +7067,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     /** Destroys every Vulkan object this frontend owns. The device must be idle. */
     public synchronized void delete() {
+        // The worker records secondary command buffers naming this frontend's
+        // pipelines, layouts, descriptor sets and vertex/index buffers. It must be
+        // drained before any of those device children are destroyed. A poisoned
+        // close throws out of the backend's settled teardown, which records the
+        // early stop and leaves the live resources for process exit (the same
+        // disposition as a stalled GPU) instead of destroying handles under a
+        // still-running recording; terrainWorker stays set so a retry can drain it.
+        if (terrainWorker != null) {
+            terrainWorker.close();
+            terrainWorker = null;
+        }
         if (hiZReductionTiming != null) {
             hiZReductionTiming.delete();
         }
@@ -7225,10 +7242,6 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         for (VulkanHostBuffer sorted : sortedIndexBuffers) {
             if (sorted != null) sorted.delete();
-        }
-        if (terrainWorker != null) {
-            terrainWorker.close();
-            terrainWorker = null;
         }
         axisIndices.delete();
         generalIndices.delete();

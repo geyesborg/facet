@@ -637,7 +637,7 @@ public class ShaderProperties {
 				// bufferObject.01/+1/-0. Refuse log-and-drop;
 				// canonical 0-8, the reserved-range refusal and
 				// offset validation below are unchanged.
-				if (!locations[0].equals(Integer.toString(buffer))) {
+				if (!isCanonicalDecimal(locations[0])) {
 					ShaderLogger.LOGGER.error("Unable to use indirect directive for " + pass
 							+ ": invalid buffer index \"" + locations[0]
 							+ "\", expected indirect.<pass>=<0-8> <offset>: " + value);
@@ -652,7 +652,7 @@ public class ShaderProperties {
 				// the buffer check above refuses. Refuse
 				// log-and-drop; canonical offsets and the
 				// negative/unaligned refusal below are unchanged.
-				if (!locations[1].equals(Long.toString(offset))) {
+				if (!isCanonicalDecimal(locations[1])) {
 					ShaderLogger.LOGGER.error("Unable to use indirect directive for " + pass
 							+ ": invalid offset \"" + locations[1]
 							+ "\", expected indirect.<pass>=<0-8> <offset>: " + value);
@@ -1146,17 +1146,65 @@ public class ShaderProperties {
 		return true;
 	}
 
+	// Whether a token that already parsed as an int/long carries
+	// the canonical decimal spelling Integer/Long.toString would
+	// print for that value, checked in place: the three alias
+	// guards (indirect buffer, indirect offset, bufferObject
+	// index) each materialised that printed copy per directive
+	// just to compare it. Canonical is an optional minus (never
+	// on zero), then either a single zero or a non-zero digit
+	// and any digits; a plus sign, a leading zero and a Unicode
+	// digit (which parseInt/parseLong accept) all stay refused,
+	// exactly as the printed-copy comparison ruled them. The
+	// parse has already bounded the value, so no range check
+	// belongs here.
+	private static boolean isCanonicalDecimal(String token) {
+		int start = token.startsWith("-") ? 1 : 0;
+		if (start == token.length()) {
+			return false;
+		}
+		char first = token.charAt(start);
+		if (first == '0') {
+			return start == 0 && token.length() == 1;
+		}
+		if (first < '1' || first > '9') {
+			return false;
+		}
+		for (int i = start + 1; i < token.length(); i++) {
+			char c = token.charAt(i);
+			if (c < '0' || c > '9') {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	private static char asciiLower(char c) {
 		return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
 	}
 
-	private static String asciiUpper(String value) {
-		StringBuilder out = new StringBuilder(value.length());
-		for (int i = 0; i < value.length(); i++) {
+	// Canonical tokens (MIXED, RGBA16F, UNSIGNED_BYTE) are already
+	// upper-case, so scan first and hand an unchanged token back
+	// as-is instead of building a StringBuilder and a fresh String
+	// for every lookup; only a token with an ASCII lower-case
+	// letter pays for the copy, seeded with the prefix already
+	// scanned. Unicode lookalikes stay unfolded, as before.
+	static String asciiUpper(String value) {
+		int length = value.length();
+		for (int i = 0; i < length; i++) {
 			char c = value.charAt(i);
-			out.append(c >= 'a' && c <= 'z' ? (char) (c - ('a' - 'A')) : c);
+			if (c >= 'a' && c <= 'z') {
+				char[] out = new char[length];
+				value.getChars(0, i, out, 0);
+				out[i] = (char) (c - ('a' - 'A'));
+				for (int j = i + 1; j < length; j++) {
+					char d = value.charAt(j);
+					out[j] = d >= 'a' && d <= 'z' ? (char) (d - ('a' - 'A')) : d;
+				}
+				return new String(out);
+			}
 		}
-		return out.toString();
+		return value;
 	}
 
 	// Single-token directive values (clouds, dhClouds, shadow.culling,
@@ -2147,7 +2195,7 @@ public class ShaderProperties {
 			// refuses for colortex01/colortex+1. Refuse
 			// log-and-drop; canonical 0-8 and the reserved-range
 			// refusal below are unchanged.
-			if (!indexStr.equals(Integer.toString(index))) {
+			if (!isCanonicalDecimal(indexStr)) {
 				ShaderLogger.LOGGER.error("Invalid buffer object index \"" + indexStr
 						+ "\": expected bufferObject.<0-8>");
 				return;

@@ -344,6 +344,24 @@ class SectionMesherTest {
         snap.states()[WorldSectionSnapshot.index(x + 1, y + 1, z + 1)] = state;
     }
 
+    /** Sets a cell by raw snapshot coordinates (0..17), apron included. */
+    private static void setApron(WorldSectionSnapshot snap, int x, int y, int z, int state) {
+        snap.states()[WorldSectionSnapshot.index(x, y, z)] = state;
+    }
+
+    /** Fills every apron cell (everything outside the inner 16^3) with {@code state}. */
+    private static void fillApron(WorldSectionSnapshot snap, int state) {
+        for (int y = 0; y < WorldSectionSnapshot.SIZE; y++) {
+            for (int z = 0; z < WorldSectionSnapshot.SIZE; z++) {
+                for (int x = 0; x < WorldSectionSnapshot.SIZE; x++) {
+                    if (!WorldSectionSnapshot.isInner(x, y, z)) {
+                        setApron(snap, x, y, z, state);
+                    }
+                }
+            }
+        }
+    }
+
     static MeshBuffers mesh(WorldSectionSnapshot snap, BlockFaceData data, MesherOptions options) {
         MeshBuffers out = new MeshBuffers();
         new SectionMesher().mesh(snap, data, options, out);
@@ -409,10 +427,11 @@ class SectionMesherTest {
         // The shared centre vertex of the south face (plane z = 6, centre
         // (5.5, 5.5, 6)) carries the expected warped UV, hand-computed from
         // the eldritch seed for the block's world position (5, 5, 5).
-        float[] expected = ModCtmTexture.eldritchCentreOffset(
+        float[] expected = new float[2];
+        ModCtmTexture.eldritchCentreOffset(
                 net.minecraft.util.math.MathHelper.getPositionRandom(
                         new net.minecraft.util.math.BlockPos(5 & 7, 5 & 7, 5 & 7)),
-                TerrainDirs.SOUTH);
+                TerrainDirs.SOUTH, expected);
         boolean centreSeen = false;
         for (int q = 0; q < out.generalCount(solid); q++) {
             GeneralQuad quad = out.generalQuad(solid, q);
@@ -516,6 +535,110 @@ class SectionMesherTest {
         org.junit.jupiter.api.Assertions.assertArrayEquals(CtmFaceUvRewriter.carryLocal(uv), model.uvPacked());
     }
 
+    @Test
+    void eldritchApronCellsAreSkippedAndInnerSubdivisionIsUnchanged() {
+        Stub stub = eldritchStub();
+        WorldSectionSnapshot plain = snapshot();
+        set(plain, 5, 5, 5, ELD);
+        MeshBuffers expected = mesh(plain, stub, MesherOptions.PACK_OFF);
+
+        WorldSectionSnapshot withApron = snapshot();
+        set(withApron, 5, 5, 5, ELD);
+        fillApron(withApron, ELD);
+        MeshBuffers actual = mesh(withApron, stub, MesherOptions.PACK_OFF);
+
+        int solid = TerrainLayer.SOLID.ordinal();
+        assertEquals(24, actual.generalCount(solid),
+                "the inner block keeps all six faces, four sub-quads each");
+        assertEquals(0, actual.axisCount(solid), "no eldritch face stays on the axis path");
+        assertEquals(0, actual.generalTotal() - actual.generalCount(solid),
+                "apron cells never emit general quads");
+        assertEquals(expected.generalCount(solid), actual.generalCount(solid));
+        for (int q = 0; q < expected.generalCount(solid); q++) {
+            GeneralQuad want = expected.generalQuad(solid, q);
+            GeneralQuad got = actual.generalQuad(solid, q);
+            assertEquals(want, got, "apron cells must not change inner quad " + q);
+            assertEquals(expected.generalCornerLight(solid, q, 0),
+                    actual.generalCornerLight(solid, q, 0));
+            assertEquals(expected.generalCornerLight(solid, q, 1),
+                    actual.generalCornerLight(solid, q, 1));
+            for (int c = 0; c < 4; c++) {
+                assertTrue(got.cornerX(c) >= 0.0f && got.cornerX(c) <= 16.0f
+                                && got.cornerY(c) >= 0.0f && got.cornerY(c) <= 16.0f
+                                && got.cornerZ(c) >= 0.0f && got.cornerZ(c) <= 16.0f,
+                        "every emitted quad stays inside the section");
+            }
+        }
+    }
+
+    @Test
+    void eldritchInnerFaceAgainstAnApronNeighbourIsCulledNormally() {
+        Stub stub = eldritchStub();
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 0, 8, ELD);
+        // The apron cell directly below the inner cell (block y = -1).
+        setApron(snap, 9, 0, 9, ELD);
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        int solid = TerrainLayer.SOLID.ordinal();
+        assertEquals(20, out.generalCount(solid),
+                "the apron neighbour occludes the inner DOWN face; five faces subdivide");
+        assertEquals(0, out.axisCount(solid));
+        for (int q = 0; q < out.generalCount(solid); q++) {
+            GeneralQuad quad = out.generalQuad(solid, q);
+            for (int c = 0; c < 4; c++) {
+                assertTrue(quad.cornerY(c) >= 0.0f && quad.cornerY(c) <= 16.0f,
+                        "the apron neighbour adds no quad of its own");
+            }
+        }
+    }
+
+    @Test
+    void eldritchCaptureHoldsMoreThanVolumeFaces() {
+        Stub stub = eldritchStub();
+        WorldSectionSnapshot snap = snapshot();
+        int cells = 0;
+        for (int y = 2; y <= 14; y++) {
+            for (int z = 2; z <= 14; z++) {
+                for (int x = 2; x <= 14; x++) {
+                    if (((x + y + z) & 1) == 0) {
+                        set(snap, x, y, z, ELD);
+                        cells++;
+                    }
+                }
+            }
+        }
+        int faces = cells * TerrainDirs.COUNT;
+        assertTrue(faces > WorldSectionSnapshot.VOLUME,
+                "the checkerboard exposes " + faces + " faces, more than one per snapshot cell");
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        int solid = TerrainLayer.SOLID.ordinal();
+        assertEquals(0, out.axisCount(solid),
+                "capacity overflow would leave faces on the axis path");
+        assertEquals(faces * 4, out.generalCount(solid),
+                "every exposed eldritch face subdivides into four general quads");
+        assertEquals(faces * 4, out.generalTotal());
+    }
+
+    @Test
+    void eldritchSubdivisionScratchIsReusedAcrossMeshes() {
+        Stub stub = eldritchStub();
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 5, 5, 5, ELD);
+        set(snap, 6, 5, 5, ELD);
+        SectionMesher reusable = new SectionMesher();
+        MeshBuffers first = new MeshBuffers();
+        reusable.mesh(snap, stub, MesherOptions.PACK_OFF, first);
+        MeshBuffers second = new MeshBuffers();
+        reusable.mesh(snap, stub, MesherOptions.PACK_OFF, second);
+        MeshBuffers fresh = mesh(snap, stub, MesherOptions.PACK_OFF);
+        int solid = TerrainLayer.SOLID.ordinal();
+        assertEquals(40, first.generalCount(solid));
+        assertEquals(first.generalCount(solid), second.generalCount(solid));
+        for (int q = 0; q < fresh.generalCount(solid); q++) {
+            assertEquals(fresh.generalQuad(solid, q), first.generalQuad(solid, q));
+            assertEquals(fresh.generalQuad(solid, q), second.generalQuad(solid, q));
+        }
+    }
 
     /** A pillar texture over {@code sprite}: cap tile 400, sheet quarters 401-404. */
     private static TerrainCtm pillarCtm(int sprite) {
@@ -644,6 +767,84 @@ class SectionMesherTest {
                 GeneralQuad.packUv(0.5f, 0.75f), GeneralQuad.packUv(0.5f, 0.25f),
                 GeneralQuad.packUv(1.0f, 0.25f), GeneralQuad.packUv(1.0f, 0.75f)},
                 general.getFirst().uvPacked());
+    }
+
+    /**
+     * A pillar mod texture on {@code sprite} plus a south-face overlay rule for
+     * the general path: the overlay's UVs must follow the quad's own mapping,
+     * before the pillar replacement rotates them.
+     */
+    private static TerrainCtm pillarOverlayCtm(int sprite) throws java.io.IOException {
+        var tiles = new java.util.HashMap<TileRef, TerrainCtm.Tile>();
+        var refs = new ArrayList<TileRef>();
+        for (int tile = 0; tile < 5; tile++) {
+            var ref = TileRef.sprite("assets/facet/ctm_mod/mod3/" + tile + ".png");
+            refs.add(ref);
+            tiles.put(ref, new TerrainCtm.Tile(400 + tile, tile));
+        }
+        var texture = new org.soutalab.facet.core.mcpatcher.ModCtmTexture(
+                org.soutalab.facet.core.mcpatcher.ModCtmTexture.Type.PILLAR,
+                "chisel:blocks/marblepillar/wideplain-top", 1, 1, refs);
+        String root = "assets/minecraft/optifine/ctm/";
+        var rules = McPatcherPackScanner.scan(PackResourceSource.ofMap(java.util.Map.of(
+                root + "overlay.properties", ("matchBlocks=stone\nfaces=south\nmethod=overlay_random\n"
+                        + "tiles=0\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)))).index();
+        tiles.put(TileRef.sprite(root + "0.png"), new TerrainCtm.Tile(51, 4));
+        return new TerrainCtm(rules,
+                i -> i == sprite ? "chisel:blocks/marblepillar/wideplain-top" : null,
+                i -> "minecraft:stone", i -> 0, i -> null, tiles,
+                java.util.Map.of(sprite, new TerrainCtm.ModTexture(texture, refs, null, null)),
+                java.util.Map.of(), tiles::get, TerrainCtm.ModSettings.DEFAULT);
+    }
+
+    @Test
+    void generalQuadOverlayKeepsOriginalUvsAcrossPillarRotation() throws java.io.IOException {
+        Stub stub = new Stub();
+        stub.rows[MODEL].quadTexture = 10;
+        stub.rows[MODEL].quadCullFaces = new int[]{TerrainDirs.SOUTH};
+        int[] uvs = {GeneralQuad.packUv(0.25f, 0.5f), GeneralQuad.packUv(0.75f, 0.5f),
+                GeneralQuad.packUv(0.75f, 1.0f), GeneralQuad.packUv(0.25f, 1.0f)};
+        stub.rows[MODEL].quadUvs = uvs;
+        stub.ctm = pillarOverlayCtm(stub.rows[MODEL].quadTexture);
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, MODEL);
+        set(snap, 10, 8, 8, MODEL);
+        snap.setPillarMask(WorldSectionSnapshot.index(9, 9, 9),
+                (1 << TerrainDirs.EAST) | (1 << TerrainDirs.WEST));
+        snap.setPillarMask(WorldSectionSnapshot.index(11, 9, 9), 0);
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        int solid = TerrainLayer.SOLID.ordinal();
+        int cutout = TerrainLayer.CUTOUT.ordinal();
+        assertEquals(2, out.generalCount(solid));
+        assertEquals(2, out.generalCount(cutout));
+        // Cell (8,8,8): the pillar's south face turns (tile 403, orientation 6).
+        GeneralQuad rotatedBase = out.generalQuad(solid, 0);
+        assertEquals(403, rotatedBase.textureIndex());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new int[]{
+                GeneralQuad.packUv(0.5f, 0.75f), GeneralQuad.packUv(0.5f, 0.25f),
+                GeneralQuad.packUv(1.0f, 0.25f), GeneralQuad.packUv(1.0f, 0.75f)},
+                rotatedBase.uvPacked());
+        // Cell (10,8,8): pillar mask 0 draws the plain side quarter unrotated.
+        GeneralQuad plainBase = out.generalQuad(solid, 1);
+        assertEquals(401, plainBase.textureIndex());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(uvs, plainBase.uvPacked());
+        // Both overlays keep the quad's original UV mapping, not the rotating tile's.
+        assertEquals(51, out.generalQuad(cutout, 0).textureIndex());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(uvs,
+                out.generalQuad(cutout, 0).uvPacked(),
+                "an oriented base quad's overlay keeps the pre-rotation UVs");
+        org.junit.jupiter.api.Assertions.assertArrayEquals(uvs,
+                out.generalQuad(cutout, 1).uvPacked(),
+                "an unoriented base quad's overlay carries the quad's own UVs");
+        for (int q = 0; q < 2; q++) {
+            GeneralQuad base = out.generalQuad(solid, q);
+            GeneralQuad overlay = out.generalQuad(cutout, q);
+            for (int c = 0; c < 4; c++) {
+                assertEquals(base.cornerX(c), overlay.cornerX(c));
+                assertEquals(base.cornerY(c), overlay.cornerY(c));
+                assertEquals(base.cornerZ(c), overlay.cornerZ(c));
+            }
+        }
     }
 
     @Test
@@ -2059,5 +2260,74 @@ class SectionMesherTest {
         assertEquals(MesherOptions.PACK_OFF.leafMode(), off.leafMode());
         assertEquals(MesherOptions.PACK_OFF.packInUse(), off.packInUse());
         assertEquals(MesherOptions.PACK_OFF.requirements(), off.requirements());
+    }
+
+    /**
+     * Structural pin (AGENTS.md): the per-quad original-UV copy is a reusable
+     * mesher scratch field, not an {@code int[4]} allocated inside
+     * {@code emitGeneralCell}'s quad loop. Behaviour parity is covered by the
+     * overlay/orientation test above; this pins the shape that keeps the hot
+     * loop allocation-free.
+     */
+    @Test
+    void generalQuadPathReusesItsOriginalUvScratch() throws java.io.IOException {
+        String relative =
+                "forge122/src/main/java/org/soutalab/facet/forge/terrain/SectionMesher.java";
+        java.nio.file.Path direct = java.nio.file.Paths.get(relative);
+        java.nio.file.Path path = java.nio.file.Files.exists(direct)
+                ? direct : java.nio.file.Paths.get("..").resolve(relative);
+        String source = java.nio.file.Files.readString(path);
+        int start = source.indexOf("private void emitGeneralCell(");
+        int end = source.indexOf("private void emitEldritchFaces(", start);
+        assertTrue(start >= 0 && end > start, "emitGeneralCell is located");
+        String method = source.substring(start, end);
+        assertFalse(method.contains("int[] originalUv = {"),
+                "the original-UV copy is not an array initializer allocated per quad");
+        assertFalse(method.contains("new int["),
+                "emitGeneralCell allocates no per-quad int array");
+        assertTrue(method.contains("generalOriginalUv"),
+                "emitGeneralCell copies into the reusable original-UV scratch field");
+        assertTrue(source.contains("private final int[] generalOriginalUv = new int[4];"),
+                "the scratch field lives on the mesher instance");
+    }
+
+    /**
+     * Structural pin: the eldritch subdivision topology is instance scratch,
+     * not per-face {@code int[][]} initializers allocated in the emission
+     * loops. Geometry parity is covered by the eldritch subdivision tests
+     * above; this pins the shape that keeps the subdivided face path
+     * allocation-free once the mesher is warm.
+     */
+    @Test
+    void eldritchSubdivisionReusesItsTopologyScratch() throws java.io.IOException {
+        String relative =
+                "forge122/src/main/java/org/soutalab/facet/forge/terrain/SectionMesher.java";
+        java.nio.file.Path direct = java.nio.file.Paths.get(relative);
+        java.nio.file.Path path = java.nio.file.Files.exists(direct)
+                ? direct : java.nio.file.Paths.get("..").resolve(relative);
+        String source = java.nio.file.Files.readString(path);
+        int facesStart = source.indexOf("private void emitEldritchFaces(");
+        int quadSetStart = source.indexOf("private void emitEldritchQuadSet(", facesStart);
+        int quadSetEnd = source.indexOf("private static void writeUnitFace(", quadSetStart);
+        assertTrue(facesStart >= 0 && quadSetStart > facesStart && quadSetEnd > quadSetStart,
+                "the eldritch emission methods are located");
+        String faces = source.substring(facesStart, quadSetStart);
+        String quadSet = source.substring(quadSetStart, quadSetEnd);
+        assertFalse(faces.contains("int[][] edges = {"),
+                "the edge pair table is not allocated per face");
+        assertFalse(faces.contains("new int["),
+                "emitEldritchFaces allocates no per-face int array");
+        assertTrue(faces.contains("eldritchEdges"),
+                "emitEldritchFaces reads the reusable edge scratch field");
+        assertFalse(quadSet.contains("int[][] subQuads = {"),
+                "the sub-quad corner table is not allocated per face");
+        assertFalse(quadSet.contains("new int["),
+                "emitEldritchQuadSet allocates no per-face int array");
+        assertTrue(quadSet.contains("eldritchSubQuads"),
+                "emitEldritchQuadSet reads the reusable sub-quad scratch field");
+        assertTrue(source.contains("private final int[][] eldritchEdges ="),
+                "the edge scratch lives on the mesher instance");
+        assertTrue(source.contains("private final int[][] eldritchSubQuads ="),
+                "the sub-quad scratch lives on the mesher instance");
     }
 }

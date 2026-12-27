@@ -25,11 +25,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>
  * Structural pins (AGENTS.md: source-string grep only where the code's shape itself
  * is the contract): the registration/removal/clear seats inside the world-bound
- * drain, diff and rebuild, the upkeep's consumption-side placement in the atlas
- * mixin (a game-bound seat), and the two quad paths' note calls. The execution
- * tests drive the offline seats directly: the driver's registration filter and
- * replace semantics over real {@link MeshBuffers} distinct records, the ledger's
- * removal/clear through {@code setWorld}, and both quad paths feeding the record.
+ * drain, diff and rebuild, the upkeep's consumption-side setup-before-loop placement
+ * in the atlas mixin's pass helper (a game-bound seat), and the two quad paths' note
+ * calls. The execution tests drive the offline seats directly: the driver's
+ * registration filter and replace semantics over real {@link MeshBuffers} distinct
+ * records, the ledger's removal/clear through {@code setWorld}, and both quad paths
+ * feeding the record.
  */
 class PortalAnimationWiringTest {
 
@@ -114,13 +115,20 @@ class PortalAnimationWiringTest {
         assertTrue(helper.contains("spriteIndex.spriteAt(index)"),
                 "ledger indices resolve through the atlas index that numbered them");
         String mixin = read(MIXIN);
-        String pass = region(mixin, "private void facet$animateOnlyVisible(",
-                "private void facet$countAnimationTicks(");
-        int feed = pass.indexOf("facet$feedResidentTerrainSprites();");
-        int loop = pass.indexOf("for (TextureAtlasSprite sprite : this.listAnimatedSprites)");
-        assertTrue(feed >= 0 && loop > feed,
-                "the pass feeds the resident set immediately before the loop that consumes it, "
-                        + "so every catch-up pass re-marks what it is about to spend");
+        String gate = region(mixin, "private void facet$animateOnlyVisible(",
+                "private static void facet$runVisibleAnimationPass(");
+        int feed = gate.indexOf("facet$feedResidentTerrainSprites();");
+        int begin = gate.indexOf("facet$beginAnimationCount(true);");
+        assertTrue(feed >= 0 && begin > feed,
+                "the gate's setup callback feeds the resident set before the pass begins its "
+                        + "tick count");
+        String pass = region(mixin, "private static void facet$runVisibleAnimationPass(",
+                "private void facet$finishVisibleAnimationPass(");
+        int setup = pass.indexOf("setup.run();");
+        int loop = pass.indexOf("for (TextureAtlasSprite sprite : sprites)");
+        assertTrue(setup >= 0 && loop > setup,
+                "the pass runs its setup - the gate's feed - before the sprite loop that consumes "
+                        + "it, so every catch-up pass re-marks what it is about to spend");
         String feedBody = region(mixin, "private void facet$feedResidentTerrainSprites()",
                 "private void facet$animateOnlyVisible(");
         assertTrue(feedBody.contains("getTextureMapBlocks()"),

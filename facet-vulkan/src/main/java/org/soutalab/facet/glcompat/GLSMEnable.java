@@ -305,12 +305,26 @@ public final class GLSMEnable {
 
     public static void glEnablei(int cap, int index) {
         rejectExitCapture();
+        final RecordMode mode = DisplayListManager.getRecordMode();
+        if (mode != RecordMode.NONE) {
+            DisplayListManager.recordEnablei(cap, index);
+            if (mode == RecordMode.COMPILE) {
+                return;
+            }
+        }
         EXECUTOR.enablei(cap, index);
         markIndexedCapUnknown(cap);
     }
 
     public static void glDisablei(int cap, int index) {
         rejectExitCapture();
+        final RecordMode mode = DisplayListManager.getRecordMode();
+        if (mode != RecordMode.NONE) {
+            DisplayListManager.recordDisablei(cap, index);
+            if (mode == RecordMode.COMPILE) {
+                return;
+            }
+        }
         EXECUTOR.disablei(cap, index);
         markIndexedCapUnknown(cap);
     }

@@ -157,7 +157,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final boolean[] faceGeneral;   // [state * 6 + dir] face escapes the axis path
     private final int[][] tintIndices;      // per state, precomputed at build (D11-b P1-2)
     private final boolean[] neighborBrightness; // per state, precomputed at build (D11-b P1-2)
-    private final boolean[] columnTintCacheable; // per state, precomputed at build (R-112, ruling Q11)
+    private volatile boolean[] columnTintCacheable; // per state, precomputed at build (R-112, ruling Q11)
     private static final AtomicLong BLOCK_COLOR_REGISTRATIONS = new AtomicLong();
     private long blockColorRegistration;
     private int blockColorMapSize; // handler-map size the array above was computed against; -1 = map unread
@@ -165,6 +165,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final boolean[] pillarState;   // per state: shows a CTM mod pillar texture (#2006)
     private final boolean[] positionOffset; // per state: the block shifts its model by position
     private final int[] boardFlags;        // precomputed packed SectionMesher.buildBoards flags per state
+    // Per-state block registry name ("namespace:path", or "" when the block has none),
+    // resolved once at table build through one canonical string per block identity. The
+    // CTM face and neighbour probes read this immutable array on mesh workers; resolving
+    // per call allocated a fresh String from ResourceLocation.toString() every time (#6817).
+    private final String[] ctmBlockNames;
     private final Tables tables;
     private final org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings;
     // 0 = unbuilt, 1 = built on demand. Atomic so the background row warmer's
@@ -173,10 +178,18 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final java.util.concurrent.atomic.AtomicIntegerArray rowPopulated;
     private final java.util.concurrent.atomic.AtomicIntegerArray populateQueued;
     private final java.util.concurrent.atomic.AtomicReferenceArray<StateQuads> stateQuads;
+    /**
+     * Published immutable row per state. A reader reads this slot once into a local and
+     * then reads only that immutable row, so concurrent eviction/repopulation can never
+     * expose a reset or half-written row to a mesh/scanner worker.
+     */
+    private final java.util.concurrent.atomic.AtomicReferenceArray<StateRow> stateRows;
     private final it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet quadLru =
             new it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet();
     private long residentQuadBytes;
-    private long currentEpoch;
+    private final java.util.concurrent.atomic.AtomicLong currentEpoch;
+    /** Test seam for the baked-model lookup (production resolves the client's baked model). */
+    private java.util.function.Function<IBlockState, IBakedModel> rowModelLookup = ForgeBlockFaceData::modelFor;
     private long populatedRowsCount;
     private long evictedQuadRowsCount;
     // FACET_BAKE_CENSUS accumulation (q-facet-shadow-0042): the lazy build has no
@@ -214,7 +227,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final IntArrayList rowTintScratch = new IntArrayList();
 
     /** Immutable per-state general quad slice, published lock-free to mesher workers. */
-    private static final class StateQuads {
+    static final class StateQuads {
         final float[] positions;
         final int[] meta;
         final int[] uvs;
@@ -242,6 +255,173 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     + (variants == null ? 0 : variants.length * 4) + 128;
             this.lastUsedEpoch = epoch;
         }
+
+        /** Copies quad {@code quadIndex} into {@code out}; callers pin this slice for the cell. */
+        void readInto(int quadIndex, BlockFaceData.ModelQuadView out) {
+            if (quadIndex < 0 || quadIndex >= count) {
+                return;
+            }
+            System.arraycopy(positions, quadIndex * 12, out.positions, 0, 12);
+            out.textureIndex = meta[quadIndex * 4];
+            out.normalPacked = meta[quadIndex * 4 + 1];
+            out.tintIndex = meta[quadIndex * 4 + 2];
+            int shadeWord = meta[quadIndex * 4 + 3];
+            out.shade = shadeWord & 0xFF;
+            out.alpha = (shadeWord >>> 8) & 0xFF;
+            out.bakedLight = (shadeWord >>> 16) & 0xFF;
+            System.arraycopy(uvs, quadIndex * 4, out.uvPacked, 0, 4);
+            out.cullFace = cullFaces[quadIndex];
+            out.layerFace = layerFaces[quadIndex];
+        }
+
+        boolean isDuplicate(int quadIndex) {
+            return quadIndex >= 0 && quadIndex < duplicates.length && duplicates[quadIndex] != 0;
+        }
+    }
+
+    /**
+     * Immutable snapshot of one state's lazily populated face and scalar row. A
+     * published row is never reset or mutated in place: repopulation builds a fresh
+     * row from the staging {@link Tables} and swaps the slot atomically, and eviction
+     * only drops the separate {@link StateQuads} reference. A mesh worker that reads
+     * this row once into a local therefore observes one complete, stable row for the
+     * whole build, whatever the caches do concurrently.
+     */
+    static final class StateRow {
+        static final int FACE_STRIDE = 6;
+        static final int FACE_TEXTURE = 0;
+        static final int FACE_CELL = 1;
+        static final int FACE_TINT = 2;
+        static final int FACE_OVERLAY_TEXTURE = 3;
+        static final int FACE_OVERLAY_CELL = 4;
+        static final int FACE_OVERLAY_TINT = 5;
+        static final int BYTE_STRIDE = 3;
+        static final int BYTE_ALPHA = 0;
+        static final int BYTE_OVERLAY_ALPHA = 1;
+        static final int BYTE_VARIANT = 2;
+
+        final boolean air;
+        final boolean fullCube;
+        final int occludesMask;
+        final int sideSolidMask;
+        final boolean cullsSame;
+        final int sameBlockGroup;
+        final int liquidGroup;
+        final int layer;
+        final boolean leaves;
+        final boolean liquid;
+        final float fluidHeight;
+        final boolean fluidFullLevel;
+        final boolean solidMaterial;
+        final int fluidAlpha;
+        final int fluidColor;
+        final boolean noGreedy;
+        final short mcEntity;
+        final float aoValue;
+        final boolean modelAo;
+        final boolean translucent;
+        final int lightEmission;
+        final boolean dynamicModel;
+        final boolean pillarState;
+        final boolean positionOffset;
+        final boolean neighborBrightness;
+        final boolean hasQuads;
+        final int boardFlags;
+        final int[] faceInts;
+        final byte[] faceBytes;
+        final FaceLook[][] faceLooks;
+        final int faceGeneralMask;
+
+        StateRow(Tables t, int id, boolean hasQuads, int boardFlags) {
+            this.air = t.air != null && t.air[id];
+            this.fullCube = t.fullCube != null && t.fullCube[id];
+            int occludesMask = 0;
+            int sideSolidMask = 0;
+            int generalMask = 0;
+            int[] faceInts = new int[TerrainDirs.COUNT * FACE_STRIDE];
+            byte[] faceBytes = new byte[TerrainDirs.COUNT * BYTE_STRIDE];
+            FaceLook[][] looks = new FaceLook[TerrainDirs.COUNT][];
+            int faceBase = id * TerrainDirs.COUNT;
+            for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+                int slot = faceBase + dir;
+                if (t.occludes != null && t.occludes[slot]) {
+                    occludesMask |= 1 << dir;
+                }
+                if (t.sideSolid != null && t.sideSolid[slot]) {
+                    sideSolidMask |= 1 << dir;
+                }
+                int i = dir * FACE_STRIDE;
+                faceInts[i + FACE_TEXTURE] = t.faceTexture != null ? t.faceTexture[slot] : 0;
+                faceInts[i + FACE_CELL] = t.faceCell != null ? t.faceCell[slot] : 0;
+                faceInts[i + FACE_TINT] = t.faceTintIndices != null ? t.faceTintIndices[slot] : -1;
+                faceInts[i + FACE_OVERLAY_TEXTURE] =
+                        t.faceOverlayTexture != null ? t.faceOverlayTexture[slot] : -1;
+                faceInts[i + FACE_OVERLAY_CELL] =
+                        t.faceOverlayCell != null ? t.faceOverlayCell[slot] : 0;
+                faceInts[i + FACE_OVERLAY_TINT] =
+                        t.faceOverlayTintIndices != null ? t.faceOverlayTintIndices[slot] : -1;
+                int b = dir * BYTE_STRIDE;
+                faceBytes[b + BYTE_ALPHA] =
+                        t.faceAlpha != null ? t.faceAlpha[slot] : (byte) 0xFF;
+                faceBytes[b + BYTE_OVERLAY_ALPHA] =
+                        t.faceOverlayAlpha != null ? t.faceOverlayAlpha[slot] : (byte) 0xFF;
+                faceBytes[b + BYTE_VARIANT] =
+                        t.faceVariantClass != null ? t.faceVariantClass[slot] : 0;
+                looks[dir] = t.faceLooks != null ? t.faceLooks[slot] : null;
+                if (t.faceGeneral != null && t.faceGeneral[slot]) {
+                    generalMask |= 1 << dir;
+                }
+            }
+            this.occludesMask = occludesMask;
+            this.sideSolidMask = sideSolidMask;
+            this.cullsSame = t.cullsSame != null && t.cullsSame[id];
+            this.sameBlockGroup = t.sameBlockGroup != null ? t.sameBlockGroup[id] : 0;
+            this.liquidGroup = t.liquidGroup != null ? t.liquidGroup[id] & 0xFF : 0;
+            this.layer = t.layer != null ? t.layer[id] & 0xFF : TerrainLayer.SOLID.ordinal();
+            this.leaves = t.leaves != null && t.leaves[id];
+            this.liquid = t.liquid != null && t.liquid[id];
+            this.fluidHeight = t.fluidHeight != null ? t.fluidHeight[id] : 0.0f;
+            this.fluidFullLevel = t.fluidFullLevel != null && t.fluidFullLevel[id];
+            this.solidMaterial = t.solidMaterial != null && t.solidMaterial[id];
+            this.fluidAlpha = t.fluidAlpha != null ? t.fluidAlpha[id] & 0xFF : 255;
+            this.fluidColor = t.fluidColor != null ? t.fluidColor[id] : 0xFFFFFF;
+            this.noGreedy = t.noGreedy != null && t.noGreedy[id];
+            this.mcEntity = t.mcEntity != null ? t.mcEntity[id] : 0;
+            this.aoValue = t.aoValue != null ? t.aoValue[id] : 1.0f;
+            this.modelAo = t.modelAo == null || t.modelAo[id];
+            this.translucent = t.translucent != null && t.translucent[id];
+            this.lightEmission = t.lightEmission != null ? t.lightEmission[id] & 0xFF : 0;
+            this.dynamicModel = t.dynamicModel != null && t.dynamicModel[id];
+            this.pillarState = t.pillarState != null && t.pillarState[id];
+            this.positionOffset = t.positionOffset != null && t.positionOffset[id];
+            this.neighborBrightness = t.neighborBrightness != null && t.neighborBrightness[id];
+            this.hasQuads = hasQuads;
+            this.boardFlags = boardFlags;
+            this.faceInts = faceInts;
+            this.faceBytes = faceBytes;
+            this.faceLooks = looks;
+            this.faceGeneralMask = generalMask;
+        }
+
+        boolean occludes(int dir) {
+            return dir >= 0 && dir < TerrainDirs.COUNT && (occludesMask & (1 << dir)) != 0;
+        }
+
+        boolean sideSolid(int dir) {
+            return dir >= 0 && dir < TerrainDirs.COUNT && (sideSolidMask & (1 << dir)) != 0;
+        }
+
+        boolean faceEscapes(int dir) {
+            return dir >= 0 && dir < TerrainDirs.COUNT && (faceGeneralMask & (1 << dir)) != 0;
+        }
+
+        int faceInt(int dir, int field) {
+            return faceInts[dir * FACE_STRIDE + field];
+        }
+
+        int faceByte(int dir, int field) {
+            return faceBytes[dir * BYTE_STRIDE + field] & 0xFF;
+        }
     }
 
     private ForgeBlockFaceData(AtlasSpriteIndex sprites, Tables tables,
@@ -258,6 +438,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.populateQueued = new java.util.concurrent.atomic.AtomicIntegerArray(tables.size);
         this.bakeCensusCounted = new boolean[tables.size];
         this.stateQuads = new java.util.concurrent.atomic.AtomicReferenceArray<>(tables.size);
+        this.stateRows = new java.util.concurrent.atomic.AtomicReferenceArray<>(tables.size);
+        this.currentEpoch = new java.util.concurrent.atomic.AtomicLong();
+        this.rowModelLookup = ForgeBlockFaceData::modelFor;
         this.air = tables.air;
         this.fullCube = tables.fullCube;
         this.occludes = tables.occludes;
@@ -300,6 +483,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.pillarState = tables.pillarState;
         this.positionOffset = tables.positionOffset;
         this.boardFlags = precomputeBoardFlags(tables);
+        this.ctmBlockNames = precomputeCtmBlockNames(tables);
         this.terrainCtm = CtmAtlas.bind(sprites, this);
     }
 
@@ -310,6 +494,44 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             out[s] = computeBoardFlags(t, s);
         }
         return out;
+    }
+
+    /**
+     * Resolves each dense state's block registry name once at table build: one immutable
+     * {@code "namespace:path"} string per distinct block identity, shared by every state
+     * of the block, or {@code ""} when the block has no registry name. A table rebuilt on
+     * a pack or registry change computes its own array, so nothing stale is carried across
+     * table generations, and the published array is read-only on mesh workers.
+     */
+    private static String[] precomputeCtmBlockNames(Tables tables) {
+        if (tables.size <= 0) {
+            return new String[0];
+        }
+        String[] names = new String[tables.size];
+        List<IBlockState> states = tables.statesList;
+        if (states == null) {
+            Arrays.fill(names, "");
+            return names;
+        }
+        IdentityHashMap<Block, String> byBlock = new IdentityHashMap<>();
+        int count = Math.min(tables.size, states.size());
+        for (int id = 0; id < count; id++) {
+            IBlockState state = states.get(id);
+            Block block = state == null ? null : state.getBlock();
+            if (block == null) {
+                names[id] = "";
+                continue;
+            }
+            String name = byBlock.get(block);
+            if (name == null) {
+                var location = block.getRegistryName();
+                name = location == null ? "" : location.toString();
+                byBlock.put(block, name);
+            }
+            names[id] = name;
+        }
+        Arrays.fill(names, count, tables.size, "");
+        return names;
     }
 
     /**
@@ -705,18 +927,152 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (id < 0 || id >= stateCount) {
             return;
         }
-        long epoch = ++currentEpoch;
-        if (rowPopulated.get(id) != 0) {
-            StateQuads existing = stateQuads.get(id);
+        long epoch = nextEpoch();
+        java.util.concurrent.atomic.AtomicReferenceArray<StateQuads> quadsRef = this.stateQuads;
+        StateQuads existing = quadsRef != null ? quadsRef.get(id) : null;
+        // Read the published quad slot before the populated marker: eviction clears the
+        // marker before clearing the slot, so a stale marker cannot pair with a cleared
+        // slot here. A published row that expects quads is not ready with an empty slot.
+        boolean populated = rowPopulated == null || rowPopulated.get(id) != 0;
+        if (populated && rowReadyForRead(id, existing)) {
             if (existing != null) {
                 existing.lastUsedEpoch = epoch;
-                synchronized (quadLru) {
-                    quadLru.addAndMoveToLast(id);
+                if (quadLru != null) {
+                    synchronized (quadLru) {
+                        quadsRef = this.stateQuads;
+                        StateQuads current = quadsRef != null ? quadsRef.get(id) : null;
+                        if (current == existing) {
+                            quadLru.addAndMoveToLast(id);
+                        }
+                    }
                 }
             }
             return;
         }
         populateStateRow(id, epoch);
+    }
+
+    /**
+     * Whether a populated row's published state is consistent with its quad slot.
+     * Under the eviction order (cold marker first, then slot cleared), reading the
+     * slot before the marker makes the pair a valid snapshot; a row with
+     * {@code hasQuads} but no slice must still be rebuilt.
+     */
+    private boolean rowReadyForRead(int id, StateQuads quads) {
+        if (quads != null) {
+            return true;
+        }
+        java.util.concurrent.atomic.AtomicReferenceArray<StateRow> rows = this.stateRows;
+        if (rows == null) {
+            // Relaxed hand-wired fixtures without the published-row store keep the
+            // historical marker-only contract.
+            return true;
+        }
+        StateRow row = rows.get(id);
+        return row == null || !row.hasQuads;
+    }
+
+    /** Monotonic eviction epoch; hand-wired fixtures without the constructor get zero. */
+    private long nextEpoch() {
+        java.util.concurrent.atomic.AtomicLong epoch = currentEpoch;
+        return epoch != null ? epoch.incrementAndGet() : 0L;
+    }
+
+    /**
+     * Whether a row marked populated actually lost its expected general-quad slice
+     * (a stale read racing eviction, or a repaired half-published state). Such a row
+     * must be rebuilt instead of being treated as a quadless row.
+     */
+    private boolean quadsMissingForPopulatedRow(int id) {
+        java.util.concurrent.atomic.AtomicReferenceArray<StateRow> rows = this.stateRows;
+        java.util.concurrent.atomic.AtomicReferenceArray<StateQuads> quads = this.stateQuads;
+        if (rows == null || quads == null) {
+            return false;
+        }
+        StateRow row = rows.get(id);
+        return row != null && row.hasQuads && quads.get(id) == null;
+    }
+
+    /**
+     * Reads state {@code state}'s published immutable row once into a local. A
+     * published row is never mutated after publication, so concurrent eviction or
+     * repopulation can only swap the slot, never tear the row. States not yet
+     * published (cold, or relaxed test fixtures without the row store) answer null
+     * and fall back to the directly constructed staging arrays, preserving the
+     * historical read-only accessor contract.
+     */
+    private StateRow row(int state) {
+        if (state < 0 || state >= stateCount) {
+            return null;
+        }
+        java.util.concurrent.atomic.AtomicReferenceArray<StateRow> rows = this.stateRows;
+        return rows != null ? rows.get(state) : null;
+    }
+
+    /**
+     * Reads the published immutable general-quad slice for {@code state}, rebuilding
+     * it off the immutable row when the byte cap evicted it. A worker pinning the
+     * returned reference keeps that complete slice alive through its whole cell/state
+     * loop even if eviction clears the cache slot concurrently.
+     */
+    private StateQuads quadsForRead(int state) {
+        if (state < 0 || state >= stateCount) {
+            return null;
+        }
+        java.util.concurrent.atomic.AtomicReferenceArray<StateQuads> quadsRef = this.stateQuads;
+        if (quadsRef == null) {
+            return null;
+        }
+        StateQuads quads = quadsRef.get(state);
+        if (quads != null) {
+            return quads;
+        }
+        java.util.concurrent.atomic.AtomicReferenceArray<StateRow> rows = this.stateRows;
+        if (rows == null) {
+            return null;
+        }
+        StateRow row = rows.get(state);
+        if (row == null) {
+            // Cold or relaxed fixture: preserve the historical accessor answer
+            // instead of populating/blocking inside a read path.
+            return null;
+        }
+        if (!row.hasQuads) {
+            return null;
+        }
+        // The immutable row expects quads (published before rowPopulated was set),
+        // so an empty slot means eviction or a concurrent repopulation: rebuild and
+        // capture the slice under the same monitor that publishes and evicts rows.
+        return rebuildPinnedQuads(state);
+    }
+
+    /**
+     * Rebuilds a missing general-quad slice under the population/eviction monitor and
+     * returns the slice captured while still holding it. Re-reading the cache slot
+     * after releasing the monitor would let a concurrent eviction clear it in between
+     * and hand a row whose immutable row has {@code hasQuads} a null pin.
+     */
+    private synchronized StateQuads rebuildPinnedQuads(int state) {
+        java.util.concurrent.atomic.AtomicReferenceArray<StateQuads> quadsRef = this.stateQuads;
+        if (quadsRef == null) {
+            return null;
+        }
+        StateQuads quads = quadsRef.get(state);
+        if (quads != null) {
+            return quads;
+        }
+        java.util.concurrent.atomic.AtomicReferenceArray<StateRow> rows = this.stateRows;
+        StateRow row = rows != null ? rows.get(state) : null;
+        if (row == null || !row.hasQuads) {
+            return null;
+        }
+        populateStateRow(state, nextEpoch());
+        return quadsRef.get(state);
+    }
+
+    /** Worker-side pin of one state's immutable general-quad slice. */
+    StateQuads pinGeneralQuads(int state) {
+        return quadsForRead(state);
     }
 
     /**
@@ -736,32 +1092,42 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     private synchronized void populateStateRow(int id, long epoch) {
-        if (rowPopulated.get(id) != 0) {
+        if (rowPopulated != null && rowPopulated.get(id) != 0
+                && !quadsMissingForPopulatedRow(id)) {
             return;
         }
         IBlockState state = states.get(id);
         if (state == null) {
             tables.air[id] = true;
             publishBoardFlags(id, BlockFaceData.BOARD_IS_AIR);
+            if (stateRows != null) {
+                stateRows.set(id, new StateRow(tables, id, false, BlockFaceData.BOARD_IS_AIR));
+            }
             rowPopulated.set(id, 1);
             return;
         }
-        // Reset per-face defaults in case this row was previously evicted and is being rebuilt.
+        // The staging tables are write buffers, never a published object: the previous
+        // row remains readable while a fresh StateRow is built and swapped in at the end.
+        // A repopulated row clears its staging face slice so paths that now write fewer
+        // fields do not retain stale ones; the published StateRow is untouched. First
+        // population keeps the Tables.allocate() defaults (and any pre-filled fixture
+        // row); tintIndices is published by reference at the end, never cleared up front.
         int faceBase = id * 6;
-        for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
-            tables.faceTexture[faceBase + dir] = 0;
-            tables.faceCell[faceBase + dir] = 0;
-            tables.faceTintIndices[faceBase + dir] = -1;
-            tables.faceAlpha[faceBase + dir] = (byte) 0xFF;
-            tables.faceOverlayTexture[faceBase + dir] = -1;
-            tables.faceOverlayCell[faceBase + dir] = 0;
-            tables.faceOverlayTintIndices[faceBase + dir] = -1;
-            tables.faceOverlayAlpha[faceBase + dir] = (byte) 0xFF;
-            tables.faceVariantClass[faceBase + dir] = 0;
-            tables.faceLooks[faceBase + dir] = null;
-            tables.faceGeneral[faceBase + dir] = false;
+        if (stateRows != null && stateRows.get(id) != null) {
+            for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+                tables.faceTexture[faceBase + dir] = 0;
+                tables.faceCell[faceBase + dir] = 0;
+                tables.faceTintIndices[faceBase + dir] = -1;
+                tables.faceAlpha[faceBase + dir] = (byte) 0xFF;
+                tables.faceOverlayTexture[faceBase + dir] = -1;
+                tables.faceOverlayCell[faceBase + dir] = 0;
+                tables.faceOverlayTintIndices[faceBase + dir] = -1;
+                tables.faceOverlayAlpha[faceBase + dir] = (byte) 0xFF;
+                tables.faceVariantClass[faceBase + dir] = 0;
+                tables.faceLooks[faceBase + dir] = null;
+                tables.faceGeneral[faceBase + dir] = false;
+            }
         }
-        tables.tintIndices[id] = null;
         tables.generalOffset[id] = 0;
         tables.generalCount[id] = 0;
         tables.generalVariants[id] = null;
@@ -774,8 +1140,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         rowCullFaces.clear();
         rowLayerFaces.clear();
 
+        java.util.function.Function<IBlockState, IBakedModel> models = rowModelLookup;
+        if (models == null) {
+            models = ForgeBlockFaceData::modelFor;
+        }
         fillRow(tables, sprites, id, state, rowPositions, rowMeta, rowUvs, rowAtlasUvs,
-                rowNeedsCorrection, rowCullFaces, rowLayerFaces, packSettings);
+                rowNeedsCorrection, rowCullFaces, rowLayerFaces, packSettings, models);
         if (terrainCtm != null && tables.faceTexture != null) {
             for (int dir = 0; dir < 6; dir++) {
                 terrainCtm.prepareModTiles(tables.faceTexture[id * 6 + dir]);
@@ -843,9 +1213,6 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             duplicateCount = countMarked(dup);
             builtQuads = new StateQuads(pos, meta, uvs, cull, layer, dup, quadCount,
                     tables.generalVariants[id], epoch);
-            stateQuads.set(id, builtQuads);
-        } else {
-            stateQuads.set(id, null);
         }
         // The bake census counts this state once, on its first population only:
         // a state evicted under the resident byte cap and later re-populated
@@ -870,10 +1237,17 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 addTintIndex(rowTintScratch, builtQuads.meta[q * 4 + 2]);
             }
         }
-        if (!rowTintScratch.isEmpty()) {
-            tables.tintIndices[id] = rowTintScratch.toIntArray();
+        tables.tintIndices[id] = rowTintScratch.isEmpty() ? null : rowTintScratch.toIntArray();
+        int flags = computeBoardFlags(tables, id);
+        publishBoardFlags(id, flags);
+        // Publish the complete row and its quad slice atomically; never reset or write
+        // into an object a worker may already hold.
+        if (stateRows != null) {
+            stateRows.set(id, new StateRow(tables, id, builtQuads != null, flags));
         }
-        publishBoardFlags(id, computeBoardFlags(tables, id));
+        if (stateQuads != null) {
+            stateQuads.set(id, builtQuads);
+        }
         rowPopulated.set(id, 1);
         populatedRowsCount++;
         // Population is lazy, so the build-time census line only ever carries
@@ -904,20 +1278,26 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
         if (builtQuads != null) {
             residentQuadBytes += builtQuads.approxBytes;
-            synchronized (quadLru) {
-                quadLru.addAndMoveToLast(id);
-                evictColdQuadRowsLocked(id, epoch);
+            if (quadLru != null) {
+                synchronized (quadLru) {
+                    quadLru.addAndMoveToLast(id);
+                    evictColdQuadRowsLocked(id, epoch);
+                }
             }
         }
     }
 
     private void evictColdQuadRowsLocked(int protectId, long epoch) {
+        java.util.concurrent.atomic.AtomicReferenceArray<StateQuads> quadsRef = this.stateQuads;
+        if (quadsRef == null || quadLru == null) {
+            return;
+        }
         while (residentQuadBytes > MAX_RESIDENT_QUAD_BYTES && !quadLru.isEmpty()) {
             int oldestId = quadLru.firstInt();
             if (oldestId == protectId) {
                 break;
             }
-            StateQuads oldest = stateQuads.get(oldestId);
+            StateQuads oldest = quadsRef.get(oldestId);
             if (oldest == null) {
                 quadLru.removeFirstInt();
                 continue;
@@ -926,10 +1306,15 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 break;
             }
             quadLru.removeFirstInt();
-            stateQuads.set(oldestId, null);
-            tables.generalCount[oldestId] = 0;
-            publishBoardFlags(oldestId, computeBoardFlags(tables, oldestId));
-            rowPopulated.set(oldestId, 0);
+            // Cold the row before dropping the published quad slice: a reader that sees
+            // the cold marker goes through ensurePopulated, and the published StateRow
+            // stays immutable (only its quad slot is cleared). This order lets a
+            // lock-free readiness check read the slot before the marker without ever
+            // accepting a cleared slot paired with a stale populated bit.
+            if (rowPopulated != null) {
+                rowPopulated.set(oldestId, 0);
+            }
+            quadsRef.set(oldestId, null);
             residentQuadBytes -= oldest.approxBytes;
             evictedQuadRowsCount++;
         }
@@ -3277,42 +3662,80 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     @Override
     public boolean isAir(int state) {
-        return state < 0 || state >= stateCount || air[state];
+        if (state < 0 || state >= stateCount) {
+            return true;
+        }
+        StateRow row = row(state);
+        return row != null ? row.air : air[state];
     }
 
     @Override
     public int cellBoardFlags(int state) {
-        return (state >= 0 && state < stateCount) ? boardFlags[state] : BlockFaceData.BOARD_IS_AIR;
+        if (state < 0 || state >= stateCount) {
+            return BlockFaceData.BOARD_IS_AIR;
+        }
+        StateRow row = row(state);
+        if (row != null) {
+            return row.boardFlags;
+        }
+        if (boardFlags != null) {
+            return boardFlags[state];
+        }
+        return state == BlockFaceData.AIR ? BlockFaceData.BOARD_IS_AIR : 0;
     }
 
     @Override
     public boolean isFullCube(int state) {
-        return state >= 0 && state < stateCount && fullCube[state];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.fullCube : fullCube[state];
     }
 
     @Override
     public boolean occludes(int state, int dir) {
-        return state >= 0 && state < stateCount && occludes[state * 6 + dir];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.occludes(dir) : occludes[state * 6 + dir];
     }
 
     @Override
     public boolean cullsSameState(int state) {
-        return state >= 0 && state < stateCount && cullsSame[state];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.cullsSame : cullsSame[state];
     }
 
     @Override
     public int sameBlockCullGroup(int state) {
-        return state >= 0 && state < stateCount ? sameBlockGroup[state] : 0;
+        if (state < 0 || state >= stateCount) {
+            return 0;
+        }
+        StateRow row = row(state);
+        return row != null ? row.sameBlockGroup : sameBlockGroup[state];
     }
 
     @Override
     public int liquidMaterialGroup(int state) {
-        return state >= 0 && state < stateCount ? liquidGroup[state] : 0;
+        if (state < 0 || state >= stateCount) {
+            return 0;
+        }
+        StateRow row = row(state);
+        return row != null ? row.liquidGroup : liquidGroup[state];
     }
 
     @Override
     public int layer(int state) {
-        return state >= 0 && state < stateCount ? layer[state] : TerrainLayer.SOLID.ordinal();
+        if (state < 0 || state >= stateCount) {
+            return TerrainLayer.SOLID.ordinal();
+        }
+        StateRow row = row(state);
+        return row != null ? row.layer : layer[state];
     }
 
     @Override
@@ -3322,12 +3745,21 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     @Override
     public boolean isPillarState(int state) {
-        return pillarState != null && state >= 0 && state < stateCount && pillarState[state];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        if (row != null) {
+            return row.pillarState;
+        }
+        return pillarState != null && pillarState[state];
     }
 
     String ctmBlockName(int id) {
-        var name = states.get(id).getBlock().getRegistryName();
-        return name == null ? "" : name.toString();
+        if (id < 0 || id >= ctmBlockNames.length) {
+            return "";
+        }
+        return ctmBlockNames[id];
     }
 
     int ctmMetadata(int id) {
@@ -3358,12 +3790,20 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     @Override
     public int faceTexture(int state, int dir) {
-        return state >= 0 && state < stateCount ? faceTexture[state * 6 + dir] : 0;
+        if (state < 0 || state >= stateCount) {
+            return 0;
+        }
+        StateRow row = row(state);
+        return row != null ? row.faceInt(dir, StateRow.FACE_TEXTURE) : faceTexture[state * 6 + dir];
     }
 
     @Override
     public int faceCell(int state, int dir) {
-        return state >= 0 && state < stateCount ? faceCell[state * 6 + dir] : 0;
+        if (state < 0 || state >= stateCount) {
+            return 0;
+        }
+        StateRow row = row(state);
+        return row != null ? row.faceInt(dir, StateRow.FACE_CELL) : faceCell[state * 6 + dir];
     }
 
     @Override
@@ -3375,52 +3815,98 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     @Override
     public int faceTintIndex(int state, int dir) {
-        return state >= 0 && state < stateCount ? faceTintIndices[state * 6 + dir] : -1;
+        if (state < 0 || state >= stateCount) {
+            return -1;
+        }
+        StateRow row = row(state);
+        return row != null ? row.faceInt(dir, StateRow.FACE_TINT) : faceTintIndices[state * 6 + dir];
     }
 
     @Override
     public int faceAlpha(int state, int dir) {
-        return state >= 0 && state < stateCount ? faceAlpha[state * 6 + dir] & 0xFF : 255;
+        if (state < 0 || state >= stateCount) {
+            return 255;
+        }
+        StateRow row = row(state);
+        return row != null ? row.faceByte(dir, StateRow.BYTE_ALPHA)
+                : faceAlpha[state * 6 + dir] & 0xFF;
     }
 
     @Override
     public int faceOverlayTexture(int state, int dir) {
-        return state >= 0 && state < stateCount ? faceOverlayTexture[state * 6 + dir] : -1;
+        if (state < 0 || state >= stateCount) {
+            return -1;
+        }
+        StateRow row = row(state);
+        return row != null ? row.faceInt(dir, StateRow.FACE_OVERLAY_TEXTURE)
+                : faceOverlayTexture[state * 6 + dir];
     }
 
     @Override
     public int faceOverlayCell(int state, int dir) {
-        return state >= 0 && state < stateCount ? faceOverlayCell[state * 6 + dir] : 0;
+        if (state < 0 || state >= stateCount) {
+            return 0;
+        }
+        StateRow row = row(state);
+        return row != null ? row.faceInt(dir, StateRow.FACE_OVERLAY_CELL)
+                : faceOverlayCell[state * 6 + dir];
     }
 
     @Override
     public int faceOverlayTintIndex(int state, int dir) {
-        return state >= 0 && state < stateCount ? faceOverlayTintIndices[state * 6 + dir] : -1;
+        if (state < 0 || state >= stateCount) {
+            return -1;
+        }
+        StateRow row = row(state);
+        return row != null ? row.faceInt(dir, StateRow.FACE_OVERLAY_TINT)
+                : faceOverlayTintIndices[state * 6 + dir];
     }
 
     @Override
     public int faceOverlayAlpha(int state, int dir) {
-        return state >= 0 && state < stateCount ? faceOverlayAlpha[state * 6 + dir] & 0xFF : 255;
+        if (state < 0 || state >= stateCount) {
+            return 255;
+        }
+        StateRow row = row(state);
+        return row != null ? row.faceByte(dir, StateRow.BYTE_OVERLAY_ALPHA)
+                : faceOverlayAlpha[state * 6 + dir] & 0xFF;
     }
 
     @Override
     public int faceVariantClass(int state, int dir) {
-        return state >= 0 && state < stateCount ? faceVariantClass[state * 6 + dir] : 0;
+        if (state < 0 || state >= stateCount) {
+            return 0;
+        }
+        StateRow row = row(state);
+        return row != null ? row.faceByte(dir, StateRow.BYTE_VARIANT)
+                : faceVariantClass[state * 6 + dir] & 0xFF;
     }
 
     @Override
     public FaceLook[] faceLooks(int state, int dir) {
-        return state >= 0 && state < stateCount ? faceLooks[state * 6 + dir] : null;
+        if (state < 0 || state >= stateCount) {
+            return null;
+        }
+        StateRow row = row(state);
+        return row != null ? row.faceLooks[dir] : faceLooks[state * 6 + dir];
     }
 
     @Override
     public boolean faceEscapesToGeneral(int state, int dir) {
-        return state >= 0 && state < stateCount && faceGeneral[state * 6 + dir];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.faceEscapes(dir) : faceGeneral[state * 6 + dir];
     }
 
     @Override
     public boolean isLeaves(int state) {
-        return state >= 0 && state < stateCount && leaves[state];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.leaves : leaves[state];
     }
 
     @Override
@@ -3430,84 +3916,130 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     @Override
     public boolean isLiquid(int state) {
-        return state >= 0 && state < stateCount && liquid[state];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.liquid : liquid[state];
     }
 
     @Override
     public float fluidHeight(int state) {
-        return state >= 0 && state < stateCount ? fluidHeight[state] : 0.0f;
+        if (state < 0 || state >= stateCount) {
+            return 0.0f;
+        }
+        StateRow row = row(state);
+        return row != null ? row.fluidHeight : fluidHeight[state];
     }
 
     @Override
     public boolean isFluidFullLevel(int state) {
-        return state >= 0 && state < stateCount && fluidFullLevel[state];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.fluidFullLevel : fluidFullLevel[state];
     }
 
     @Override
     public boolean isSolidMaterial(int state) {
-        return state >= 0 && state < stateCount && solidMaterial[state];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.solidMaterial : solidMaterial[state];
     }
 
     @Override
     public int fluidColor(int state) {
-        return state >= 0 && state < stateCount ? fluidColor[state] : 0xFFFFFF;
+        if (state < 0 || state >= stateCount) {
+            return 0xFFFFFF;
+        }
+        StateRow row = row(state);
+        return row != null ? row.fluidColor : fluidColor[state];
     }
 
     @Override
     public int fluidAlpha(int state) {
-        return state >= 0 && state < stateCount ? fluidAlpha[state] & 0xFF : 255;
+        if (state < 0 || state >= stateCount) {
+            return 255;
+        }
+        StateRow row = row(state);
+        return row != null ? row.fluidAlpha : fluidAlpha[state] & 0xFF;
     }
 
     @Override
     public boolean isSideSolid(int state, int dir) {
-        return state >= 0 && state < stateCount && sideSolid[state * 6 + dir];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.sideSolid(dir) : sideSolid[state * 6 + dir];
     }
 
     @Override
     public boolean noGreedyWhenPack(int state) {
-        return state >= 0 && state < stateCount && noGreedy[state];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.noGreedy : noGreedy[state];
     }
 
     @Override
     public short mcEntityId(int state) {
-        return state >= 0 && state < stateCount ? mcEntity[state] : 0;
+        if (state < 0 || state >= stateCount) {
+            return 0;
+        }
+        StateRow row = row(state);
+        return row != null ? row.mcEntity : mcEntity[state];
     }
 
     @Override
     public int lightValue(int state) {
-        return state >= 0 && state < stateCount ? lightEmission[state] & 0xFF : 0;
+        if (state < 0 || state >= stateCount) {
+            return 0;
+        }
+        StateRow row = row(state);
+        return row != null ? row.lightEmission : lightEmission[state] & 0xFF;
     }
 
     @Override
     public float aoLightValue(int state) {
-        return state >= 0 && state < stateCount ? aoValue[state] : 1.0f;
+        if (state < 0 || state >= stateCount) {
+            return 1.0f;
+        }
+        StateRow row = row(state);
+        return row != null ? row.aoValue : aoValue[state];
     }
 
     @Override
     public boolean modelAmbientOcclusion(int state) {
-        return state >= 0 && state < stateCount ? modelAo[state] : true;
+        if (state < 0 || state >= stateCount) {
+            return true;
+        }
+        StateRow row = row(state);
+        return row != null ? row.modelAo : modelAo[state];
     }
 
     @Override
     public boolean isTranslucent(int state) {
-        return state >= 0 && state < stateCount && translucent[state];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.translucent : translucent[state];
     }
 
     @Override
     public int generalQuadCount(int state) {
-        if (state < 0 || state >= stateCount) {
-            return 0;
-        }
-        StateQuads quads = stateQuads.get(state);
+        StateQuads quads = quadsForRead(state);
         return quads == null ? 0 : quads.count;
     }
 
     @Override
     public int[] generalVariants(int state) {
-        if (state < 0 || state >= stateCount) {
-            return null;
-        }
-        StateQuads quads = stateQuads.get(state);
+        StateQuads quads = quadsForRead(state);
         return quads == null ? null : quads.variants;
     }
 
@@ -3516,18 +4048,26 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (state < 0 || state >= stateCount || quadIndex < 0) {
             return false;
         }
-        StateQuads quads = stateQuads.get(state);
-        return quads != null && quadIndex < quads.duplicates.length && quads.duplicates[quadIndex] != 0;
+        StateQuads quads = quadsForRead(state);
+        return quads != null && quads.isDuplicate(quadIndex);
     }
 
     @Override
     public boolean isDynamicModel(int state) {
-        return state >= 0 && state < stateCount && dynamicModel[state];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.dynamicModel : dynamicModel[state];
     }
 
     @Override
     public boolean hasPositionOffset(int state) {
-        return state >= 0 && state < stateCount && positionOffset[state];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.positionOffset : positionOffset[state];
     }
 
     @Override
@@ -3549,22 +4089,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     @Override
     public void readGeneralQuad(int state, int quadIndex, ModelQuadView out) {
-        StateQuads quads = stateQuads.get(state);
+        StateQuads quads = quadsForRead(state);
         if (quads == null || quadIndex < 0 || quadIndex >= quads.count) {
             return;
         }
-        System.arraycopy(quads.positions, quadIndex * 12, out.positions, 0, 12);
-        out.textureIndex = quads.meta[quadIndex * 4];
-        out.normalPacked = quads.meta[quadIndex * 4 + 1];
-        out.tintIndex = quads.meta[quadIndex * 4 + 2];
-        int shadeWord = quads.meta[quadIndex * 4 + 3];
-        out.shade = shadeWord & 0xFF;
-        out.alpha = (shadeWord >>> 8) & 0xFF;
-        out.bakedLight = (shadeWord >>> 16) & 0xFF;
-        out.noGreedyWhenPack = noGreedy[state];
-        System.arraycopy(quads.uvs, quadIndex * 4, out.uvPacked, 0, 4);
-        out.cullFace = quads.cullFaces[quadIndex];
-        out.layerFace = quads.layerFaces[quadIndex];
+        quads.readInto(quadIndex, out);
+        out.noGreedyWhenPack = noGreedyWhenPack(state);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -4235,11 +4765,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (state < 0 || state >= stateCount) {
             return null;
         }
-        int[] baked = tintIndices[state];
+        int[] baked = tintIndices != null ? tintIndices[state] : null;
         if (baked != null) {
             return baked;
         }
-        return state < dynamicTintSets.length() ? dynamicTintSets.get(state) : null;
+        return dynamicTintSets != null && state < dynamicTintSets.length()
+                ? dynamicTintSets.get(state) : null;
     }
 
     /**
@@ -4249,7 +4780,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * its own colour.
      */
     public boolean stateUsesColumnTintCache(int state) {
-        return state >= 0 && state < stateCount && columnTintCacheable[state];
+        boolean[] cacheable = columnTintCacheable;
+        return cacheable != null && state >= 0 && state < stateCount
+                && state < cacheable.length && cacheable[state];
     }
 
     /** Epoch token that changes whenever {@link #columnTintCacheable} is refreshed. */
@@ -4271,9 +4804,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (size == blockColorMapSize && registration == blockColorRegistration) {
             return;
         }
-        boolean[] fresh = computeColumnTintCacheable(states, handlers);
-        System.arraycopy(fresh, 0, columnTintCacheable, 0,
-                Math.min(fresh.length, columnTintCacheable.length));
+        // Publish a fresh immutable classification array: scanner workers read the
+        // reference once, never a half-copied boolean row.
+        columnTintCacheable = computeColumnTintCacheable(states, handlers);
         blockColorMapSize = size;
         blockColorRegistration = registration;
     }
@@ -4285,7 +4818,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
 
     /** Whether the state samples its render light from its neighbours (precomputed at build, D11-b P1-2). */
     public boolean stateUseNeighborBrightness(int state) {
-        return state >= 0 && state < stateCount && neighborBrightness[state];
+        if (state < 0 || state >= stateCount) {
+            return false;
+        }
+        StateRow row = row(state);
+        return row != null ? row.neighborBrightness
+                : neighborBrightness != null && neighborBrightness[state];
     }
 
     public int stateCount() {

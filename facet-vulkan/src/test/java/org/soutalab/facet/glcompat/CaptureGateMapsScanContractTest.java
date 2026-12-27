@@ -55,4 +55,17 @@ class CaptureGateMapsScanContractTest {
         assertFalse(CaptureGate.detectFromMaps(
                 List.of("7f00-7f10 r-xp /home/\u212aelvin/libc.so.6")));
     }
+
+    @Test
+    void shortAndLongLinesKeepTheirRulings() {
+        // Short lines resolve in place; long lines keep the fold.
+        assertTrue(CaptureGate.detectFromMaps(List.of("/opt/libRENDERDOC.so")));
+        assertFalse(CaptureGate.detectFromMaps(List.of("/usr/lib/libc.so.6")));
+        String longMiss = "7f0000000000-7f0000100000 r-xp 00000000 08:01 1234567 "
+                + "/usr/lib/x86_64-linux-gnu/libGLX_mesa.so.0";
+        assertTrue(longMiss.length() >= 64);
+        assertFalse(CaptureGate.detectFromMaps(List.of(longMiss)));
+        assertTrue(CaptureGate.detectFromMaps(List.of(longMiss + " /opt/RenderDoc/lib.so")));
+    }
+
 }

@@ -141,12 +141,28 @@ public final class VanillaHudFingerprint {
         return true;
     }
 
+    /**
+     * Starts a sidebar scoreboard signature for an objective and its score count.
+     * {@link #foldScoreboardEntry} folds each score into the result; together the
+     * two perform exactly the arithmetic of {@link #foldScoreboard} without the
+     * per-frame value/entry arrays, so callers that already iterate the sorted
+     * scores can fold in place.
+     */
+    public static int foldScoreboardStart(int objectiveIdentity, int count) {
+        return objectiveIdentity * 31 + count;
+    }
+
+    /** Folds one sidebar score into a signature started by {@link #foldScoreboardStart}. */
+    public static int foldScoreboardEntry(int folded, int scoreValue, int entryId) {
+        return folded + ((scoreValue * 1_000_003) ^ (entryId * 97));
+    }
+
     /** Folds a scoreboard's sidebar scores into one signature int (order-independent). */
     public static int foldScoreboard(int objectiveIdentity, int[] scoreValues, int[] entryIds) {
-        int folded = objectiveIdentity * 31 + scoreValues.length;
+        int folded = foldScoreboardStart(objectiveIdentity, scoreValues.length);
         for (int i = 0; i < scoreValues.length; i++) {
             int entry = entryIds != null && i < entryIds.length ? entryIds[i] : 0;
-            folded += (scoreValues[i] * 1_000_003) ^ (entry * 97);
+            folded = foldScoreboardEntry(folded, scoreValues[i], entry);
         }
         return folded;
     }

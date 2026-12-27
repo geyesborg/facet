@@ -211,6 +211,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * has finished so no row lands outside the built name-to-id index.
      */
     public static GlFn fn(String name, byte ret, int semantics, byte... args) {
+        if ("glAlphaFunc".equals(name)) {
+            // The no-op block registers its rows with an all-pointer signature, which cannot carry the float
+            // reference (it stays in an SSE register). Declare the real (func, reference) shape in place so
+            // the row keeps its id and the direct route receives the reference bits.
+            args = new byte[] {GlFunctionTable.A_INT, GlFunctionTable.A_FLOAT};
+        }
         return DirectGlCaptureFunctionTable.register(name, ret, semantics, args);
     }
 
@@ -1038,39 +1044,19 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // recorded in the tracker (blendFuncForBuffer/blendEquationForBuffer) instead
             // of vanishing, matching blendFuncSeparatei's existing record contract.
             case SEM_BLEND_FUNC_I:
-                if ((int) c[0] >= 0) {
-                    // Indexed even for buffer 0: the unindexed form would broadcast over
-                    // (and clear) the per-buffer records above 0, as glColorMaski(0, ...)
-                    // already avoids. Buffer 0 also moves the native raster seat.
-                    GLSMBlend.glBlendFuncSeparatei((int) c[0], (int) c[1], (int) c[2], (int) c[1], (int) c[2]);
-                    if ((int) c[0] == 0) {
-                        NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[1], (int) c[2]);
-                    }
-                }
+                // Indexed even for buffer 0: the unindexed form would broadcast over
+                // (and clear) the per-buffer records above 0, as glColorMaski(0, ...)
+                // already avoids. Buffer 0 also moves the native raster seat.
+                blendFuncSeparateIndexed((int) c[0], (int) c[1], (int) c[2], (int) c[1], (int) c[2]);
                 return 0L;
             case SEM_BLEND_FUNC_SEPARATE_I:
-                if ((int) c[0] >= 0) {
-                    GLSMBlend.glBlendFuncSeparatei((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
-                    if ((int) c[0] == 0) {
-                        NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[3], (int) c[4]);
-                    }
-                }
+                blendFuncSeparateIndexed((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
                 return 0L;
             case SEM_BLEND_EQUATION_I:
-                if ((int) c[0] >= 0) {
-                    GLSMBlend.glBlendEquationSeparatei((int) c[0], (int) c[1], (int) c[1]);
-                    if ((int) c[0] == 0) {
-                        NativeRasterState.current().blendEquation((int) c[1], (int) c[1]);
-                    }
-                }
+                blendEquationIndexed((int) c[0], (int) c[1], (int) c[1]);
                 return 0L;
             case SEM_BLEND_EQUATION_SEPARATE_I:
-                if ((int) c[0] >= 0) {
-                    GLSMBlend.glBlendEquationSeparatei((int) c[0], (int) c[1], (int) c[2]);
-                    if ((int) c[0] == 0) {
-                        NativeRasterState.current().blendEquation((int) c[1], (int) c[2]);
-                    }
-                }
+                blendEquationIndexed((int) c[0], (int) c[1], (int) c[2]);
                 return 0L;
             case SEM_BLEND_COLOR:
                 // Was a no-op row (q-1174): a raw glBlendColor never reached the GLSM
@@ -1286,10 +1272,55 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             return;
         }
         org.soutalab.facet.glcompat.GLSMBlend.glColorMaski(0, red, green, blue, alpha);
+        // GL_COMPILE records the indexed command without executing it; the ledger mirrors
+        // follow only an execution, exactly as the GLSM path leaves its cache alone there.
+        if (DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE) {
+            return;
+        }
         NativeRasterState.current().colorMask((red ? 0x1 : 0) | (green ? 0x2 : 0)
                 | (blue ? 0x4 : 0) | (alpha ? 0x8 : 0));
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setColorMask(red, green, blue, alpha);
+        }
+    }
+
+    /**
+     * Records one indexed blend function through the GLSM recording/execution path
+     * ({@code glBlendFuncSeparatei} and its {@code glBlendFunci}/{@code ...IndexedEXT} forms).
+     * Index 0 also mirrors the Lane 2 ledgers, but only when the call actually executes:
+     * under GL_COMPILE the command is recorded and the live seats stay untouched.
+     */
+    public static void blendFuncSeparateIndexed(int buf, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        if (buf < 0) {
+            return;
+        }
+        GLSMBlend.glBlendFuncSeparatei(buf, srcRgb, dstRgb, srcAlpha, dstAlpha);
+        if (buf != 0 || DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE) {
+            return;
+        }
+        NativeRasterState.current().blendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                    .setBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
+        }
+    }
+
+    /**
+     * Records one indexed blend equation through the GLSM recording/execution path; like
+     * {@link #blendFuncSeparateIndexed}, the buffer-0 ledger mirror follows execution only.
+     */
+    public static void blendEquationIndexed(int buf, int modeRgb, int modeAlpha) {
+        if (buf < 0) {
+            return;
+        }
+        GLSMBlend.glBlendEquationSeparatei(buf, modeRgb, modeAlpha);
+        if (buf != 0 || DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE) {
+            return;
+        }
+        NativeRasterState.current().blendEquation(modeRgb, modeAlpha);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                    .setBlendEquation(modeRgb, modeAlpha);
         }
     }
 
@@ -1315,6 +1346,17 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x0BC0: { // GL_ALPHA_TEST
                 org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
                 if (backend != null) backend.setAlphaTestEnabled(enabled);
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                    // Raw toggles must survive enterLane3's adoption and the alpha seed reads this table.
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setAlphaTestEnabled(enabled);
+                }
+                // GLSM owns the enable bit FragmentKey.packFromState and CompatUniformManager read;
+                // use the same door as GLSMEnable so display-list recording and deferral are preserved.
+                if (enabled) {
+                    GLSMDepthStencilAlpha.enableAlphaTest();
+                } else {
+                    GLSMDepthStencilAlpha.disableAlphaTest();
+                }
                 break;
             }
             case 0x0B50: { // GL_LIGHTING
@@ -1426,6 +1468,19 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         if (capability < 0 || capability >= 0x10000 || index < 0) {
             return;
         }
+        final boolean compileOnly =
+                DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE;
+        // Route through GLSMEnable so the indexed command is recorded into display lists,
+        // executes through the executor outside GL_COMPILE, and invalidates the cached
+        // blend/scissor enable where the indexed write makes it stale.
+        if (enabled) {
+            GLSMEnable.glEnablei(capability, index);
+        } else {
+            GLSMEnable.glDisablei(capability, index);
+        }
+        if (compileOnly) {
+            return;
+        }
         if (index == 0) {
             // Scalar seat writes without the scalar broadcast: setCapability would also
             // reset the indexed default/exceptions for the other indices.
@@ -1450,8 +1505,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * only in the indexed record and must not move the scalar seat.
      */
     public static void viewportIndexed(int index, float x, float y, float width, float height) {
-        GlsmIndexedRasterState.current().viewportIndexed(index, x, y, width, height);
-        if (index == 0) {
+        // The scalar mirror is conditional on the owner accepting the write:
+        // a refused call (non-finite component, negative size) moves no state.
+        boolean accepted = GlsmIndexedRasterState.current().viewportIndexed(index, x, y, width, height);
+        if (accepted && index == 0) {
             FramebufferViewportState.current().set(Math.round(x), Math.round(y),
                     Math.round(width), Math.round(height));
         }
@@ -1459,8 +1516,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** Records one indexed scissor box (glScissorIndexed, q-1182); index 0 also takes the scalar seat. */
     public static void scissorIndexed(int index, int x, int y, int width, int height) {
-        GlsmIndexedRasterState.current().scissorIndexed(index, x, y, width, height);
-        if (index == 0) {
+        boolean accepted = GlsmIndexedRasterState.current().scissorIndexed(index, x, y, width, height);
+        if (accepted && index == 0) {
             NativeRasterState.current().noteScissorCall();
             NativeRasterState.current().scissor(x, y, width, height);
         }
@@ -1468,8 +1525,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** Records one indexed depth range (glDepthRangeIndexed, q-1182); index 0 also takes the scalar seat. */
     public static void depthRangeIndexed(int index, double near, double far) {
-        GlsmIndexedRasterState.current().depthRangeIndexed(index, near, far);
-        if (index == 0) {
+        boolean accepted = GlsmIndexedRasterState.current().depthRangeIndexed(index, near, far);
+        if (accepted && index == 0) {
             GLSMDepthStencilAlpha.glDepthRange(near, far);
         }
     }
@@ -1553,10 +1610,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** The record of a raw {@code glAlphaFunc}, for the query fallback when no backend mirror exists. */
     public static void noteAlphaFunc(int func, float reference) {
+        if (Float.isNaN(reference)) {
+            return;
+        }
         DirectGlCaptureEntry entry = installed;
         if (entry != null) {
             entry.attribAlphaFunc = func;
-            entry.attribAlphaReference = reference;
+            entry.attribAlphaReference = Math.max(0.0f, Math.min(1.0f, reference));
         }
     }
 

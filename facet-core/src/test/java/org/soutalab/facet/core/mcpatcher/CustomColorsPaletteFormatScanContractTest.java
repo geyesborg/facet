@@ -56,4 +56,13 @@ class CustomColorsPaletteFormatScanContractTest {
                 McPatcherProperties.parse("palette.format= Vanilla \n"));
         assertEquals("vanilla", colors.paletteFormat());
     }
+
+    @Test
+    void sameLengthNearMissesStillMiss() {
+        assertNull(CustomColors.parsePaletteFormat("vanillx"));
+        assertNull(CustomColors.parsePaletteFormat("grix"));
+        assertNull(CustomColors.parsePaletteFormat("  VANILLX  "));
+        assertSame("grid", CustomColors.parsePaletteFormat(" grid "));
+    }
+
 }

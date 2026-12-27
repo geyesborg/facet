@@ -142,9 +142,10 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 		// compiling a regex split per directive: the ASCII whitespace
 		// set above is exactly the split's \\s set, so the factors are
 		// the maximal non-whitespace runs, in order. Only the four kept
-		// factors are substringed; a wrong count substrings none. The
-		// empty/all-whitespace value still reports one factor, as the
-		// stripped split of "" did, and Unicode/control padding stays
+		// factors are matched from their bounds; a wrong count matches
+		// none. The empty/all-whitespace value still reports one
+		// factor, as the stripped split of "" did, and
+		// Unicode/control padding stays
 		// inside its token and warn-and-drops as before.
 		int count = 0;
 		int start0 = -1, end0 = -1, start1 = -1, end1 = -1;
@@ -176,26 +177,31 @@ record BufferBlendDirective(String key, String value, String program, BufferBlen
 			return null;
 		}
 
-		int srcRgb = factorId(key, value.substring(start0, end0));
+		int srcRgb = factorId(key, value, start0, end0);
 		if (srcRgb == UNKNOWN_FACTOR) {
 			return null;
 		}
-		int dstRgb = factorId(key, value.substring(start1, end1));
+		int dstRgb = factorId(key, value, start1, end1);
 		if (dstRgb == UNKNOWN_FACTOR) {
 			return null;
 		}
-		int srcAlpha = factorId(key, value.substring(start2, end2));
+		int srcAlpha = factorId(key, value, start2, end2);
 		if (srcAlpha == UNKNOWN_FACTOR) {
 			return null;
 		}
-		int dstAlpha = factorId(key, value.substring(start3, end3));
+		int dstAlpha = factorId(key, value, start3, end3);
 		return dstAlpha == UNKNOWN_FACTOR ? null : new GlBlendState(srcRgb, dstRgb, srcAlpha, dstAlpha);
 	}
 
-	private static int factorId(String key, String name) {
-		BlendModeFunction factor = BlendModeFunction.fromString(name).orElse(null);
+	private static int factorId(String key, String value, int start, int end) {
+		// Matched from bounds in the value: the factor run was already
+		// scanned in place, so copying it out solely for the lookup
+		// paid four substrings per directive. The name is cut out
+		// only for the unknown-factor warning.
+		BlendModeFunction factor = BlendModeFunction.fromString(value, start, end).orElse(null);
 		if (factor == null) {
-			ShaderLogger.LOGGER.warn("Dropping blend directive '{}': unknown factor '{}'", key, name);
+			ShaderLogger.LOGGER.warn("Dropping blend directive '{}': unknown factor '{}'",
+					key, value.substring(start, end));
 			return UNKNOWN_FACTOR;
 		}
 		return factor.getGlId();

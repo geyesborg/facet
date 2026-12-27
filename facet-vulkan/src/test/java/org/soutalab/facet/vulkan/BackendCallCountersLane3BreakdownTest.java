@@ -59,6 +59,32 @@ class BackendCallCountersLane3BreakdownTest {
     }
 
     @Test
+    void precomputedLabelsMatchTheDerivedForms() {
+        // The labels are built once at class init from the same expressions
+        // the report paths used to evaluate per call; pin every op's exact
+        // breakdown label and sink key so a label change cannot slip in
+        // silently, and check format() prints them in ordinal order.
+        String[] expectedLabels = {
+                "texture", "buffer", "framebuffer", "shader", "draw", "dispatch", "barrier"};
+        String[] expectedSinkKeys = {
+                " sinkTexture", " sinkBuffer", " sinkFramebuffer", " sinkShader",
+                " sinkDraw", " sinkDispatch", " sinkBarrier"};
+        assertEquals(expectedLabels.length, BackendCallCounters.Lane3Op.values().length);
+        for (BackendCallCounters.Lane3Op op : BackendCallCounters.Lane3Op.values()) {
+            assertEquals(expectedLabels[op.ordinal()], BackendCallCounters.lane3OpLabel(op));
+            assertEquals(expectedSinkKeys[op.ordinal()], BackendCallCounters.lane3SinkKey(op));
+        }
+        String line = BackendCallCounters.format();
+        int at = line.indexOf("lane3Ops=[");
+        assertTrue(at >= 0, line);
+        for (String label : expectedLabels) {
+            int next = line.indexOf(label + "=", at);
+            assertTrue(next > at, line);
+            at = next;
+        }
+    }
+
+    @Test
     void formatCarriesTheBreakdown() {
         String line = BackendCallCounters.format();
         assertTrue(line.contains("lane3Ops=[texture="), line);

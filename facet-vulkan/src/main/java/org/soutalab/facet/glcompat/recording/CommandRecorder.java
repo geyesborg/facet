@@ -72,6 +72,14 @@ public final class CommandRecorder {
         track(() -> buffer.writeDisable(cap));
     }
 
+    public void recordEnablei(int cap, int index) {
+        track(() -> buffer.writeEnablei(cap, index));
+    }
+
+    public void recordDisablei(int cap, int index) {
+        track(() -> buffer.writeDisablei(cap, index));
+    }
+
     public void recordClear(int mask) {
         track(() -> buffer.writeClear(mask));
     }
@@ -104,6 +112,10 @@ public final class CommandRecorder {
         track(() -> buffer.writeColorMask(r, g, b, a));
     }
 
+    public void recordColorMaski(int index, boolean r, boolean g, boolean b, boolean a) {
+        track(() -> buffer.writeColorMaski(index, r, g, b, a));
+    }
+
     public void recordDepthMask(boolean flag) {
         track(() -> buffer.writeDepthMask(flag));
     }
@@ -118,6 +130,10 @@ public final class CommandRecorder {
 
     public void recordBlendFunc(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
         track(() -> buffer.writeBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha));
+    }
+
+    public void recordBlendFuncSeparatei(int buf, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        track(() -> buffer.writeBlendFuncSeparatei(buf, srcRgb, dstRgb, srcAlpha, dstAlpha));
     }
 
     public void recordBlendEquationSeparatei(int buf, int modeRgb, int modeAlpha) {

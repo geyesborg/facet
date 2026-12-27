@@ -1641,6 +1641,47 @@ public final class ForgeSectionScanner {
     }
 
     /**
+     * Releases every world- or chunk-derived reference held by the scanner's reusable
+     * working set: the gathered neighbourhood ({@link #CHUNKS}, {@link #STORAGES},
+     * {@link #SKY_LIGHT_DATA}, {@link #BLOCK_LIGHT_DATA} and their presence flags), the
+     * column tint cache and its world/table/tick key, the fill's last-cell state and
+     * fingerprint scratch, and the warm-capture palette scratch. The driver's fill and
+     * raw-capture passes otherwise leave these populated until the next fill, which
+     * would pin an unloaded world's chunks through {@code Chunk.world}.
+     * <p>
+     * The working set is render-thread owned: fills and raw captures run only from the
+     * driver's render-thread setup pass. The worker-side unpack path uses only
+     * {@link #WORKER_SCRATCH} (per-thread primitive tint keys/values and a mutable
+     * position, none retaining a world, chunk, or storage), so this boundary reset does
+     * not race worker builds still draining for the retired world.
+     */
+    public static void resetWorldState() {
+        clearWarmPaletteScratch();
+        clearTintCache();
+        lastTintCacheWorld = null;
+        lastTintCacheTable = null;
+        lastTintCacheTick = Long.MIN_VALUE;
+        lastFillFingerprint = 0;
+        lastState = null;
+        lastStateId = 0;
+        lastStateDynamic = false;
+        FILL_PILLARS.clear();
+        for (int cx = 0; cx < 3; cx++) {
+            for (int cz = 0; cz < 3; cz++) {
+                CHUNKS[cx][cz] = null;
+                CHUNK_PRESENT[cx][cz] = false;
+                for (int sy = 0; sy < 3; sy++) {
+                    STORAGES[cx][cz][sy] = null;
+                    STORAGE_EMPTY[cx][cz][sy] = true;
+                    SKY_LIGHT_DATA[cx][cz][sy] = null;
+                    BLOCK_LIGHT_DATA[cx][cz][sy] = null;
+                    STORAGE_PRESENT[cx][cz][sy] = false;
+                }
+            }
+        }
+    }
+
+    /**
      * One tinted cell's colour. A column-cacheable state resolves at most once per
      * (column, state, tint index) per fill through the open-addressed scratch: the probe walks
      * from the key's home slot, a full walk without a hit or an empty slot resolves
