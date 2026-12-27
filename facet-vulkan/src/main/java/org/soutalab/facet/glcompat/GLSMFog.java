@@ -38,6 +38,20 @@ public final class GLSMFog {
 
     public static void glFog(int pname, FloatBuffer param) {
         rejectExitCapture();
+        // A non-finite fog colour is refused before recording, the shared
+        // ImmediateFogState.validColor rule the other two fog stores apply
+        // (#3491): this cache store kept the NaN/Infinity tuple, answered
+        // it back to GL_FOG_COLOR readers and bumped the fragment
+        // generation while those stores kept the previous colour. A short
+        // buffer keeps the existing path (recorded, read only when
+        // executing).
+        if (pname == GL11.GL_FOG_COLOR && param.remaining() >= 4) {
+            final int base = param.position();
+            if (!ImmediateFogState.validColor(
+                    param.get(base), param.get(base + 1), param.get(base + 2), param.get(base + 3))) {
+                return;
+            }
+        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordFog(pname, param);
@@ -226,6 +240,10 @@ public final class GLSMFog {
 
     public static void fogColor(float red, float green, float blue, float alpha) {
         rejectExitCapture();
+        // Same non-finite refusal as the buffer form above.
+        if (!ImmediateFogState.validColor(red, green, blue, alpha)) {
+            return;
+        }
             final boolean caching = isCachingEnabled();
             if (BYPASS_CACHE || !caching || red != ctx().fogState.getFogColor().x || green != ctx().fogState.getFogColor().y || blue != ctx().fogState.getFogColor().z || alpha != ctx().fogState.getFogAlpha()) {
                 beforeUncapturedStateChange();
