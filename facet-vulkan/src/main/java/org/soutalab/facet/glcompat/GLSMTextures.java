@@ -263,16 +263,21 @@ public final class GLSMTextures {
     }
 
     /**
-     * Shared active-texture tail: record, COMPILE early-out, then switch when
-     * bypassing, not caching, or the unit actually changes. The current unit
-     * and the stack to modify are suppliers so each spelling reads them where
-     * it originally did.
+     * Shared active-texture tail: record, COMPILE early-out, validate the unit
+     * enum, then switch when bypassing, not caching, or the unit actually
+     * changes. The current unit and the stack to modify are suppliers so each
+     * spelling reads them where it originally did.
      */
     private static void switchActiveTextureUnit(int texture, java.util.function.IntSupplier currentUnit,
-                                                java.util.function.Supplier<IntegerStateStack> unitStack) {
+                                                java.util.function.Supplier<IntegerStateStack> unitStack,
+                                                String function) {
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordActiveTexture(texture));
         if (mode == RecordMode.COMPILE) return;
         final int newTexture = texture - GL13.GL_TEXTURE0;
+        if (!isValidTextureUnit(newTexture, texture, function)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || currentUnit.getAsInt() != newTexture) {
             if (caching) mod(unitStack.get()).setValue(newTexture);
@@ -359,7 +364,8 @@ public final class GLSMTextures {
     public static void glActiveTexture(int texture) {
         final GLContextState glCtx = ctx();
         glCtx.exitCapture.write(ExitStateCapture.ACTIVE_UNIT);
-        switchActiveTextureUnit(texture, () -> glCtx.activeTextureUnit.getValue(), () -> glCtx.activeTextureUnit);
+        switchActiveTextureUnit(texture, () -> glCtx.activeTextureUnit.getValue(),
+                () -> glCtx.activeTextureUnit, "glActiveTexture");
     }
 
     public static void glClientActiveTexture(int texture) {
@@ -381,14 +387,19 @@ public final class GLSMTextures {
      */
     public static void glBindTexture(int target, int texture) {
         org.soutalab.facet.vulkan.CaptureUploadContext.facet$bindCensus("glsm", target, texture);
-        if (TextureTargets.isProxyTarget(target)) return;
-        final GLContextState glCtx = ctx();
-        recordExitTextureBind(glCtx, target, glCtx.activeTextureUnit.getValue());
+        // Record first so a compiling display list carries the call and replays its guard;
+        // GL_COMPILE returns before the refusal can record an error.
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordBindTexture(target, texture));
         if (mode == RecordMode.COMPILE) return;
+        if (TextureTargets.isProxyTarget(target)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         // Rebinding a deferred-delete texture rescues it (Mesa/compat-profile behavior)
         final long claim = GLSMTextureLifetime.claimForBind(texture, target);
         if (claim == GLSMTextureLifetime.BIND_REJECTED) return;
+        final GLContextState glCtx = ctx();
+        recordExitTextureBind(glCtx, target, glCtx.activeTextureUnit.getValue());
         if (texture > 0) {
             TextureInfoCache.INSTANCE.getInfo(texture).setTarget(target);
         }
@@ -398,6 +409,17 @@ public final class GLSMTextures {
             return;
         }
         bindTextureCached(glCtx, target, texture, claim);
+    }
+
+    /**
+     * Whether {@link #glBindTexture(int, int)} accepts the bind: proxy targets are refused
+     * with GL_INVALID_ENUM and a deferred-delete name claimed for another target is dropped.
+     * The raw and capture routes consult this before mirroring a bind into the Lane 2
+     * ledgers; the query changes no lifetime state.
+     */
+    public static boolean acceptsTextureBind(int target, int texture) {
+        return !TextureTargets.isProxyTarget(target)
+                && !GLSMTextureLifetime.rejectsBind(texture, target);
     }
 
     /** Reports a 2D bind to the pipeline host; other targets stay outside the fixed-function texture model. */
@@ -919,7 +941,8 @@ public final class GLSMTextures {
         }
 
     public static void glActiveTextureARB(int texture) {
-            switchActiveTextureUnit(texture, GLSMTextures::getActiveTextureUnit, () -> ctx().activeTextureUnit);
+            switchActiveTextureUnit(texture, GLSMTextures::getActiveTextureUnit,
+                    () -> ctx().activeTextureUnit, "glActiveTextureARB");
         }
 
     public static int glCreateTextures(int target) {
@@ -1218,6 +1241,12 @@ public final class GLSMTextures {
             glBindTexture(target, texture);
             glActiveTexture(GL13.GL_TEXTURE0 + saved);
         }
+    }
+
+    /** {@return whether {@code texture} names a texture unit this state machine holds}. */
+    public static boolean isValidTextureUnit(int texture) {
+        final int unit = texture - GL13.GL_TEXTURE0;
+        return unit >= 0 && unit < GLStateManager.MAX_TEXTURE_UNITS;
     }
 
     private static boolean isValidTextureUnit(int unit, int rawEnum, String function) {
