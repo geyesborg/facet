@@ -24,6 +24,7 @@ import org.soutalab.facet.shader.stareval.function.FunctionReturn;
 import org.soutalab.facet.shader.stareval.function.Type;
 
 import java.lang.foreign.MemorySegment;
+import java.util.Objects;
 
 public abstract class CachedUniform implements VariableExpression {
     private final String name;
@@ -42,6 +43,18 @@ public abstract class CachedUniform implements VariableExpression {
     }
 
     public static CachedUniform forExpression(String name, Type type, Expression expression, FunctionContext context) {
+        // The supplier below captures expression and context and only
+        // dereferences them when the uniform first updates, and type
+        // is dereferenced by the dispatch
+        // itself, so a null in any of the three failed unnamed - and
+        // the caller's catch logs only the exception message, which
+        // for a bare NullPointerException names neither the uniform
+        // nor the missing piece. The only production caller,
+        // CustomUniforms, passes the declared type, the resolved
+        // expression and itself. Refuse a null by name instead.
+        Objects.requireNonNull(type, "type for cached uniform " + name);
+        Objects.requireNonNull(expression, "expression for cached uniform " + name);
+        Objects.requireNonNull(context, "context for cached uniform " + name);
         final FunctionReturn held = new FunctionReturn();
         final UniformUpdateFrequency frequency = UniformUpdateFrequency.CUSTOM;
         if (type.equals(Type.Boolean)) {
