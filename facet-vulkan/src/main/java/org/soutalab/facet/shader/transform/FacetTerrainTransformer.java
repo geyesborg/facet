@@ -15,15 +15,8 @@ import org.taumc.glsl.Transformer;
 
 import java.util.HashMap;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 public final class FacetTerrainTransformer {
-
-    private static final Pattern MC_ENTITY_PATTERN = Pattern.compile("\\bmc_Entity\\b");
-    private static final Pattern NORMAL_PATTERN = Pattern.compile("\\b(?:gl_Normal|vaNormal|iris_Normal)\\b");
-    private static final Pattern TANGENT_PATTERN = Pattern.compile("\\bat_tangent\\b");
-    private static final Pattern MID_TEX_PATTERN = Pattern.compile("\\b(?:mc_midTexCoord|gl_MultiTexCoord3)\\b");
-    private static final Pattern MID_BLOCK_PATTERN = Pattern.compile("\\bat_midBlock\\b");
 
     private FacetTerrainTransformer() {
     }
@@ -36,23 +29,49 @@ public final class FacetTerrainTransformer {
         if (vertexSource == null || vertexSource.isEmpty()) {
             return TerrainVertexRequirements.NONE;
         }
-        // Each pattern requires one of its attribute-name literals, so a source
-        // without that literal cannot match: skip the full-source regex scan.
-        // When a literal is present the original word-boundary pattern decides.
-        boolean mcEntity = vertexSource.contains("mc_Entity")
-                && MC_ENTITY_PATTERN.matcher(vertexSource).find();
-        boolean normal = (vertexSource.contains("gl_Normal")
-                || vertexSource.contains("vaNormal")
-                || vertexSource.contains("iris_Normal"))
-                && NORMAL_PATTERN.matcher(vertexSource).find();
-        boolean tangent = vertexSource.contains("at_tangent")
-                && TANGENT_PATTERN.matcher(vertexSource).find();
-        boolean midTexCoord = (vertexSource.contains("mc_midTexCoord")
-                || vertexSource.contains("gl_MultiTexCoord3"))
-                && MID_TEX_PATTERN.matcher(vertexSource).find();
-        boolean midBlock = vertexSource.contains("at_midBlock")
-                && MID_BLOCK_PATTERN.matcher(vertexSource).find();
+        // Per-name indexOf plus a word-boundary verify instead of contains
+        // guards plus regex finds, and instead of a whole-source token scan:
+        // batch benchmarking (seats 376-425) showed the token scan slower
+        // than the old guards when names are absent or some are present,
+        // because it always walks every character. indexOf keeps the JDK's
+        // vectorized rejection of absent names, and the boundary check is
+        // exactly the old patterns' ruling: each name starts and ends with a
+        // word character, so before/after not [A-Za-z0-9_] is regex \\b for
+        // these names, and a longer identifier containing the name (for
+        // example mc_EntityCount or _mc_Entity) never counts.
+        boolean mcEntity = hasWord(vertexSource, "mc_Entity");
+        boolean normal = hasWord(vertexSource, "gl_Normal")
+                || hasWord(vertexSource, "vaNormal")
+                || hasWord(vertexSource, "iris_Normal");
+        boolean tangent = hasWord(vertexSource, "at_tangent");
+        boolean midTexCoord = hasWord(vertexSource, "mc_midTexCoord")
+                || hasWord(vertexSource, "gl_MultiTexCoord3");
+        boolean midBlock = hasWord(vertexSource, "at_midBlock");
+        if (!mcEntity && !normal && !tangent && !midTexCoord && !midBlock) {
+            return TerrainVertexRequirements.NONE;
+        }
         return new TerrainVertexRequirements(mcEntity, normal, tangent, midTexCoord, midBlock);
+    }
+
+    private static boolean hasWord(String source, String name) {
+        int from = 0;
+        while (true) {
+            int at = source.indexOf(name, from);
+            if (at < 0) {
+                return false;
+            }
+            int end = at + name.length();
+            boolean beforeOk = at == 0 || !isWordChar(source.charAt(at - 1));
+            boolean afterOk = end == source.length() || !isWordChar(source.charAt(end));
+            if (beforeOk && afterOk) {
+                return true;
+            }
+            from = at + 1;
+        }
+    }
+
+    private static boolean isWordChar(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
     }
 
     /**
