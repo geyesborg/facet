@@ -22,9 +22,11 @@ import org.soutalab.facet.vulkan.GlsmAttribStacks;
  * ignored silently, the GLSM server pair let IllegalStateException escape
  * the GL call, and the capture route only counted the refusal in its
  * census, so glGetError reported GL_NO_ERROR for calls GL errors on. A
- * pop compiled into a display list records nothing at compile time and
+ * pop compiled into a display list records no error at compile time and
  * errors when replay executes it against an empty stack; under
- * compile-and-execute it errors at once and is not recorded for replay.
+ * compile-and-execute the call is recorded first and errors at once, so
+ * replay errors again and a refused push followed by a pop replays at
+ * the same depth it executed at.
  */
 final class GLSMAttribStackRefusalErrorContractTest {
 
@@ -239,15 +241,57 @@ final class GLSMAttribStackRefusalErrorContractTest {
                 "replaying the pop against an empty stack records GL_STACK_UNDERFLOW");
         assertEquals(0, GLSMAttribStack.getAttribDepth(), "replay leaves the depth unchanged");
 
-        // Compile-and-execute errors at once, and records nothing for replay.
+        // Compile-and-execute records the pop first, then errors at once;
+        // replay re-enters the guard and errors again.
         DisplayListManager.glNewList(LIST_ID, GL_COMPILE_AND_EXECUTE);
         GLSMAttribStack.glPopAttrib();
         assertEquals(GL11.GL_STACK_UNDERFLOW, DirectGlExecutor.EXECUTOR.getError(),
                 "a refused pop under compile-and-execute records GL_STACK_UNDERFLOW at once");
         DisplayListManager.glEndList();
         DisplayListManager.glCallList(LIST_ID);
-        assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
-                "the refused pop was not recorded for replay");
+        assertEquals(GL11.GL_STACK_UNDERFLOW, DirectGlExecutor.EXECUTOR.getError(),
+                "the refused pop was recorded, so replay errors again");
         assertEquals(0, GLSMAttribStack.getAttribDepth(), "replay still leaves the depth unchanged");
+    }
+
+    @Test
+    void compileAndExecuteRefusedPushThenPopReplaysAtTheSameDepth() {
+        assertEquals(0, GLSMAttribStack.getAttribDepth(),
+                "the GLSM attribute stack starts empty");
+        try {
+            while (GLSMAttribStack.getAttribDepth() < GLStateManager.MAX_ATTRIB_STACK_DEPTH) {
+                GLSMAttribStack.glPushAttrib(0);
+            }
+            DirectGlExecutor.EXECUTOR.getError();
+            int full = GLStateManager.MAX_ATTRIB_STACK_DEPTH;
+
+            // The push is refused live but must still be recorded: omitting
+            // it while recording the pop makes replay pop an extra level.
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE_AND_EXECUTE);
+            GLSMAttribStack.glPushAttrib(GL11.GL_ENABLE_BIT);
+            assertEquals(GL11.GL_STACK_OVERFLOW, DirectGlExecutor.EXECUTOR.getError(),
+                    "a refused push under compile-and-execute records GL_STACK_OVERFLOW at once");
+            assertEquals(full, GLSMAttribStack.getAttribDepth(),
+                    "the refused push leaves the live depth unchanged");
+            GLSMAttribStack.glPopAttrib();
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "the following pop executes without error");
+            DisplayListManager.glEndList();
+            assertEquals(full - 1, GLSMAttribStack.getAttribDepth(),
+                    "compile-and-execute ends one level below full");
+
+            DisplayListManager.glCallList(LIST_ID);
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "replay pushes back to full, then pops, with no error");
+            assertEquals(full - 1, GLSMAttribStack.getAttribDepth(),
+                    "replay ends at the same depth compile-and-execute did");
+        } finally {
+            while (GLSMAttribStack.getAttribDepth() > 0) {
+                GLSMAttribStack.glPopAttrib();
+            }
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+        assertEquals(0, GLSMAttribStack.getAttribDepth(),
+                "the replay leg restores the starting depth");
     }
 }

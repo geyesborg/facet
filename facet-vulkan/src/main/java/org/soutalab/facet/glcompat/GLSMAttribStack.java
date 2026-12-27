@@ -97,19 +97,20 @@ public final class GLSMAttribStack {
     }
 
     public static void glPushAttrib(int mask) {
-        // A push on a full attribute stack is GL_STACK_OVERFLOW with the
-        // stack unchanged. pushStateLive threw IllegalStateException out
-        // of the GL call instead, after the debug group opened. The check
-        // sits before recording and the group, so no state moves; while
-        // merely compiling a display list the push is recorded and errors
-        // only if replay executes it against a full stack, and under
-        // compile-and-execute it errors at once and records nothing.
-        if (DisplayListManager.getRecordMode() != RecordMode.COMPILE
-                && ctx().attribDepth >= MAX_ATTRIB_STACK_DEPTH) {
-            EXECUTOR.recordError(GL11.GL_STACK_OVERFLOW);
+        // Record first, then validate (the #6947 convention): compiling
+        // records the push with no error, replay re-enters here and
+        // errors against a full stack, and compile-and-execute both
+        // records and errors at once. Guarding before recording dropped
+        // a refused push from the list while a following pop was
+        // recorded, so replay popped an extra level. The guard still
+        // sits before the debug group and any state mutation, so a
+        // refused push is GL_STACK_OVERFLOW with the stack unchanged
+        // instead of pushStateLive throwing out of the GL call.
+        if (compileOnly(() -> DisplayListManager.recordPushAttrib(mask))) {
             return;
         }
-        if (compileOnly(() -> DisplayListManager.recordPushAttrib(mask))) {
+        if (ctx().attribDepth >= MAX_ATTRIB_STACK_DEPTH) {
+            EXECUTOR.recordError(GL11.GL_STACK_OVERFLOW);
             return;
         }
         GLDebug.pushGroup("pushState");
@@ -117,18 +118,19 @@ public final class GLSMAttribStack {
     }
 
     public static void glPopAttrib() {
-        // A pop on an empty attribute stack is GL_STACK_UNDERFLOW with
-        // nothing restored. popState threw IllegalStateException out of
-        // the GL call instead, after the debug group closed. As with the
-        // push check above, compiling records the pop and replay errors
-        // against an empty stack; compile-and-execute errors at once and
-        // records nothing, and poppingAttributes never flips.
-        if (DisplayListManager.getRecordMode() != RecordMode.COMPILE
-                && ctx().attribDepth <= 0) {
-            EXECUTOR.recordError(GL11.GL_STACK_UNDERFLOW);
+        // Record first, then validate, as with the push above:
+        // compiling records the pop with no error, replay re-enters
+        // here and errors against an empty stack, and
+        // compile-and-execute both records and errors at once. The
+        // guard still sits before the debug group and any state
+        // mutation, so a refused pop is GL_STACK_UNDERFLOW with
+        // nothing restored and poppingAttributes never flipping,
+        // instead of popState throwing out of the GL call.
+        if (compileOnly(DisplayListManager::recordPopAttrib)) {
             return;
         }
-        if (compileOnly(DisplayListManager::recordPopAttrib)) {
+        if (ctx().attribDepth <= 0) {
+            EXECUTOR.recordError(GL11.GL_STACK_UNDERFLOW);
             return;
         }
         GLDebug.popGroup();
