@@ -201,6 +201,50 @@ class FixedNameColormapContractTest {
     }
 
     @Test
+    void declaredPaletteSpellingsConsumeCanonicalColormapPaths() throws IOException {
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/minecraft/mcpatcher/color.properties",
+                text("grass.palette=./colormap/custom.png\n"
+                        + "foliage.palette=colormap\\\\custom2.png\n"
+                        + "water.palette=colormap//custom3.png\n"));
+        pack.put("assets/minecraft/mcpatcher/colormap/custom.png", text(""));
+        pack.put("assets/minecraft/mcpatcher/colormap/custom2.png", text(""));
+        pack.put("assets/minecraft/mcpatcher/colormap/custom3.png", text(""));
+
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+
+        CustomColors colors = r.index().customColors();
+        assertNotNull(colors);
+        assertEquals("./colormap/custom.png",
+                colors.palettePath(CustomColors.Channel.GRASS),
+                "the declaration is kept exactly as written");
+        assertEquals("colormap\\custom2.png",
+                colors.palettePath(CustomColors.Channel.FOLIAGE));
+        assertEquals("colormap//custom3.png",
+                colors.palettePath(CustomColors.Channel.WATER));
+        assertTrue(r.unsupported().isEmpty(),
+                () -> "normalised declared palettes are consumed: " + r.unsupported());
+    }
+
+    @Test
+    void deeperColorPropertiesDecoyDoesNotDisplaceRootPalette() throws IOException {
+        Map<String, byte[]> pack = new HashMap<>();
+        pack.put("assets/aaa/mcpatcher/ctm/color.properties",
+                text("matchBlocks=stone\n"));
+        pack.put("assets/minecraft/mcpatcher/color.properties",
+                text("grass.palette=colormap/custom.png\n"));
+        pack.put("assets/minecraft/mcpatcher/colormap/custom.png", text(""));
+
+        McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(pack));
+
+        assertNotNull(r.index().customColors());
+        assertEquals("colormap/custom.png",
+                r.index().customColors().palettePath(CustomColors.Channel.GRASS));
+        assertTrue(r.unsupported().isEmpty(),
+                () -> "the root color.properties's palette is consumed: " + r.unsupported());
+    }
+
+    @Test
     void packsWithoutColormapsAreUnchanged() throws IOException {
         Map<String, byte[]> declared = new HashMap<>();
         declared.put("assets/minecraft/optifine/color.properties", text("grass=112233\n"));

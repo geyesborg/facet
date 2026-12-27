@@ -31,6 +31,7 @@ import org.soutalab.facet.core.mcpatcher.CitArmorTextures;
 import org.soutalab.facet.core.mcpatcher.CitMatcher;
 import org.soutalab.facet.core.mcpatcher.CitRule;
 import org.soutalab.facet.core.mcpatcher.Colormap;
+import org.soutalab.facet.core.mcpatcher.ColorPropertiesPaths;
 import org.soutalab.facet.core.mcpatcher.CustomColors;
 import org.soutalab.facet.core.mcpatcher.McPatcherPackIndex;
 import org.soutalab.facet.core.mcpatcher.MobPackScanner;
@@ -99,20 +100,15 @@ public final class McPatcherRuntime {
         if (colors == null || source == null) {
             return;
         }
-        String colorDir = null;
-        for (String path : index.scannedProperties()) {
-            if (path.endsWith("/color.properties")) {
-                colorDir = path.substring(0, path.length() - "color.properties".length());
-                break;
-            }
-        }
+        String colorDir = ColorPropertiesPaths.colorPropertiesDirectory(index.scannedProperties());
         for (CustomColors.Channel channel : CustomColors.Channel.values()) {
             // A declared palette is relative to color.properties and
             // wins; the fixed-name colormap/<channel>.png is a full
             // pack path and needs no color.properties at all.
             String declared = colors.palettePath(channel);
-            String palette = declared != null && colorDir != null
-                    ? colorDir + declared
+            String normalized = ColorPropertiesPaths.normalizePalettePath(declared);
+            String palette = normalized != null && colorDir != null
+                    ? colorDir + normalized
                     : colors.fixedNamePalettePath(channel);
             if (palette == null) {
                 continue;
@@ -135,6 +131,7 @@ public final class McPatcherRuntime {
             }
         }
     }
+
 
     /**
      * The {@code color.properties} keys the installed pack ships that
