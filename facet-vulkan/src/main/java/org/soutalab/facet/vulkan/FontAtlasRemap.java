@@ -20,6 +20,35 @@ public final class FontAtlasRemap {
     public final float vOffset;
 
     public FontAtlasRemap(int atlasTexture, float uScale, float uOffset, float vScale, float vOffset) {
+        // The transform is a page rectangle inside the atlas: each scale is
+        // the page's share of the atlas dimension and each offset the
+        // rectangle's origin in atlas UV space. The one producer divides
+        // positive page/atlas dimensions and non-negative origins, so a
+        // non-finite, zero or negative scale (or a non-finite offset) can
+        // only arrive by direct construction, and it froze unchecked: the
+        // registry keys runs by it and FontBatch rewrites every glyph UV
+        // through it, so a NaN offset or a collapsed/flipped scale
+        // silently poisoned or mirrored every glyph of the page instead of
+        // failing where the bad rectangle was built. The atlas name stays
+        // unguarded here: register() already refuses a non-positive or
+        // self-naming atlas by storing nothing, and its tests construct
+        // those shapes to pin that refusal.
+        if (!Float.isFinite(uScale) || uScale <= 0.0F) {
+            throw new IllegalArgumentException(
+                    "FontAtlasRemap uScale must be positive and finite: " + uScale);
+        }
+        if (!Float.isFinite(vScale) || vScale <= 0.0F) {
+            throw new IllegalArgumentException(
+                    "FontAtlasRemap vScale must be positive and finite: " + vScale);
+        }
+        if (!Float.isFinite(uOffset)) {
+            throw new IllegalArgumentException(
+                    "FontAtlasRemap uOffset must be finite: " + uOffset);
+        }
+        if (!Float.isFinite(vOffset)) {
+            throw new IllegalArgumentException(
+                    "FontAtlasRemap vOffset must be finite: " + vOffset);
+        }
         this.atlasTexture = atlasTexture;
         this.uScale = uScale;
         this.uOffset = uOffset;
