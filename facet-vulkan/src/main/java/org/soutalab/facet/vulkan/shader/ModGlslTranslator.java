@@ -767,7 +767,7 @@ public final class ModGlslTranslator {
         }
         Map<String, String> uniformBlockRenames = new LinkedHashMap<>();
         for (Declaration d : uniforms.values()) {
-            if (isSamplerType(d.type) || d.type.toLowerCase(java.util.Locale.ROOT).contains("image")
+            if (isSamplerType(d.type) || containsImageWord(d.type)
                     || !ioNames.contains(d.name)) {
                 continue;
             }
@@ -789,7 +789,7 @@ public final class ModGlslTranslator {
                 samplers.add(new SamplerBinding(glName(d.name), d.type, samplers.size(), Math.max(0, d.explicitBinding)));
                 continue;
             }
-            if (d.type.toLowerCase(java.util.Locale.ROOT).contains("image")) {
+            if (containsImageWord(d.type)) {
                 if (!isStorageImageType(d.type)) {
                     throw new IllegalArgumentException("image uniform " + d.name + " has unsupported image type "
                             + d.type);
@@ -1038,7 +1038,7 @@ public final class ModGlslTranslator {
         // Keyed by the member's GL name; the value is the name the block and the declaring stages use.
         Map<String, String> uniformBlockRenames = new LinkedHashMap<>();
         for (Declaration d : uniforms.values()) {
-            if (isSamplerType(d.type) || d.type.toLowerCase(java.util.Locale.ROOT).contains("image")
+            if (isSamplerType(d.type) || containsImageWord(d.type)
                     || !ioNames.contains(d.name)) {
                 continue;
             }
@@ -1071,7 +1071,7 @@ public final class ModGlslTranslator {
                 samplers.add(new SamplerBinding(glName(d.name), d.type, samplers.size(), Math.max(0, d.explicitBinding)));
                 continue;
             }
-            if (d.type.toLowerCase(java.util.Locale.ROOT).contains("image")) {
+            if (containsImageWord(d.type)) {
                 if (!isImageType(d.type)) {
                     // The rectangle family is the one image shape with no Vulkan
                     // counterpart at all; anything else outside the family is a
@@ -4968,6 +4968,35 @@ public final class ModGlslTranslator {
 
     private static boolean isSamplerType(String type) {
         return type.startsWith("sampler") || type.startsWith("isampler") || type.startsWith("usampler");
+    }
+
+    /**
+     * Whether a type name carries the word {@code image} in any ASCII
+     * case, read in place: the {@code toLowerCase(Locale.ROOT)} copy this
+     * replaces allocated a lowered twin of every uniform's type name on
+     * every program translation, only to search it for those five
+     * letters. The rulings are the copy's: a type token is a word
+     * character run, and no non-ASCII character lowers onto
+     * {@code i}, {@code m}, {@code a}, {@code g} or {@code e}, so the
+     * ASCII fold finds exactly the spellings the lowered copy did -
+     * {@code image2D} and {@code IMAGE2D} alike, both then judged by
+     * the exact image-type patterns beside this check.
+     */
+    private static boolean containsImageWord(String type) {
+        for (int i = 0; i + 5 <= type.length(); i++) {
+            if (asciiLower(type.charAt(i)) == 'i'
+                    && asciiLower(type.charAt(i + 1)) == 'm'
+                    && asciiLower(type.charAt(i + 2)) == 'a'
+                    && asciiLower(type.charAt(i + 3)) == 'g'
+                    && asciiLower(type.charAt(i + 4)) == 'e') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
     /**
