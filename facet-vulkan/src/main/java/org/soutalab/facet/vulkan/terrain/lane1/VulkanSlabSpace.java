@@ -45,6 +45,12 @@ public final class VulkanSlabSpace implements SlabSpace, AutoCloseable {
         return MemorySegment.ofAddress(address + offset).reinterpret(length);
     }
 
+    /** The mapped slab holds the stored bytes; read-back is the same direct view, no staging. */
+    @Override
+    public MemorySegment readSegment(long offset, long length) {
+        return segment(offset, length);
+    }
+
     @Override
     public long bufferHandle() {
         return buffer.buffer();
