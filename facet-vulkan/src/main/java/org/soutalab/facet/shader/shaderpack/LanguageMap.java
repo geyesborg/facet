@@ -105,7 +105,7 @@ public class LanguageMap {
 				Path path = langFile.path();
 				// Also note that OptiFine uses a property scheme for loading language entries to keep parity with other
 				// OptiFine features
-				final String currentFileName = asciiLowerCase(path.getFileName().toString());
+				final String currentFileName = asciiFileName(langFile.name(), langFile.lowerName());
 
 				if (!currentFileName.endsWith(".lang")) {
 					// This file lacks a .lang file extension and should be ignored.
@@ -252,6 +252,28 @@ public class LanguageMap {
 			return normalised.toString();
 		}
 		return start == 0 && end == language.length() ? language : language.substring(start, end);
+	}
+
+	/**
+	 * The ASCII-lowered filename, reusing the sort key where it already
+	 * is that string: for an ASCII-only name {@code toLowerCase(Locale.ROOT)}
+	 * folds exactly the letters {@link #asciiLowerCase} folds and leaves
+	 * every other character alone, so the precomputed lower-cased sort
+	 * key is the same ruling with no second copy (and no re-derived
+	 * filename). A name with any non-ASCII character keeps the original
+	 * ASCII-only lowering whole, so a Kelvin sign, dotted capital I or
+	 * capital A-umlaut still does not fold the way the sort key folded
+	 * it.
+	 */
+	// Package-private pure seat so the contract test judges the reuse
+	// against the pre-change lowering without a pack.
+	static String asciiFileName(String name, String lowerName) {
+		for (int i = 0; i < name.length(); i++) {
+			if (name.charAt(i) > 0x7f) {
+				return asciiLowerCase(name);
+			}
+		}
+		return lowerName;
 	}
 
 	/**
