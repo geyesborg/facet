@@ -140,6 +140,33 @@ public final class BackendCallCounters {
     private static final long[] lane3Ops = new long[Lane3Op.values().length];
     private static final long[] lane3BootOps = new long[Lane3Op.values().length];
 
+    // The per-op report labels, built once: opBreakdown and the periodic
+    // report used to clone Lane3Op.values() and re-derive every label with
+    // toLowerCase (and a substring for the sink keys) on every call. The
+    // label texts are the same expressions evaluated once at class init,
+    // so both lines print byte-identically; the arrays are never mutated
+    // after init, so nothing here can drift or need sync.
+    private static final String[] LANE3_OP_LABELS = new String[Lane3Op.values().length];
+    private static final String[] LANE3_SINK_KEYS = new String[Lane3Op.values().length];
+
+    static {
+        for (Lane3Op op : Lane3Op.values()) {
+            LANE3_OP_LABELS[op.ordinal()] = op.name().toLowerCase(java.util.Locale.ROOT);
+            LANE3_SINK_KEYS[op.ordinal()] = " sink" + op.name().charAt(0)
+                    + op.name().substring(1).toLowerCase(java.util.Locale.ROOT);
+        }
+    }
+
+    /** The breakdown label for {@code op} (its lowercased name), as printed by {@link #format()}. */
+    static String lane3OpLabel(Lane3Op op) {
+        return LANE3_OP_LABELS[op.ordinal()];
+    }
+
+    /** The periodic report's sink key for {@code op} (for example {@code " sinkTexture"}). */
+    static String lane3SinkKey(Lane3Op op) {
+        return LANE3_SINK_KEYS[op.ordinal()];
+    }
+
     /**
      * The boot window (frames 0-200: the title / load phase, before the first window report)
      * stays open until the first {@link #reportIfDue(long)} at or past frame 200. Sink calls
@@ -415,12 +442,11 @@ public final class BackendCallCounters {
 
     private static String opBreakdown(long[] counts) {
         StringBuilder out = new StringBuilder();
-        Lane3Op[] ops = Lane3Op.values();
-        for (int i = 0; i < ops.length; i++) {
+        for (int i = 0; i < LANE3_OP_LABELS.length; i++) {
             if (i > 0) {
                 out.append(' ');
             }
-            out.append(ops[i].name().toLowerCase(java.util.Locale.ROOT)).append('=').append(counts[i]);
+            out.append(LANE3_OP_LABELS[i]).append('=').append(counts[i]);
         }
         return out.toString();
     }
@@ -462,10 +488,8 @@ public final class BackendCallCounters {
                 + " lane2EmitNanos=" + (lane2EmitNanos - lastReportedLane2EmitNanos)
                 + " lane2EmitDrawNanos=" + (lane2EmitDrawNanos - lastReportedLane2EmitDrawNanos)
                 + " lane3Excursions=" + (lane3Excursions - lastReportedLane3Excursions));
-        Lane3Op[] ops = Lane3Op.values();
-        for (int i = 0; i < ops.length; i++) {
-            line.append(" sink").append(ops[i].name().charAt(0))
-                    .append(ops[i].name().substring(1).toLowerCase(java.util.Locale.ROOT))
+        for (int i = 0; i < LANE3_SINK_KEYS.length; i++) {
+            line.append(LANE3_SINK_KEYS[i])
                     .append('=').append(lane3Ops[i] - lastReportedLane3Ops[i]);
         }
         System.out.println(line);
