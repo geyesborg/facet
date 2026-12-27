@@ -94,6 +94,20 @@ public final class GLSMLighting {
     }
 
     /**
+     * Components a glGetMaterial pname carries; 0 for a pname the getter
+     * does not define. GL_AMBIENT_AND_DIFFUSE is a setter pname only, so
+     * it is 0 here even though {@link #materialParamComponents} counts it.
+     */
+    public static int materialQueryComponents(int pname) {
+        return switch (pname) {
+            case GL11.GL_AMBIENT, GL11.GL_DIFFUSE, GL11.GL_SPECULAR, GL11.GL_EMISSION -> 4;
+            case GL11.GL_COLOR_INDEXES -> 3;
+            case GL11.GL_SHININESS -> 1;
+            default -> 0;
+        };
+    }
+
+    /**
      * Records a refused lighting call's error before returning. Setter
      * guards sit after display-list recording (the GLSMDepthStencilAlpha /
      * GLSMRasterizer convention): a COMPILE-only call records the command
@@ -115,6 +129,44 @@ public final class GLSMLighting {
         EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
     }
 
+    /**
+     * Whether a glGetLight query is refused, recording its error: an
+     * invalid light or undefined pname is GL_INVALID_ENUM, a null output
+     * pointer with valid enums is GL_INVALID_VALUE (the enum refusal wins
+     * when both are wrong, as in the setter guards). Getters are
+     * immediate queries, so the error records unconditionally, including
+     * during GL_COMPILE, and a refused query writes nothing. The raw
+     * hint getters validate through here so every spelling converges.
+     */
+    public static boolean refuseLightQuery(int light, int pname, boolean pointerPresent) {
+        if (!validLight(light) || lightParamComponents(pname) == 0) {
+            recordRefusal();
+            return true;
+        }
+        if (!pointerPresent) {
+            recordShortBufferRefusal();
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * The glGetMaterial spelling of {@link #refuseLightQuery}: the getter
+     * faces are GL_FRONT/GL_BACK only (GL_FRONT_AND_BACK is a setter
+     * face), and GL_AMBIENT_AND_DIFFUSE is not a getter pname.
+     */
+    public static boolean refuseMaterialQuery(int face, int pname, boolean pointerPresent) {
+        if ((face != GL11.GL_FRONT && face != GL11.GL_BACK) || materialQueryComponents(pname) == 0) {
+            recordRefusal();
+            return true;
+        }
+        if (!pointerPresent) {
+            recordShortBufferRefusal();
+            return true;
+        }
+        return false;
+    }
+
     /** Whether {@code value} names a GL_LIGHT_MODEL_COLOR_CONTROL setting. */
     public static boolean validColorControl(int value) {
         return value == GL12.GL_SINGLE_COLOR || value == GL12.GL_SEPARATE_SPECULAR_COLOR;
@@ -132,9 +184,14 @@ public final class GLSMLighting {
     public static void glGetMaterial(int face, int pname, FloatBuffer params) {
         rejectExitCapture();
         // An invalid face (GL_FRONT_AND_BACK included: it is a setter face,
-        // not a getter face) is GL_INVALID_ENUM with the buffer untouched.
-        if (face != GL11.GL_FRONT && face != GL11.GL_BACK) {
-            recordRefusal();
+        // not a getter face) or undefined pname is GL_INVALID_ENUM, a null
+        // or short buffer GL_INVALID_VALUE, with the buffer untouched
+        // either way instead of a throw part-way through the write.
+        if (refuseMaterialQuery(face, pname, params != null)) {
+            return;
+        }
+        if (params.remaining() < materialQueryComponents(pname)) {
+            recordShortBufferRefusal();
             return;
         }
         final MaterialStateStack state = face == GL11.GL_FRONT ? ctx().frontMaterial : ctx().backMaterial;
@@ -151,8 +208,12 @@ public final class GLSMLighting {
     }
 
     public static void glGetMaterial(int face, int pname, IntBuffer params) {
-        if (face != GL11.GL_FRONT && face != GL11.GL_BACK) {
-            recordRefusal();
+        rejectExitCapture();
+        if (refuseMaterialQuery(face, pname, params != null)) {
+            return;
+        }
+        if (params.remaining() < materialQueryComponents(pname)) {
+            recordShortBufferRefusal();
             return;
         }
         final FloatBuffer scratch = ctx().queryScratch;
@@ -163,8 +224,11 @@ public final class GLSMLighting {
 
     public static void glGetLight(int light, int pname, FloatBuffer params) {
         rejectExitCapture();
-        if (!validLight(light)) {
-            recordRefusal();
+        if (refuseLightQuery(light, pname, params != null)) {
+            return;
+        }
+        if (params.remaining() < lightParamComponents(pname)) {
+            recordShortBufferRefusal();
             return;
         }
         final LightStateStack state = ctx().lightDataStates[light - GL11.GL_LIGHT0];
@@ -184,8 +248,12 @@ public final class GLSMLighting {
     }
 
     public static void glGetLight(int light, int pname, IntBuffer params) {
-        if (!validLight(light)) {
-            recordRefusal();
+        rejectExitCapture();
+        if (refuseLightQuery(light, pname, params != null)) {
+            return;
+        }
+        if (params.remaining() < lightParamComponents(pname)) {
+            recordShortBufferRefusal();
             return;
         }
         final FloatBuffer scratch = ctx().queryScratch;

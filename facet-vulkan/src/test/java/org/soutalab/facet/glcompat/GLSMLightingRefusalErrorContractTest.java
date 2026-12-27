@@ -137,6 +137,49 @@ final class GLSMLightingRefusalErrorContractTest {
         assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
                 "invalid int glGetLight light records GL_INVALID_ENUM");
         assertEquals(7, ints.get(0), "refused int getters leave the buffer untouched");
+        // GL_AMBIENT_AND_DIFFUSE is a setter pname, not a getter pname.
+        GLSMLighting.glGetMaterial(GL11.GL_FRONT, GL11.GL_AMBIENT_AND_DIFFUSE, floats);
+        assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                "glGetMaterial(GL_AMBIENT_AND_DIFFUSE) records GL_INVALID_ENUM");
+        GLSMLighting.glGetMaterial(GL11.GL_BACK, GL11.GL_AMBIENT_AND_DIFFUSE, ints);
+        assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                "int glGetMaterial(GL_AMBIENT_AND_DIFFUSE) records GL_INVALID_ENUM");
+        // Null and short output buffers refuse GL_INVALID_VALUE instead of
+        // throwing, and a short buffer is not partially written.
+        GLSMLighting.glGetLight(GL11.GL_LIGHT0, GL11.GL_AMBIENT, (FloatBuffer) null);
+        assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                "null glGetLight buffer records GL_INVALID_VALUE");
+        GLSMLighting.glGetMaterial(GL11.GL_FRONT, GL11.GL_SHININESS, (IntBuffer) null);
+        assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                "null glGetMaterial buffer records GL_INVALID_VALUE");
+        FloatBuffer shortFloats = FloatBuffer.wrap(new float[] {7.0f, 7.0f, 7.0f});
+        GLSMLighting.glGetLight(GL11.GL_LIGHT7, GL11.GL_POSITION, shortFloats);
+        assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                "glGetLight buffer short of 4 records GL_INVALID_VALUE");
+        IntBuffer shortInts = IntBuffer.wrap(new int[] {7, 7});
+        GLSMLighting.glGetMaterial(GL11.GL_BACK, GL11.GL_COLOR_INDEXES, shortInts);
+        assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                "glGetMaterial buffer short of 3 records GL_INVALID_VALUE");
+        for (int i = 0; i < 3; i++) {
+            assertEquals(7.0f, shortFloats.get(i), 1e-6f, "short-buffer refusal writes nothing");
+        }
+        assertEquals(7, shortInts.get(0), "short int-buffer refusal writes nothing");
+        assertEquals(7, shortInts.get(1), "short int-buffer refusal writes nothing");
+        // Enum refusal wins over a null buffer, both orders of wrongness.
+        GLSMLighting.glGetLight(GL11.GL_LIGHT0 + 8, GL11.GL_AMBIENT, (FloatBuffer) null);
+        assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                "invalid light with null buffer records GL_INVALID_ENUM");
+        GLSMLighting.glGetMaterial(GL11.GL_FRONT, BAD, (IntBuffer) null);
+        assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                "undefined pname with null buffer records GL_INVALID_ENUM");
+        // Valid boundary queries still answer and record no error:
+        // GL_LIGHT7, GL_BACK, a 1-component and a 3-component pname.
+        FloatBuffer one = FloatBuffer.allocate(1);
+        GLSMLighting.glGetLight(GL11.GL_LIGHT7, GL11.GL_SPOT_CUTOFF, one);
+        GLSMLighting.glGetMaterial(GL11.GL_BACK, GL11.GL_COLOR_INDEXES, FloatBuffer.allocate(3));
+        GLSMLighting.glGetMaterial(GL11.GL_FRONT, GL11.GL_SHININESS, IntBuffer.allocate(1));
+        assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                "valid getter boundaries record no error");
     }
 
     @Test
