@@ -5033,8 +5033,7 @@ public final class ModGlslTranslator {
     private static String lowerBuiltins(String source, List<Declaration> decls, boolean vertexStage) {
         String s = source;
         if (vertexStage) {
-            s = GL_VERTEX_ID_PATTERN.matcher(s).replaceAll("gl_VertexIndex");
-            s = GL_INSTANCE_ID_PATTERN.matcher(s).replaceAll("gl_InstanceIndex");
+            s = lowerVertexInstanceIds(s);
             s = FTRANSFORM_PATTERN.matcher(s).replaceAll(
                     // Expanded to the built-ins, not to their lowered names, so the two lowerings below declare them.
                     "(gl_ModelViewProjectionMatrix * gl_Vertex)");
@@ -5059,6 +5058,63 @@ public final class ModGlslTranslator {
             throw new IllegalArgumentException("built-in gl_" + leftover.group(1) + " is not lowered");
         }
         return s;
+    }
+
+    /**
+     * The vertex stage's two index built-ins renamed to their Vulkan
+     * spellings, exactly as the {@code \bgl_VertexID\b} and
+     * {@code \bgl_InstanceID\b} replaceAll scans ruled, in one
+     * candidate pass instead of two whole-source regex scans and the
+     * intermediate copy between them on every vertex translation. A
+     * candidate renames exactly when its ASCII flanks are not word
+     * characters, which is the patterns' word-boundary ruling, so
+     * longer identifiers containing a built-in stay untouched, and a
+     * source naming neither (or only longer identifiers) is returned
+     * as the same instance. A non-ASCII flank falls back to the
+     * original patterns, whose combining-mark boundary ruling is not
+     * the ASCII one.
+     */
+    private static String lowerVertexInstanceIds(String source) {
+        int nextVertex = source.indexOf("gl_VertexID");
+        int nextInstance = source.indexOf("gl_InstanceID");
+        if (nextVertex < 0 && nextInstance < 0) {
+            return source;
+        }
+        StringBuilder out = null;
+        int copied = 0;
+        while (nextVertex >= 0 || nextInstance >= 0) {
+            boolean vertex = nextInstance < 0
+                    || (nextVertex >= 0 && nextVertex < nextInstance);
+            int at = vertex ? nextVertex : nextInstance;
+            int end = at + (vertex ? 11 : 13);
+            if ((at > 0 && source.charAt(at - 1) > 127)
+                    || (end < source.length() && source.charAt(end) > 127)) {
+                return GL_INSTANCE_ID_PATTERN.matcher(
+                        GL_VERTEX_ID_PATTERN.matcher(source)
+                                .replaceAll("gl_VertexIndex"))
+                        .replaceAll("gl_InstanceIndex");
+            }
+            boolean standalone = (at == 0 || !isAsciiWordChar(source.charAt(at - 1)))
+                    && (end == source.length()
+                            || !isAsciiWordChar(source.charAt(end)));
+            if (standalone) {
+                if (out == null) {
+                    out = new StringBuilder(source.length() + 16);
+                }
+                out.append(source, copied, at)
+                        .append(vertex ? "gl_VertexIndex" : "gl_InstanceIndex");
+                copied = end;
+            }
+            if (vertex) {
+                nextVertex = source.indexOf("gl_VertexID", at + 1);
+            } else {
+                nextInstance = source.indexOf("gl_InstanceID", at + 1);
+            }
+        }
+        if (out == null) {
+            return source;
+        }
+        return out.append(source, copied, source.length()).toString();
     }
 
     /** A geometry stage's vertex emission call, rewritten onto the depth-remapping wrapper at emission. */
