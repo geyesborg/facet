@@ -144,6 +144,8 @@ public final class HudCacheRuntime {
      * elements this cycle never redrew into the front face.
      */
     private static boolean backFaceNeedsClear;
+    private static boolean cycleRedirected;
+    private static boolean passCaptureFailed;
     private static int lastGuiGroupCount;
     private static long passesCompleted;
     private static long framesHeaded;
@@ -926,6 +928,7 @@ public final class HudCacheRuntime {
             compositeSeat.worldStageReadback();
         }
         HudPassPartition.Range range = scheduler.beginFrame(Math.max(1, groupCountHint), null);
+        passCaptureFailed = false;
         passInFlight = range != null;
         currentRange = range;
         // Only the cycle's first capture window clears the back face: later windows load
@@ -935,6 +938,7 @@ public final class HudCacheRuntime {
         if (!passInFlight) {
             backFaceNeedsClear = false;
         } else if (range.startInclusive() == 0) {
+            cycleRedirected = false;
             backFaceNeedsClear = true;
         }
         return range;
@@ -951,6 +955,12 @@ public final class HudCacheRuntime {
             setRedirectToBackFace(false);
         }
         if (!enabled || scheduler == null || !passInFlight) {
+            return;
+        }
+        // An unwritten face may still contain pixels from two cycles ago.
+        // Allow empty early passes, but never publish a failed capture.
+        if (passCaptureFailed || (cycleRedirected && backFaceNeedsClear && scheduler.lastPass())) {
+            abandonFramePass();
             return;
         }
         passInFlight = false;
@@ -1039,6 +1049,7 @@ public final class HudCacheRuntime {
         if (next == redirectActive) {
             return;
         }
+        cycleRedirected |= next;
         redirectActive = next;
         redirectTransitions++;
         compositeSeat.setHudCacheRedirect(next);
@@ -1104,6 +1115,7 @@ public final class HudCacheRuntime {
         out.backFace = HudCacheTarget.BACK;
         out.needsClear = false;
         if (!enabled || width <= 0 || height <= 0) {
+            passCaptureFailed |= cycleRedirected && passInFlight;
             return false;
         }
         ensureTarget(width, height);
@@ -1111,11 +1123,13 @@ public final class HudCacheRuntime {
         if (current == null || !current.allocated()
                 || current.width() != width || current.height() != height
                 || current.colorFormat() != colorFormat || current.depthFormat() != depthFormat) {
+            passCaptureFailed |= cycleRedirected && passInFlight;
             return false;
         }
         int face = scheduler == null ? HudCacheTarget.BACK : scheduler.backFace();
         if (current.faceImage(face) == 0L || current.faceView(face) == 0L
                 || current.depthImage() == 0L || current.depthView() == 0L) {
+            passCaptureFailed |= cycleRedirected && passInFlight;
             return false;
         }
         out.target = current;
