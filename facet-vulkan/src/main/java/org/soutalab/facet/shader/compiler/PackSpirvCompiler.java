@@ -471,11 +471,20 @@ public interface PackSpirvCompiler {
         }
         String cleaned = stripGlslComments(glsl);
         List<LooseUniform> found = new ArrayList<>();
-        java.util.Map<String, Integer> sizeDefines = scanSizeDefines(cleaned);
+        // The symbolic-size defines are only consulted for a declarator whose
+        // array size is a name, so the two whole-source scans that collect
+        // them wait for the first such declarator: a source whose loose
+        // uniforms are all scalar or numeric-sized (the common case) never
+        // pays either scan, and a source that does need them collects the
+        // same map from the same cleaned text, so resolution is unchanged.
+        java.util.Map<String, Integer> sizeDefines = null;
         java.util.regex.Matcher matcher = LOOSE_UNIFORM_PATTERN.matcher(cleaned);
         while (matcher.find()) {
             String type = matcher.group(1);
             for (Declarator declarator : parseDeclarators(matcher.group(2))) {
+                if (sizeDefines == null && hasSymbolicSize(declarator)) {
+                    sizeDefines = scanSizeDefines(cleaned);
+                }
                 Integer arrayLength = resolveArrayLength(declarator, sizeDefines);
                 if (arrayLength == null) {
                     continue;
@@ -596,7 +605,13 @@ public interface PackSpirvCompiler {
         if (token.chars().allMatch(Character::isDigit)) {
             return Integer.valueOf(token);
         }
-        return sizeDefines.get(token);
+        return sizeDefines == null ? null : sizeDefines.get(token);
+    }
+
+    /** Whether a declarator's array size is a name the size defines must resolve. */
+    private static boolean hasSymbolicSize(Declarator declarator) {
+        String token = declarator.sizeToken();
+        return token != null && !token.chars().allMatch(Character::isDigit);
     }
 
     /**
