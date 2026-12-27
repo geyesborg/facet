@@ -59,6 +59,12 @@ final class RawBlendMirrorGuardContractTest {
         int savedTableDstAlpha = table.blendDstAlpha();
         int savedTableEqRgb = table.blendEquationRgb();
         int savedTableEqAlpha = table.blendEquationAlpha();
+        int savedGlsmSrcRgb = GLSMBlend.getBlendState().getSrcRgb();
+        int savedGlsmDstRgb = GLSMBlend.getBlendState().getDstRgb();
+        int savedGlsmSrcAlpha = GLSMBlend.getBlendState().getSrcAlpha();
+        int savedGlsmDstAlpha = GLSMBlend.getBlendState().getDstAlpha();
+        int savedGlsmEqRgb = GLSMBlend.getBlendState().getEquationRgb();
+        int savedGlsmEqAlpha = GLSMBlend.getBlendState().getEquationAlpha();
         try {
             NativeRasterState.glBlendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
             NativeRasterState.glBlendEquationSeparate(GL14.GL_FUNC_ADD, GL14.GL_FUNC_ADD);
@@ -77,11 +83,20 @@ final class RawBlendMirrorGuardContractTest {
             assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError());
             assertBaseline("invalid raw glBlendEquationSeparate must not move native/table mirrors");
 
+            DirectGlCaptureEntry.blendFuncSeparateIndexed(0, SRC_ALPHA, BAD_FACTOR, ONE, ZERO);
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError());
+            assertBaseline("invalid indexed blend func must not move native/table mirrors");
+            DirectGlCaptureEntry.blendEquationIndexed(0, GL14.GL_FUNC_ADD, BAD_EQUATION);
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError());
+            assertBaseline("invalid indexed blend equation must not move native/table mirrors");
+
             NativeRasterState.glBlendFunc(0x88F9, ONE_MINUS_SRC_ALPHA);
             assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
             assertEquals(0x88F9, raster.blendSrcRgb(),
                     "valid raw blend factors still reach the native mirror");
         } finally {
+            GLSMBlend.glBlendFuncSeparate(savedGlsmSrcRgb, savedGlsmDstRgb, savedGlsmSrcAlpha, savedGlsmDstAlpha);
+            GLSMBlend.glBlendEquationSeparate(savedGlsmEqRgb, savedGlsmEqAlpha);
             raster.blendFunc(savedNativeRgb, savedNativeDst, savedNativeAlpha, savedNativeDstAlpha);
             raster.blendEquation(savedNativeEqRgb, savedNativeEqAlpha);
             table.setBlendFuncSeparate(savedTableRgb, savedTableDst, savedTableAlpha, savedTableDstAlpha);
@@ -113,6 +128,12 @@ final class RawBlendMirrorGuardContractTest {
         int savedTableDstAlpha = table.blendDstAlpha();
         int savedTableEqRgb = table.blendEquationRgb();
         int savedTableEqAlpha = table.blendEquationAlpha();
+        int savedGlsmSrcRgb = GLSMBlend.getBlendState().getSrcRgb();
+        int savedGlsmDstRgb = GLSMBlend.getBlendState().getDstRgb();
+        int savedGlsmSrcAlpha = GLSMBlend.getBlendState().getSrcAlpha();
+        int savedGlsmDstAlpha = GLSMBlend.getBlendState().getDstAlpha();
+        int savedGlsmEqRgb = GLSMBlend.getBlendState().getEquationRgb();
+        int savedGlsmEqAlpha = GLSMBlend.getBlendState().getEquationAlpha();
         try {
             NativeRasterState.glBlendFuncSeparate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
             NativeRasterState.glBlendEquationSeparate(GL14.GL_FUNC_ADD, GL14.GL_FUNC_ADD);
@@ -130,8 +151,15 @@ final class RawBlendMirrorGuardContractTest {
             call(stub, "glBlendEquationSeparate", GL14.GL_FUNC_ADD, BAD_EQUATION);
             assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError());
             assertBaseline("invalid captured glBlendEquationSeparate must not move native/table mirrors");
+
+            call(stub, "glBlendFunc", 0x88F9, ONE_MINUS_SRC_ALPHA);
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+            assertEquals(0x88F9, raster.blendSrcRgb(),
+                    "a valid captured blend func still reaches the native mirror");
         } finally {
             installed.set(null, previousInstalled);
+            GLSMBlend.glBlendFuncSeparate(savedGlsmSrcRgb, savedGlsmDstRgb, savedGlsmSrcAlpha, savedGlsmDstAlpha);
+            GLSMBlend.glBlendEquationSeparate(savedGlsmEqRgb, savedGlsmEqAlpha);
             raster.blendFunc(savedNativeRgb, savedNativeDst, savedNativeAlpha, savedNativeDstAlpha);
             raster.blendEquation(savedNativeEqRgb, savedNativeEqAlpha);
             table.setBlendFuncSeparate(savedTableRgb, savedTableDst, savedTableAlpha, savedTableDstAlpha);
