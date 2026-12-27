@@ -328,6 +328,17 @@ public final class FacetTerrainDriver {
      * is untouched: the deferral never un-dirtied it.
      */
     static final long COLD_DEFER_COOLDOWN_FRAMES = 15L;
+    /**
+     * Frames a still-present section stays out of the build picker's window after
+     * its pending build completed exceptionally or was cancelled and the drain
+     * re-queued it (issue #6863). Event residency runs the diff only once per
+     * world, so the failed build must re-queue the section itself; without a
+     * cooldown a section whose build always fails would take a snapshot slot and
+     * pay a full scan every frame. Fifteen frames matches the cold-deferral
+     * window: long enough to break a per-frame exception loop, short enough to
+     * retry a genuinely transient failure promptly.
+     */
+    static final long BUILD_FAILURE_RETRY_COOLDOWN_FRAMES = 15L;
     static final long SLAB_EVICTED_COOLDOWN_FRAMES = 120L;
     static final long SLAB_REFUSED_RETRY_AFTER_EVICT_FRAMES = 4L;
     private final long[] evictKeysScratch = new long[MAX_SLAB_EVICTIONS_PER_FRAME];
@@ -2941,10 +2952,10 @@ public final class FacetTerrainDriver {
                         // Re-dirty it instead, the recovery the upload-refusal path
                         // uses, and surface what threw on the build failure
                         // surface. The half-written snapshot is dropped per the
-                        // discipline above. No starvedUntil cooldown: an exception
-                        // is not the expected-refusal case that cooldown exists
-                        // for, and the drain's exception path - the other recovery
-                        // this mirrors - has none either.
+                        // discipline above. No starvedUntil cooldown: the section
+                        // stays dirty and retries on the next pick (the drain's
+                        // failed-future path, #6863, has no dirty seat left and
+                        // adds one with a cooldown).
                         fillFailures++;
                         buildFailureSurface.note(sx, sy, sz, fillFailure);
                         markDirty(k);
@@ -3339,6 +3350,24 @@ public final class FacetTerrainDriver {
         return processed < MAX_UPLOADS_PER_FRAME && elapsedNanos < UPLOAD_BUDGET_NANOS;
     }
 
+    /**
+     * Re-queues one still-present section whose pending build was dropped as
+     * cancelled or exceptional (issue #6863). Event residency does not re-diff
+     * present sections after its one-time seed, so without this seat a section
+     * that was neither resident nor pending stayed a permanent visual hole until
+     * an edit or reload. The picker cooldown keeps a deterministically failing
+     * section off the per-frame snapshot walk. A section that left {@link #present}
+     * (an unload, a world switch) is not re-queued: its cancelled build was the
+     * vanish itself.
+     */
+    private void requeueFailedBuild(long k) {
+        if (!present.contains(k)) {
+            return;
+        }
+        markDirty(k);
+        starvedUntil.put(k, frameCounter + BUILD_FAILURE_RETRY_COOLDOWN_FRAMES);
+    }
+
     private void drainFinishedBuilds() {
         FacetBackend backend = FacetBackends.current();
         if (backend == null) {
@@ -3384,17 +3413,25 @@ public final class FacetTerrainDriver {
                 // exception-completed build used to vanish here with no counter,
                 // no re-dirty and no log, so a section whose mesh always throws
                 // looped diff -> issue -> drop forever, invisible to every readout.
+                // Issue #6863: the drop must also re-queue a still-present section;
+                // event residency's diff runs only once per world, so there is no
+                // next-tick diff to notice the missing build.
                 noteBuildFailure(false);
+                requeueFailedBuild(k);
                 continue;
             }
             if (future.isCompletedExceptionally()) {
                 noteBuildFailure(true);
                 // The count alone could not say what threw: surface the exception
                 // itself (type, section, stack head) before dropping the build.
-                // The section is not lost - the next tick's diff re-queues every
-                // present section that is neither resident nor pending, which is
-                // the retry this failure is counted for.
+                // The section is not lost: a still-present one is re-queued here
+                // with a picker cooldown (issue #6863). Event residency's diff
+                // runs only once per world, so the old "next tick's diff re-queues
+                // every present section" premise left an exception-looping section
+                // a permanent hole until an edit or reload; the cooldown keeps the
+                // retry from taking a snapshot slot every frame.
                 buildFailureSurface.note(keyX(k), keyY(k), keyZ(k), buildError(future));
+                requeueFailedBuild(k);
                 continue;
             }
             MeshBuffers buffers = future.getNow(null);

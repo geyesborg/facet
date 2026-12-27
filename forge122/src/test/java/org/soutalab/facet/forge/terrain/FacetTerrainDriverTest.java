@@ -1398,6 +1398,104 @@ class FacetTerrainDriverTest {
     }
 
     @Test
+    void drainRequeuesPresentSectionsWhoseBuildFailedOrCancelled() throws Exception {
+        // Issue #6863: event residency runs the diff only once per world, so a
+        // present section whose pending build completed exceptionally or was
+        // cancelled stayed neither resident nor pending and was never queued
+        // again - a permanent visual hole. The drain re-dirties it behind the
+        // picker cooldown so a deterministic failure cannot retry every frame.
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        org.soutalab.facet.vulkan.FacetBackend previous =
+                org.soutalab.facet.vulkan.FacetBackends.current();
+        org.soutalab.facet.vulkan.FacetBackends.install(new DrainBackend());
+        try {
+            setLongField(driver, "frameCounter", 100L);
+            LongOpenHashSet present = longSet(driver, "present");
+            LongOpenHashSet dirty = longSet(driver, "dirty");
+            Long2LongOpenHashMap starvedUntil =
+                    (Long2LongOpenHashMap) field(driver, "starvedUntil");
+            @SuppressWarnings("unchecked")
+            Map<Long, CompletableFuture<MeshBuffers>> pending =
+                    (Map<Long, CompletableFuture<MeshBuffers>>) field(driver, "pending");
+            Long2LongOpenHashMap stamps =
+                    (Long2LongOpenHashMap) field(driver, "pendingSinceMillis");
+            Long2IntOpenHashMap generations =
+                    (Long2IntOpenHashMap) field(driver, "pendingBuildGenerations");
+            @SuppressWarnings("unchecked")
+            Long2ObjectMap<int[]> fingerprints =
+                    (Long2ObjectMap<int[]>) field(driver, "pendingRawFingerprints");
+
+            long exceptionalKey = key(2, 0, 2);
+            CompletableFuture<MeshBuffers> failed = new CompletableFuture<>();
+            failed.completeExceptionally(new IllegalStateException("mesh blew up"));
+            present.add(exceptionalKey);
+            pending.put(exceptionalKey, failed);
+            stamps.put(exceptionalKey, System.currentTimeMillis());
+            generations.put(exceptionalKey, 0);
+            fingerprints.put(exceptionalKey, new int[] {1});
+
+            long cancelledKey = key(3, 0, 3);
+            CompletableFuture<MeshBuffers> cancelled = new CompletableFuture<>();
+            cancelled.cancel(false);
+            present.add(cancelledKey);
+            pending.put(cancelledKey, cancelled);
+            stamps.put(cancelledKey, System.currentTimeMillis());
+            generations.put(cancelledKey, 0);
+            fingerprints.put(cancelledKey, new int[] {2});
+
+            // A vanished section's cancelled build is the unload itself: it must
+            // not leave a ghost in dirty or a cooldown stamp behind.
+            long goneKey = key(4, 0, 4);
+            CompletableFuture<MeshBuffers> gone = new CompletableFuture<>();
+            gone.cancel(false);
+            pending.put(goneKey, gone);
+            stamps.put(goneKey, System.currentTimeMillis());
+            generations.put(goneKey, 0);
+            fingerprints.put(goneKey, new int[] {3});
+
+            Method drain = FacetTerrainDriver.class.getDeclaredMethod("drainFinishedBuilds");
+            drain.setAccessible(true);
+            for (int frame = 0; frame < 8 && !pending.isEmpty(); frame++) {
+                drain.invoke(driver);
+            }
+
+            assertTrue(pending.isEmpty(), "all three completed builds drained");
+            assertTrue(stamps.isEmpty() && generations.isEmpty() && fingerprints.isEmpty(),
+                    "the per-build stamps leave with the pending entries");
+            assertEquals(2, dirty.size(), "only the two still-present sections are re-queued");
+            assertTrue(dirty.contains(exceptionalKey), "the exceptional section is re-queued");
+            assertTrue(dirty.contains(cancelledKey), "the cancelled section is re-queued");
+            assertFalse(dirty.contains(goneKey), "a vanished section is not re-queued");
+            long expectedCooldown =
+                    100L + FacetTerrainDriver.BUILD_FAILURE_RETRY_COOLDOWN_FRAMES;
+            assertEquals(expectedCooldown, starvedUntil.get(exceptionalKey),
+                    "the exceptional section retries after the failure cooldown");
+            assertEquals(expectedCooldown, starvedUntil.get(cancelledKey),
+                    "the cancelled section retries after the failure cooldown");
+            assertFalse(starvedUntil.containsKey(goneKey),
+                    "no cooldown stamp for a vanished section");
+
+            long[] keys = new long[4];
+            double[] distances = new double[4];
+            assertEquals(0, FacetTerrainDriver.pickNearestBuilds(dirty, starvedUntil,
+                            new LongOpenHashSet(), 100L, 0, 0, 0, 2, keys, distances),
+                    "the failure cooldown keeps the re-queued sections out of the picker");
+            assertEquals(2, FacetTerrainDriver.pickNearestBuilds(dirty, starvedUntil,
+                            new LongOpenHashSet(), expectedCooldown, 0, 0, 0, 2,
+                            keys, distances),
+                    "both sections become schedulable once the cooldown expires");
+
+            String line = driver.censusLine();
+            assertTrue(line.contains("buildFailuresExceptional=1"), line);
+            assertTrue(line.contains("buildFailuresCancelled=2"), line);
+            assertTrue(line.contains("buildFailureTypes=1"), line);
+            assertTrue(line.contains("buildFailureTop=java.lang.IllegalStateException:1"), line);
+        } finally {
+            org.soutalab.facet.vulkan.FacetBackends.install(previous);
+        }
+    }
+
+    @Test
     void scheduleBuildsLeavesAnInFlightSectionQueuedAndUntouched() throws Exception {
         // R2-7 executed: a re-dirtied section whose build is still in flight
         // is not issued a second build; it stays dirty and the in-flight
