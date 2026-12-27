@@ -247,21 +247,31 @@ public class ProfileSet {
 				// applying the profile wrote false into the pending
 				// values. Warn and drop it, like a bare string-option
 				// token; boolean and undeclared names are unchanged.
-				if (optionSet.getStringOptions().containsKey(option.substring(1))) {
+				// The negated name is cut out once and reused for the
+				// lookup and the store, instead of substring(1) twice.
+				String negatedName = option.substring(1);
+				if (optionSet.getStringOptions().containsKey(negatedName)) {
 					ShaderLogger.LOGGER.warn("Invalid pack option: " + option);
 				} else {
-					frame.builder.option(option.substring(1), "false");
+					frame.builder.option(negatedName, "false");
 				}
-			} else if (option.contains("=")) {
-				int splitPoint = option.indexOf("=");
-				addValue(frame.builder, optionSet, option.substring(0, splitPoint), option.substring(splitPoint + 1));
-			} else if (option.contains(":")) {
-				int splitPoint = option.indexOf(":");
-				addValue(frame.builder, optionSet, option.substring(0, splitPoint), option.substring(splitPoint + 1));
-			} else if (optionSet.isBooleanOption(option)) {
-				frame.builder.option(option, "true");
 			} else {
-				ShaderLogger.LOGGER.warn("Invalid pack option: " + option);
+				// One scan for each separator: contains("=") followed
+				// by indexOf("=") walked the token twice (likewise
+				// ":"), and indexOf(String) for a one-character
+				// separator is the slower overload. "=" still wins
+				// over ":" wherever each appears, as before.
+				int splitPoint = option.indexOf('=');
+				if (splitPoint < 0) {
+					splitPoint = option.indexOf(':');
+				}
+				if (splitPoint >= 0) {
+					addValue(frame.builder, optionSet, option.substring(0, splitPoint), option.substring(splitPoint + 1));
+				} else if (optionSet.isBooleanOption(option)) {
+					frame.builder.option(option, "true");
+				} else {
+					ShaderLogger.LOGGER.warn("Invalid pack option: " + option);
+				}
 			}
 		}
 		return completed;
