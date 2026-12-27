@@ -235,6 +235,7 @@ public final class FontBatch {
         public final int drawMode;
         public final int texture;
         public final boolean alphaTest;
+        public final int alphaFunc;
         public final float alphaRef;
         public final float[] projection;
         public final float[] modelView;
@@ -243,7 +244,7 @@ public final class FontBatch {
         public final String how;
 
         Run(Object format, int stride, int formatId, long address, int vertexCount, int drawMode, int texture,
-                boolean alphaTest, float alphaRef, float[] projection, float[] modelView, long targetIdentity,
+                boolean alphaTest, int alphaFunc, float alphaRef, float[] projection, float[] modelView, long targetIdentity,
                 String how, MappedRun mappedRun) {
             this.format = format;
             this.stride = stride;
@@ -254,6 +255,7 @@ public final class FontBatch {
             this.drawMode = drawMode;
             this.texture = texture;
             this.alphaTest = alphaTest;
+            this.alphaFunc = alphaFunc;
             this.alphaRef = alphaRef;
             this.projection = projection;
             this.modelView = modelView;
@@ -270,6 +272,7 @@ public final class FontBatch {
         final int drawMode;
         final int texture;
         final boolean alphaTest;
+        final int alphaFunc;
         final float alphaRef;
         final float[] projection;
         final float[] modelView;
@@ -284,6 +287,7 @@ public final class FontBatch {
             this.drawMode = run.drawMode;
             this.texture = run.texture;
             this.alphaTest = run.alphaTest;
+            this.alphaFunc = run.alphaFunc;
             this.alphaRef = run.alphaRef;
             this.projection = run.projection;
             this.modelView = run.modelView;
@@ -1034,7 +1038,7 @@ public final class FontBatch {
         // closed first, the nested flush finds no pending run and only re-offers what is still retained.
         Run run = new Run(this.pendingFormat, this.pendingStride, this.pendingFormatId,
                 pendingAddress(), this.pendingVertexCount,
-                this.pendingDrawMode, this.pendingTexture, this.pendingKey.alphaTestEnabled(), this.pendingAlphaRef,
+                this.pendingDrawMode, this.pendingTexture, this.pendingKey.alphaTestEnabled(), this.pendingAlphaFunc, this.pendingAlphaRef,
                 matrixSnapshot(true), matrixSnapshot(false), this.pendingTargetIdentity, how, this.pendingMappedRun);
         this.pendingMappedRun = null;
         this.pendingActive = false;
@@ -1175,7 +1179,7 @@ public final class FontBatch {
             RetainedRun run = this.retained.removeFirst();
             Run offer = new Run(run.format, run.stride, run.formatId,
                     org.lwjgl.system.MemoryUtil.memAddress(run.vertices, 0), run.vertexCount, run.drawMode,
-                    run.texture, run.alphaTest, run.alphaRef, run.projection, run.modelView, run.targetIdentity,
+                    run.texture, run.alphaTest, run.alphaFunc, run.alphaRef, run.projection, run.modelView, run.targetIdentity,
                     "retained", null);
             if (!offer(offer, target)) {
                 this.retained.addFirst(run);

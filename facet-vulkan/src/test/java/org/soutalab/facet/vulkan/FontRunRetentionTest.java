@@ -74,6 +74,7 @@ class FontRunRetentionTest {
 
     /** Records every run it is offered, with a checksum of the bytes, and refuses while {@link #refuse} is set. */
     private static final class Sink implements FontBatch.RunSink {
+        final List<Integer> functions = new ArrayList<>();
         final List<Long> checksums = new ArrayList<Long>();
         final List<Integer> vertexCounts = new ArrayList<Integer>();
         boolean refuse;
@@ -83,6 +84,7 @@ class FontRunRetentionTest {
             for (int i = 0; i < run.vertexCount * run.stride; i++) {
                 sum = (sum * 31L) + (MemoryUtil.memGetByte(run.address + i) & 0xFF);
             }
+            this.functions.add(run.alphaFunc);
             this.checksums.add(Long.valueOf(sum));
             this.vertexCounts.add(Integer.valueOf(run.vertexCount));
             return !this.refuse;
@@ -127,7 +129,8 @@ class FontRunRetentionTest {
     @Test
     void aRefusedRunIsRetainedAndReofferedWithTheSameBytes() {
         FontBatch batch = new FontBatch();
-        State state = new State();
+        MutableState state = new MutableState();
+        state.alphaFunc = 0x0204;
         Sink sink = new Sink();
         batch.facet$setFontRunState(state);
         batch.facet$setFontRunSink(sink);
@@ -149,9 +152,11 @@ class FontRunRetentionTest {
                     "the retained run owns a copy of its bytes");
 
             // The retry: the sink now accepts, and the bytes it receives must be the ones the refusal carried.
+            state.alphaFunc = 0x0201;
             sink.refuse = false;
             assertTrue(append(batch, address), "a second run opens after the first was retained");
             batch.facet$flushPendingFontBatch("state-change");
+            assertEquals(List.of(0x0204, 0x0204, 0x0201), sink.functions);
             assertEquals(3, sink.checksums.size(), "the retained run and the new one both reached the sink");
             assertEquals(sink.checksums.get(0), sink.checksums.get(1),
                     "the retry carries the refused run's own bytes");

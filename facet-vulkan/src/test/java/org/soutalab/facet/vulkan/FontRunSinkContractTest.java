@@ -113,6 +113,7 @@ class FontRunSinkContractTest {
         setField(run, "drawMode", GL11.GL_QUADS);
         setField(run, "texture", texture);
         setField(run, "alphaTest", alphaTest);
+        setField(run, "alphaFunc", GL11.GL_LESS);
         setField(run, "alphaRef", alphaRef);
         setField(run, "projection", projection);
         setField(run, "modelView", modelView);
@@ -138,7 +139,8 @@ class FontRunSinkContractTest {
         NativeTextureBindings.current().noteBoundTexture(GL11.GL_TEXTURE_2D, 77);
         funnel.immediateState.activeTextureUnit(1);
         funnel.immediateState.alphaTestEnabled(true);
-        funnel.immediateState.alphaFuncReference(0.42f);
+        funnel.immediateState.alphaFunc(GL11.GL_GREATER, 0.42f);
+        NativeTextureBindings.current().noteBoundTexture(GL11.GL_TEXTURE_2D, 88);
         System.arraycopy(savedProj, 0, funnel.glProjection, 0, 16);
         System.arraycopy(savedMv, 0, funnel.glModelView, 0, 16);
         funnel.matricesDirty = true;
@@ -149,6 +151,8 @@ class FontRunSinkContractTest {
                                                     float[] savedProj, float[] savedMv) {
         assertEquals(1, funnel.immediateState.activeTextureUnit(),
                 "active texture unit must be restored");
+        assertEquals(GL11.GL_GREATER, funnel.immediateState.alphaFunc());
+        assertEquals(88, NativeTextureBindings.current().lastBoundTexture());
         assertEquals(77, funnel.immediateState.boundTextureName(),
                 "unit 0 bound texture on immediateState must be restored");
         NativeTextureBindings.current().activeUnit(0);
@@ -300,7 +304,7 @@ class FontRunSinkContractTest {
         assertTrue(directBind >= 0 && submit > directBind,
                 "the run's texture is also bound through the direct-GL route");
         int alphaOn = body.indexOf("this.immediateState.alphaTestEnabled(run.alphaTest);");
-        int alphaRef = body.indexOf("this.immediateState.alphaFuncReference(run.alphaRef);");
+        int alphaRef = body.indexOf("this.immediateState.alphaFunc(run.alphaFunc, run.alphaRef);");
         assertTrue(alphaOn >= 0 && alphaRef >= 0 && submit > alphaOn && submit > alphaRef,
                 "the run's alpha test and reference are installed before submitting");
         int projection = body.indexOf("System.arraycopy(run.projection, 0, this.glProjection, 0, 16);");

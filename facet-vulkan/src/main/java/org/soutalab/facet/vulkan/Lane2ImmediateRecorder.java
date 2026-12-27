@@ -12666,6 +12666,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         int savedTexture = this.immediateState.boundTextureName();
         boolean savedTexture2d = this.immediateState.texture2dEnabled();
         boolean savedAlphaTest = this.immediateState.alphaTestEnabled();
+        int savedAlphaFunc = this.immediateState.alphaFunc();
         float savedAlphaRef = this.immediateState.alphaFuncReference();
         System.arraycopy(this.glProjection, 0, this.fontRunProjectionScratch, 0, 16);
         System.arraycopy(this.glModelView, 0, this.fontRunModelViewScratch, 0, 16);
@@ -12690,14 +12691,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.immediateState.activeTextureUnit(0);
             this.immediateState.texture2dEnabled(true);
             this.immediateState.bindTexture(run.texture);
-            // The run's texture is also bound through the direct-GL route: submitImmediateBatch supersedes
-            // boundTexture with the live glBindTexture whenever the latest bind came through that route, and a
-            // state-model write alone is invisible to it. Without this the last page the game bound for the NEXT
-            // glyph overrode the run's texture at flush - measured as ja_jp text drawn from the wrong page at the
-            // right cell: カ rendered page_00's «, 漢 rendered page_5b's glyph.
-            NativeTextureBindings.current().noteBoundTexture(org.lwjgl.opengl.GL11.GL_TEXTURE_2D, run.texture);
+            // This temporary bind must not replace the manager's last upload
+            // target, which can belong to a different texture unit.
+            NativeTextureBindings.current().bindTexture(org.lwjgl.opengl.GL11.GL_TEXTURE_2D, run.texture);
             this.immediateState.alphaTestEnabled(run.alphaTest);
-            this.immediateState.alphaFuncReference(run.alphaRef);
+            this.immediateState.alphaFunc(run.alphaFunc, run.alphaRef);
             System.arraycopy(run.projection, 0, this.glProjection, 0, 16);
             System.arraycopy(run.modelView, 0, this.glModelView, 0, 16);
             // The run's matrices are the ones it was appended under, so the mirror's "moved since the last capture"
@@ -12743,10 +12741,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.immediateState.texture2dEnabled(savedTexture2d);
             this.immediateState.bindTexture(savedTexture);
             // Restore through the same direct route so the GL-binding record matches the state model again.
-            NativeTextureBindings.current().noteBoundTexture(org.lwjgl.opengl.GL11.GL_TEXTURE_2D, savedTexture);
+            NativeTextureBindings.current().bindTexture(org.lwjgl.opengl.GL11.GL_TEXTURE_2D, savedTexture);
             this.immediateState.activeTextureUnit(savedUnit);
             this.immediateState.alphaTestEnabled(savedAlphaTest);
-            this.immediateState.alphaFuncReference(savedAlphaRef);
+            this.immediateState.alphaFunc(savedAlphaFunc, savedAlphaRef);
             System.arraycopy(savedProjection, 0, this.glProjection, 0, 16);
             System.arraycopy(savedModelView, 0, this.glModelView, 0, 16);
             this.matricesDirty = savedMatricesDirty;

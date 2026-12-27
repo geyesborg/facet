@@ -12,6 +12,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -798,6 +799,7 @@ class HudCacheRuntimeContractTest {
         // Pass 2 of 2 completes -> now frontFace flips to rebuildBack and composite presents it.
         assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 2000));
         HudCacheRuntime.setRedirectToBackFace(true);
+        assertTrue(HudCacheRuntime.consumeBackFaceClear());
         HudCacheRuntime.onFrameEnd(9_000L);
         HudCacheRuntime.compositeFrontIfReady();
         assertEquals(rebuildBack, HudCacheRuntime.snapshot().frontFace());
@@ -889,6 +891,37 @@ class HudCacheRuntimeContractTest {
         assertTrue(seat.compositedFaces.isEmpty(), "(iv) OFF must never trigger composite");
         assertEquals(0L, HudCacheRuntime.compositesRecorded());
         assertEquals(0L, HudCacheRuntime.redirectTransitions());
+    }
+
+    @Test
+    void failedOrEmptyRedirectKeepsTheLastCompleteHudUntilRetry() {
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), allocatedFakeTarget(854, 480));
+        HudCacheRuntime.registerCompositeSeat(new RecordingCompositeSeat());
+        HudCacheRuntime.configure(true, 20);
+        var pass = new HudCacheRuntime.BackFacePass();
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.setRedirectToBackFace(true);
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        int front = HudCacheRuntime.snapshot().frontFace();
+        HudCacheRuntime.requestRefresh();
+        for (boolean partial : new boolean[]{false, true}) {
+            assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+            HudCacheRuntime.setRedirectToBackFace(true);
+            if (partial) {
+                assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+                assertFalse(HudCacheRuntime.acquireBackFacePass(854, 480, 99, 130, pass));
+            }
+            HudCacheRuntime.onFrameEnd(4_000L);
+            assertEquals(front, HudCacheRuntime.snapshot().frontFace());
+            assertTrue(HudCacheRuntime.presentable());
+        }
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.setRedirectToBackFace(true);
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertTrue(pass.needsClear);
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertNotEquals(front, HudCacheRuntime.snapshot().frontFace());
     }
 
     @Test

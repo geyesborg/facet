@@ -200,6 +200,10 @@ public final class HudScheduler {
         return this.partition.get(this.nextPass);
     }
 
+    boolean lastPass() {
+        return cycleActive && nextPass + 1 == partition.size();
+    }
+
     /**
      * Files one drawn pass. When it was the cycle's last pass the faces flip - the back face becomes
      * the presented one - and the cycle closes; the next cycle starts only when {@link #invalidate()}
