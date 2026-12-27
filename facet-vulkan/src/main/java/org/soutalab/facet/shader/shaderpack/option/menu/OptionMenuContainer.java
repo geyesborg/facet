@@ -9,7 +9,6 @@ import org.soutalab.facet.shader.shaderpack.option.ShaderPackOptions;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -34,7 +33,14 @@ public class OptionMenuContainer {
 	// insertion order identical to the old list order.
 	private final Set<String> usedOptions = new LinkedHashSet<>();
 	private final Set<String> unusedOptions = new LinkedHashSet<>(); // To be used when screens contain a "*" element
-	private final Map<List<OptionMenuElement>, Integer> unusedOptionDumpQueue = new HashMap<>(); // Used by screens with "*" element
+	// Screens with a "*" element queue their backing list and insertion index.
+	// Identity-ordered, not a HashMap keyed by the mutable list: equal-content
+	// screens collapsed onto one entry, consuming an entry mutated its key,
+	// and hash order made the dump order nondeterministic.
+	private final List<UnusedOptionDump> unusedOptionDumpQueue = new ArrayList<>();
+
+	private record UnusedOptionDump(List<OptionMenuElement> elements, int index) {}
+
 	@Getter private final ProfileSet profiles;
     @Getter private final ProfileSet profiles2;
 
@@ -68,10 +74,12 @@ public class OptionMenuContainer {
 					screenKey, this, shaderProperties, shaderPackOptions, options, Optional.ofNullable(subScreenColumnCounts.get(screenKey))));
 		});
 
-		// Dump all unused options into screens containing "*"
-		for (Map.Entry<List<OptionMenuElement>, Integer> entry : unusedOptionDumpQueue.entrySet()) {
+		// Dump all unused options into screens containing "*". Every queued
+		// screen gets the same snapshot, in declaration order: dumping into one
+		// screen must not hide the options from another.
+		List<String> unusedOptionsCopy = Lists.newArrayList(this.unusedOptions);
+		for (UnusedOptionDump queued : unusedOptionDumpQueue) {
 			List<OptionMenuElement> elementsToInsert = new ArrayList<>();
-			List<String> unusedOptionsCopy = Lists.newArrayList(this.unusedOptions);
 
 			for (String optionId : unusedOptionsCopy) {
 				try {
@@ -90,8 +98,9 @@ public class OptionMenuContainer {
 				}
 			}
 
-			entry.getKey().addAll(entry.getValue(), elementsToInsert);
+			queued.elements().addAll(queued.index(), elementsToInsert);
 		}
+		unusedOptionDumpQueue.clear();
 
 		// A [LINK] to a screen the pack never declares drops its row at render
 		// time; warn once per dangling target so the typo is diagnosable (#2780).
@@ -117,7 +126,15 @@ public class OptionMenuContainer {
 	// Screens will call this when they contain a "*" element, so that the list of
 	// unused options can be added after all other screens have been resolved
 	public void queueForUnusedOptionDump(int index, List<OptionMenuElement> elementList) {
-		this.unusedOptionDumpQueue.put(elementList, index);
+		// A screen with more than one "*" stays one queue entry at its first
+		// declaration position with the last insertion index, as before.
+		for (int i = 0; i < unusedOptionDumpQueue.size(); i++) {
+			if (unusedOptionDumpQueue.get(i).elements() == elementList) {
+				unusedOptionDumpQueue.set(i, new UnusedOptionDump(elementList, index));
+				return;
+			}
+		}
+		unusedOptionDumpQueue.add(new UnusedOptionDump(elementList, index));
 	}
 
 	public void notifyOptionAdded(String optionId, OptionMenuOptionElement option) {
