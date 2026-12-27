@@ -13,9 +13,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * A depth-seed snapshot that is not needed must carry nothing. NONE is the only
  * not-needed shape captureCurrent() builds; a not-needed snapshot carrying
- * targets, images or a borrowed flag disagrees with itself, and the executor
- * reads mainTargetBorrowed for its chain cache key whether or not the seed is
- * needed while silently dropping the targets and images.
+ * targets, images or a borrowed flag disagrees with itself. Final-pass
+ * orientation belongs to the frame environment independently of depth seeding.
  */
 class PackDepthSeedSnapshotFrozenEntryContractTest {
 

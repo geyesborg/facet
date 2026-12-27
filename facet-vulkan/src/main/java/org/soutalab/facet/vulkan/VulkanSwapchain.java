@@ -4659,6 +4659,9 @@ public final class VulkanSwapchain {
             }
             for (long view : this.views) {
                 if (view != VK_NULL_HANDLE) {
+                    // The driver may give the next generation's view this same handle: whoever saved a
+                    // recording that draws into it has to hear that it is gone.
+                    this.context.noteImageViewRetired(view);
                     vkDestroyImageView(this.context.device(), view, null);
                 }
             }

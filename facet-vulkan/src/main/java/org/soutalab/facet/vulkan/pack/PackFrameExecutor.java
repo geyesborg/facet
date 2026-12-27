@@ -531,7 +531,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private double currentFrameHiZCamY;
     private double currentFrameHiZCamZ;
 
-    private static final class CachedFullscreenChain {
+    static final class CachedFullscreenChain {
         final VkCommandBuffer cmd;
         PackAttachments.StateSnapshot entryState;
         PackAttachments.StateSnapshot postState;
@@ -5130,7 +5130,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 PackPipelineFactory.bindGraphics(cmd, stack, pipeline,
                         vpX, vpY, vpW, vpH, minD, targets.width(), targets.height());
                 if (swapchain != null) {
-                    applyFinalPresentFlip(cmd, stack, key, targets, vpX, vpY, vpW, vpH);
+                    applyFinalPresentFlip(cmd, stack, key, targets,
+                            env.swapchainTargetsFlipped(), vpX, vpY, vpW, vpH);
                 } else if (halfResPlan != null && halfResPlan.fragCoordScaled()) {
                     // Compiled with facet_fragCoordScaleBias push constant, running at full-res:
                     // push identity (1.0, 0.0) so gl_FragCoord.xy is untouched.
@@ -5449,9 +5450,8 @@ public final class PackFrameExecutor implements AutoCloseable {
      * face (issued at their bind seats), and never write this push.
      */
     private void applyFinalPresentFlip(VkCommandBuffer cmd, MemoryStack stack, String key,
-                                       ActiveRenderTargets targets,
+                                       ActiveRenderTargets targets, boolean borrowed,
                                        float vpX, float vpY, float vpW, float vpH) {
-        boolean borrowed = FrameCoordinator.mainTargetFlipLatchedAny();
         int height = targets.height();
         if (borrowed) {
             org.lwjgl.vulkan.VkViewport.Buffer flipped =
@@ -6240,6 +6240,27 @@ public final class PackFrameExecutor implements AutoCloseable {
             graphRetireHits++;
             retireGraphPoolAndClear();
         }
+    }
+
+    /**
+     * Puts the view a saved chain draws into under the retirement check, next to the views it samples.
+     * The chain's key names the view by handle, and a driver may reuse a destroyed view's handle for a
+     * new image: without this, a chain saved before a swapchain rebuild could match the new image and
+     * replay its draws into the destroyed one.
+     */
+    void saveChainOutput(CachedFullscreenChain entry, long view, boolean flipped) {
+        entry.graphEpoch = graphPoolRetires;
+        entry.swapchainColorView = view;
+        entry.mainTargetBorrowed = flipped;
+        if (view != 0L) {
+            graphLiveHandles.add(view);
+        }
+    }
+
+    boolean matchesChainOutput(CachedFullscreenChain entry, long view, boolean flipped) {
+        return entry.graphEpoch == graphPoolRetires
+                && entry.swapchainColorView == view
+                && entry.mainTargetBorrowed == flipped;
     }
 
     /**
@@ -8404,9 +8425,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             scFmt = rv.format();
             scLoad = rv.loadOp().ordinal();
             scStore = rv.storeOp().ordinal();
-            mainBorrowed = activeDepthSeedSnapshot != null
-                    ? activeDepthSeedSnapshot.mainTargetBorrowed()
-                    : org.soutalab.facet.vulkan.FrameCoordinator.mainTargetFlipLatchedAny();
+            // The same answer the final pass is recorded with, so a replay always has the target's direction.
+            mainBorrowed = env.swapchainTargetsFlipped();
         }
 
         CachedFullscreenChainSlot[] bySlot = fsChainCache.get(startIdx);
@@ -8425,16 +8445,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (int v = 0; v < FS_CHAIN_MAX_VARIANTS_PER_SLOT; v++) {
             CachedFullscreenChain cand = slotBucket.variants[v];
             if (cand != null && cand.valid
-                    && cand.graphEpoch == graphPoolRetires
+                    && matchesChainOutput(cand, scView, mainBorrowed)
                     && cand.combinedStructureStamp == structureHash
                     && cand.stateBucketOrdinal == bucketOrd
-                    && cand.swapchainColorView == scView
                     && cand.swapchainWidth == scW
                     && cand.swapchainHeight == scH
                     && cand.swapchainColorFormat == scFmt
                     && cand.swapchainLoadOp == scLoad
                     && cand.swapchainStoreOp == scStore
-                    && cand.mainTargetBorrowed == mainBorrowed
                     && cand.nearPlaneBits == nearBits
                     && cand.farPlaneBits == farBits
                     && cand.fogRBits == fogRBits
@@ -8578,15 +8596,13 @@ public final class PackFrameExecutor implements AutoCloseable {
         entry.entryState = entryState;
         entry.postState = attachments.captureStateSnapshot();
         entry.combinedStructureStamp = structureHash;
-        entry.graphEpoch = graphPoolRetires;
         entry.stateBucketOrdinal = bucketOrd;
-        entry.swapchainColorView = scView;
+        saveChainOutput(entry, scView, mainBorrowed);
         entry.swapchainWidth = scW;
         entry.swapchainHeight = scH;
         entry.swapchainColorFormat = scFmt;
         entry.swapchainLoadOp = scLoad;
         entry.swapchainStoreOp = scStore;
-        entry.mainTargetBorrowed = mainBorrowed;
         entry.nearPlaneBits = nearBits;
         entry.farPlaneBits = farBits;
         entry.fogRBits = fogRBits;

@@ -26,6 +26,7 @@ public final class PackFrameEnvironmentSnapshot implements PackFrameEnvironment 
     private final FrustumPlanes shadowFrustum;
     private final float shadowDistance;
     private final ActiveRenderTargets swapchainTargets;
+    private final boolean swapchainTargetsFlipped;
     private final PackWeatherFeed.WeatherState weather;
     private final Lane2Windows lane2;
     private final ResolvedTexture atlas;
@@ -40,6 +41,7 @@ public final class PackFrameEnvironmentSnapshot implements PackFrameEnvironment 
             FrustumPlanes shadowFrustum,
             float shadowDistance,
             ActiveRenderTargets swapchainTargets,
+            boolean swapchainTargetsFlipped,
             PackWeatherFeed.WeatherState weather,
             Lane2Windows lane2,
             ResolvedTexture atlas,
@@ -52,6 +54,7 @@ public final class PackFrameEnvironmentSnapshot implements PackFrameEnvironment 
         this.shadowFrustum = shadowFrustum;
         this.shadowDistance = shadowDistance;
         this.swapchainTargets = swapchainTargets;
+        this.swapchainTargetsFlipped = swapchainTargetsFlipped;
         this.weather = weather;
         this.lane2 = lane2 != null ? lane2 : Lane2Windows.NONE;
         this.atlas = atlas;
@@ -73,6 +76,7 @@ public final class PackFrameEnvironmentSnapshot implements PackFrameEnvironment 
                 source.shadowFrustum(),
                 source.shadowDistance(),
                 source.swapchainTargets(),
+                source.swapchainTargetsFlipped(),
                 source.weather(),
                 source.lane2(),
                 source.textureOrNull("tex"),
@@ -109,6 +113,11 @@ public final class PackFrameEnvironmentSnapshot implements PackFrameEnvironment 
     @Override
     public ActiveRenderTargets swapchainTargets() {
         return swapchainTargets;
+    }
+
+    @Override
+    public boolean swapchainTargetsFlipped() {
+        return swapchainTargetsFlipped;
     }
 
     @Override
