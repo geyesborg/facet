@@ -73,6 +73,22 @@ public final class GLSMDepthStencilAlpha {
         return isStencilOp(fail) && isStencilOp(zfail) && isStencilOp(zpass);
     }
 
+    // GL clamps the clear depth, the alpha reference and both depth-range
+    // ends to [0, 1] before recording them. These setters recorded the raw
+    // value instead (only the FramebufferClearState ledger clamped the
+    // clear depth), so an out-of-range call left the query answering a
+    // value the clear never used, and NaN -- which no clamp orders --
+    // poisoned the recorded state outright. Clamp once here, refuse NaN,
+    // and every mirror (cache, ledger, executor, deferred handler) sees
+    // the same value.
+    private static double clamp01(double value) {
+        return Math.max(0.0D, Math.min(1.0D, value));
+    }
+
+    private static float clamp01(float value) {
+        return Math.max(0.0F, Math.min(1.0F, value));
+    }
+
     public static void glDepthFunc(int func) {
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
@@ -130,10 +146,14 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        if (Double.isNaN(depth)) {
+            return;
+        }
+        final double clamped = clamp01(depth);
         org.soutalab.facet.vulkan.FramebufferClearState.current()
-                .clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
-        if (isCachingEnabled()) mod(ctx().depthState).setClearValue(depth);
-        EXECUTOR.clearDepth(depth);
+                .clearDepth(clamped);
+        if (isCachingEnabled()) mod(ctx().depthState).setClearValue(clamped);
+        EXECUTOR.clearDepth(clamped);
     }
 
     public static void glAlphaFunc(int function, float reference) {
@@ -144,9 +164,10 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
-        if (!isComparisonFunc(function)) {
+        if (!isComparisonFunc(function) || Float.isNaN(reference)) {
             return;
         }
+        reference = clamp01(reference);
         ctx().exitCapture.writeAlpha();
         final DeferredAlphaHandler ah = GLSMHooks.alphaHandler;
         if (ah != null && ah.isAlphaTestLocked()) {
@@ -454,6 +475,11 @@ public final class GLSMDepthStencilAlpha {
 
     public static void glDepthRange(double near, double far) {
         rejectExitCapture();
+        if (Double.isNaN(near) || Double.isNaN(far)) {
+            return;
+        }
+        near = clamp01(near);
+        far = clamp01(far);
         if (!isCachingEnabled() || ctx().viewportState.depthRangeNear != near || ctx().viewportState.depthRangeFar != far) {
             beforeUncapturedStateChange();
         }
