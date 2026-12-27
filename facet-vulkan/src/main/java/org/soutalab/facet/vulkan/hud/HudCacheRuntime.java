@@ -149,8 +149,11 @@ public final class HudCacheRuntime {
     /** Whether anything was handed to the renderer for the back face during this cycle. */
     private static boolean cycleDrew;
     /**
-     * Whether the last completed cycle had nothing to draw. Its face was never written and may still hold
-     * an older HUD, so it is presented by drawing nothing instead of compositing it.
+     * Whether the last completed cycle never opened a back-face capture window. Its one-shot clear was
+     * never consumed, so its face was never written and may still hold an older HUD (from two cycles
+     * ago, or undefined on the first cycle); it is presented by drawing nothing instead of compositing
+     * it. A cycle that activated the redirect but never acquired the back face is just as unwritten as
+     * one that never activated it, so this follows the unconsumed clear rather than the redirect.
      */
     private static boolean frontFaceEmpty;
     private static int lastGuiGroupCount;
@@ -976,9 +979,11 @@ public final class HudCacheRuntime {
         long cyclesBefore = scheduler.cyclesCompleted();
         scheduler.completePass(guiNanos);
         if (scheduler.cyclesCompleted() != cyclesBefore) {
-            // The cycle ended: an unconsumed clear (no pass opened a capture window)
-            // must not outlive the flip and clear the next cycle's back face early.
-            frontFaceEmpty = cycleRedirected && backFaceNeedsClear;
+            // The cycle ended: an unconsumed clear means no pass opened a capture window,
+            // so the back face was never written this cycle and may still hold pixels from
+            // two cycles ago. Treat that face as empty instead of compositing it. Drop the
+            // clear so it cannot outlive the flip and clear the next cycle's back face early.
+            frontFaceEmpty = backFaceNeedsClear;
             backFaceNeedsClear = false;
             // The faces just flipped: the new front face belongs to the target's current
             // allocation generation. A later realloc replaces it with undefined images and
