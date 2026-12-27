@@ -237,11 +237,15 @@ public final class NativeRasterState {
     }
     public static void glCullFace(int face) {
         org.soutalab.facet.glcompat.GLSMRasterizer.glCullFace(face);
-        current().cullFace(face);
+        if (org.soutalab.facet.glcompat.GLSMRasterizer.isValidCullFace(face)) {
+            current().cullFace(face);
+        }
     }
     public static void glFrontFace(int face) {
         org.soutalab.facet.glcompat.GLSMRasterizer.glFrontFace(face);
-        current().frontFace(face);
+        if (org.soutalab.facet.glcompat.GLSMRasterizer.isValidFrontFace(face)) {
+            current().frontFace(face);
+        }
     }
     public static void glPolygonMode(int face, int mode) {
         // GLSMRasterizer writes the GLSM cache and, through the executor, the Lane 3 tracker and
@@ -256,6 +260,9 @@ public final class NativeRasterState {
     }
     public static void glScissor(int x, int y, int width, int height) {
         org.soutalab.facet.glcompat.GLSMRasterizer.glScissor(x, y, width, height);
+        if (!org.soutalab.facet.glcompat.GLSMRasterizer.isValidScissor(width, height)) {
+            return;
+        }
         current().noteScissorCall();
         current().scissor(x, y, width, height);
     }
@@ -418,6 +425,7 @@ public final class NativeRasterState {
     }
     public int cullFace() { return this.cullFace; }
     public void cullFace(int face) {
+        if (!org.soutalab.facet.glcompat.GLSMRasterizer.isValidCullFace(face)) return;
         if (this.cullFace == face) return;
         changing();
         this.cullFace = face;
@@ -503,6 +511,7 @@ public final class NativeRasterState {
     }
     public int frontFace() { return this.frontFace; }
     public void frontFace(int face) {
+        if (!org.soutalab.facet.glcompat.GLSMRasterizer.isValidFrontFace(face)) return;
         if (this.frontFace == face) return;
         changing();
         this.frontFace = face;
@@ -590,6 +599,7 @@ public final class NativeRasterState {
         this.scissorWidth = width; this.scissorHeight = height;
     }
     public void scissor(int x, int y, int width, int height) {
+        if (width < 0 || height < 0) return;
         boolean moved = !this.scissorCalled || this.scissorX != x || this.scissorY != y
                 || this.scissorWidth != width || this.scissorHeight != height;
         if (moved) changing();

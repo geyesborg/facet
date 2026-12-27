@@ -1033,9 +1033,9 @@ public final class FacetGllessHint {
         }
     }
 
-    /** Raw {@code glPointSize}: recorded for the point-size query. */
+    /** Raw {@code glPointSize}: validated by the GLSM front and recorded for the point-size queries. */
     public static void glPointSize(float size) {
-        org.soutalab.facet.vulkan.GlsmImmediateState.current().pointSize(size);
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPointSize(size);
     }
 
     /** Raw {@code glSampleCoverage}: recorded in the GLSM sample-coverage seat. */
@@ -1053,9 +1053,9 @@ public final class FacetGllessHint {
         org.soutalab.facet.vulkan.NativeRasterState.glClampColor(target, mode);
     }
 
-    /** Raw {@code glLineWidth}: recorded so the narrowing report knows what the caller asked for. */
+    /** Raw {@code glLineWidth}: validated by the GLSM front and recorded for the line-width queries. */
     public static void glLineWidth(float width) {
-        org.soutalab.facet.vulkan.GlsmImmediateState.current().lineWidth(width);
+        org.soutalab.facet.glcompat.GLSMRasterizer.glLineWidth(width);
     }
 
     /**
@@ -5370,7 +5370,12 @@ public final class FacetGllessHint {
 
     /** Keeps the viewport query and the draw grouping key consistent after resize and offscreen passes. */
     public static void glViewport(int x, int y, int width, int height) {
-        org.soutalab.facet.vulkan.FramebufferViewportState.current().set(x, y, width, height);
+        org.soutalab.facet.glcompat.GLSMRasterizer.glViewport(x, y, width, height);
+        if (!org.soutalab.facet.glcompat.GLSMRasterizer.isValidViewport(width, height)
+                || org.soutalab.facet.glcompat.DisplayListManager.getRecordMode()
+                        == org.soutalab.facet.glcompat.DisplayListManager.RecordMode.COMPILE) {
+            return;
+        }
         org.soutalab.facet.vulkan.FacetBackend backend =
                 org.soutalab.facet.vulkan.FacetBackends.current();
         if (backend != null) {

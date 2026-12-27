@@ -80,6 +80,7 @@ public final class GLSMRasterizer {
         // by the GL_SHADE_MODEL query. Recorded display-list calls re-enter here on
         // replay, so a refused mode stays refused there too.
         if (mode != GL11.GL_FLAT && mode != GL11.GL_SMOOTH) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
             return;
         }
         ctx().exitCapture.write(ExitStateCapture.SHADE_MODEL);
@@ -102,11 +103,21 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        if (!isValidViewport(width, height)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         beforeUncapturedStateChange();
         EXECUTOR.viewport(x, y, width, height);
+        org.soutalab.facet.vulkan.FramebufferViewportState.current().set(x, y, width, height);
         if (isCachingEnabled()) {
             mod(ctx().viewportState).setViewPort(x, y, width, height);
         }
+    }
+
+    /** {@return whether the width and height are legal viewport dimensions}. */
+    public static boolean isValidViewport(int width, int height) {
+        return width >= 0 && height >= 0;
     }
 
     public static void glLineWidth(float width) {
@@ -118,12 +129,21 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        if (!isPositiveFinite(width)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || ctx().lineState.getWidth() != width) {
             if (caching) {
                 mod(ctx().lineState).setWidth(width);
             }
             EXECUTOR.lineWidth(Math.max(lineWidthMin, Math.min(lineWidthMax, width)));
+        }
+        final org.soutalab.facet.vulkan.GlsmImmediateState immediate =
+                org.soutalab.facet.vulkan.GlsmImmediateState.current();
+        if (immediate.lineWidth() != width) {
+            immediate.lineWidth(width);
         }
     }
 
@@ -136,6 +156,10 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        if (!isValidCullFace(mode)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || ctx().polygonState.getCullFaceMode() != mode) {
             if (caching) {
@@ -143,6 +167,11 @@ public final class GLSMRasterizer {
             }
             EXECUTOR.cullFace(mode);
         }
+    }
+
+    /** {@return whether the mode is a face {@code glCullFace} accepts}. */
+    public static boolean isValidCullFace(int mode) {
+        return mode == GL11.GL_FRONT || mode == GL11.GL_BACK || mode == GL11.GL_FRONT_AND_BACK;
     }
 
     public static void glFrontFace(int mode) {
@@ -154,6 +183,10 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        if (!isValidFrontFace(mode)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || ctx().polygonState.getFrontFace() != mode) {
             if (caching) {
@@ -161,6 +194,11 @@ public final class GLSMRasterizer {
             }
             EXECUTOR.frontFace(mode);
         }
+    }
+
+    /** {@return whether the mode is a winding {@code glFrontFace} accepts}. */
+    public static boolean isValidFrontFace(int mode) {
+        return mode == GL11.GL_CW || mode == GL11.GL_CCW;
     }
 
     public static void glHint(int target, int hint) {
@@ -210,6 +248,10 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        if (!isPositiveFinite(size)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || ctx().pointState.getSize() != size) {
             if (caching) {
@@ -217,6 +259,15 @@ public final class GLSMRasterizer {
             }
             EXECUTOR.pointSize(size);
         }
+        final org.soutalab.facet.vulkan.GlsmImmediateState immediate =
+                org.soutalab.facet.vulkan.GlsmImmediateState.current();
+        if (immediate.pointSize() != size) {
+            immediate.pointSize(size);
+        }
+    }
+
+    private static boolean isPositiveFinite(float value) {
+        return Float.isFinite(value) && value > 0.0f;
     }
 
     public static void glPolygonMode(int face, int polygonMode) {
@@ -299,11 +350,20 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        if (!isValidScissor(width, height)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         beforeUncapturedStateChange();
         EXECUTOR.scissor(x, y, width, height);
         if (isCachingEnabled()) {
             mod(ctx().scissorState).setScissor(x, y, width, height);
         }
+    }
+
+    /** {@return whether the width and height are legal scissor dimensions}. */
+    public static boolean isValidScissor(int width, int height) {
+        return width >= 0 && height >= 0;
     }
 
     public static void glClipPlane(int plane, DoubleBuffer equation) {
