@@ -52,6 +52,12 @@ final class LoadingFramePresenter {
     private final VulkanHostBuffer[] staging = new VulkanHostBuffer[SLOTS];
     private final long[] rendered;
     private int slot;
+    /**
+     * Set when a stage after a successful acquire fails, or a present leaves its wait semaphore or image
+     * ownership undecided. Core Vulkan cannot hand an acquired image back, so no slot of this presenter may be
+     * reused: the surface retires the swapchain and builds a fresh presenter.
+     */
+    private boolean poisoned;
 
     /** {@return whether a picture's bytes can be copied into this swapchain without a conversion}. */
     static boolean supports(int format, int usage) {
@@ -107,8 +113,24 @@ final class LoadingFramePresenter {
         return this.height;
     }
 
+    /** {@return whether a failure left this presenter unusable until the swapchain is rebuilt}. */
+    boolean poisoned() {
+        return this.poisoned;
+    }
+
+    /**
+     * {@return whether a present result leaves its wait semaphore signalled or its image ownership undecided}.
+     * The two success codes and the out-of-date code are the only results whose follow-up the surface owns.
+     */
+    static boolean presentLeavesSlotUnusable(int result) {
+        return result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR && result != VK_ERROR_OUT_OF_DATE_KHR;
+    }
+
     /** Worker only. {@code picture} is TYPE_INT_ARGB at this presenter's size. */
     Result present(BufferedImage picture) {
+        if (this.poisoned) {
+            return Result.FAILED;
+        }
         VkDevice device = this.context.device();
         int current = this.slot;
         // The fence covers everything the slot owns: its staging bytes, its command buffer and its acquire semaphore.
@@ -138,46 +160,59 @@ final class LoadingFramePresenter {
                 return Result.FAILED;
             }
             int image = index.get(0);
-            fill(picture, this.staging[current].mappedAddress());
-            VkCommandBuffer command = this.commands[current];
-            check(vkBeginCommandBuffer(command, VkCommandBufferBeginInfo.calloc(stack).sType$Default()
-                    .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)), "vkBeginCommandBuffer");
-            barrier(stack, command, this.images[image], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-            VkBufferImageCopy.Buffer copy = VkBufferImageCopy.calloc(1, stack);
-            copy.get(0).imageSubresource().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1);
-            copy.get(0).imageExtent().set(this.width, this.height, 1);
-            vkCmdCopyBufferToImage(command, this.staging[current].buffer(), this.images[image],
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
-            barrier(stack, command, this.images[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
-            check(vkEndCommandBuffer(command), "vkEndCommandBuffer");
-            check(vkResetFences(device, this.fences[current]), "vkResetFences");
-            VkSubmitInfo submit = VkSubmitInfo.calloc(stack).sType$Default()
-                    .waitSemaphoreCount(1)
-                    .pWaitSemaphores(stack.longs(this.acquired[current]))
-                    .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_TRANSFER_BIT))
-                    .pCommandBuffers(stack.pointers(command))
-                    .pSignalSemaphores(stack.longs(this.rendered[image]));
-            check(this.context.queueAccess().submit(this.context.queue(), submit, this.fences[current]),
-                    "vkQueueSubmit (loading frame)");
-            this.slot = (current + 1) % SLOTS;
-            VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack).sType$Default()
-                    .pWaitSemaphores(stack.longs(this.rendered[image]))
-                    .swapchainCount(1)
-                    .pSwapchains(stack.longs(this.swapchain))
-                    .pImageIndices(index);
-            this.swapchainAccess.lock();
             try {
-                result = this.context.queueAccess().present(this.context.queue(), present);
-            } finally {
-                this.swapchainAccess.unlock();
+                fill(picture, this.staging[current].mappedAddress());
+                VkCommandBuffer command = this.commands[current];
+                check(vkBeginCommandBuffer(command, VkCommandBufferBeginInfo.calloc(stack).sType$Default()
+                        .flags(VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT)), "vkBeginCommandBuffer");
+                barrier(stack, command, this.images[image], VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+                VkBufferImageCopy.Buffer copy = VkBufferImageCopy.calloc(1, stack);
+                copy.get(0).imageSubresource().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1);
+                copy.get(0).imageExtent().set(this.width, this.height, 1);
+                vkCmdCopyBufferToImage(command, this.staging[current].buffer(), this.images[image],
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
+                barrier(stack, command, this.images[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT, 0,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+                check(vkEndCommandBuffer(command), "vkEndCommandBuffer");
+                check(vkResetFences(device, this.fences[current]), "vkResetFences");
+                VkSubmitInfo submit = VkSubmitInfo.calloc(stack).sType$Default()
+                        .waitSemaphoreCount(1)
+                        .pWaitSemaphores(stack.longs(this.acquired[current]))
+                        .pWaitDstStageMask(stack.ints(VK_PIPELINE_STAGE_TRANSFER_BIT))
+                        .pCommandBuffers(stack.pointers(command))
+                        .pSignalSemaphores(stack.longs(this.rendered[image]));
+                check(this.context.queueAccess().submit(this.context.queue(), submit, this.fences[current]),
+                        "vkQueueSubmit (loading frame)");
+                this.slot = (current + 1) % SLOTS;
+                VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack).sType$Default()
+                        .pWaitSemaphores(stack.longs(this.rendered[image]))
+                        .swapchainCount(1)
+                        .pSwapchains(stack.longs(this.swapchain))
+                        .pImageIndices(index);
+                this.swapchainAccess.lock();
+                try {
+                    result = this.context.queueAccess().present(this.context.queue(), present);
+                } finally {
+                    this.swapchainAccess.unlock();
+                }
+                if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+                    return Result.STALE;
+                }
+                if (presentLeavesSlotUnusable(result)) {
+                    this.poisoned = true;
+                    return Result.FAILED;
+                }
+                return Result.PRESENTED;
+            } catch (RuntimeException | LinkageError error) {
+                // The image is already acquired, so the acquire semaphore is signalled and the fence may have been
+                // reset without a submission or the rendered semaphore signalled without a present. No slot can be
+                // reused safely, and the acquired image can only be recovered by retiring the swapchain.
+                this.poisoned = true;
+                throw error;
             }
-            if (result == VK_ERROR_OUT_OF_DATE_KHR) {
-                return Result.STALE;
-            }
-            return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR ? Result.PRESENTED : Result.FAILED;
         }
     }
 

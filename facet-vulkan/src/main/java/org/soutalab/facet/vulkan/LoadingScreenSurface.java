@@ -203,6 +203,8 @@ public final class LoadingScreenSurface {
     private boolean backgroundRefused;
     private volatile boolean backgroundStale;
     private volatile Throwable backgroundFailure;
+    /** Poisoned-presenter retirements, bounded across rebuilds; worker-only and reset by a presented frame. */
+    private int backgroundPoisonFailures;
     /** Written by the worker, read by the client thread after the worker stopped. */
     private int backgroundFrames;
     private long backgroundLastNanos;
@@ -226,8 +228,11 @@ public final class LoadingScreenSurface {
             refuseBackground("the present worker failed: " + failure);
             return false;
         }
+        if (this.backgroundStale) {
+            if (live != null) live.noteLoadingRebuildNeeded();
+            this.backgroundStale = false;
+        }
         if (this.background != null) {
-            if (this.backgroundStale) live.noteLoadingRebuildNeeded();
             if (!live.loadingExtentDrifted()) return true;
             stopBackground();
             if (this.backgroundRefused) return false;
@@ -240,7 +245,6 @@ public final class LoadingScreenSurface {
         }
         this.backgroundContext = context;
         context.queueAccess().claimWindowThread();
-        this.backgroundStale = false;
         LoadingFramePresenter presenter;
         try {
             presenter = new LoadingFramePresenter(context, swapchain.swapchain(), swapchain.loadingImages(),
@@ -265,6 +269,7 @@ public final class LoadingScreenSurface {
             if (picture == null) throw new IllegalStateException("the loading picture was refused");
             switch (presenter.present(picture)) {
                 case PRESENTED -> {
+                    this.backgroundPoisonFailures = 0;
                     if (this.backgroundFrames++ == 0) {
                         System.out.println("[Facet] FACET_LOADING_SCREEN drawn by the present worker, size="
                                 + presenter.width() + "x" + presenter.height());
@@ -281,10 +286,19 @@ public final class LoadingScreenSurface {
                     this.backgroundStale = true;
                     return -1L;
                 }
-                case FAILED -> throw new IllegalStateException("the loading frame could not be presented");
+                case FAILED -> {
+                    if (presenter.poisoned()) {
+                        return retirePoisonedBackground(
+                                new IllegalStateException("the loading frame could not be presented"));
+                    }
+                    throw new IllegalStateException("the loading frame could not be presented");
+                }
             }
             failures[0] = 0;
         } catch (RuntimeException | LinkageError error) {
+            if (presenter.poisoned()) {
+                return retirePoisonedBackground(error);
+            }
             if (++failures[0] >= MAX_BACKGROUND_FAILURES) {
                 this.backgroundFailure = error;
                 return -1L;
@@ -293,6 +307,20 @@ public final class LoadingScreenSurface {
         long took = System.nanoTime() - started;
         // At most half of one core, however large the window is.
         return Math.max(intervalNanos - took, took);
+    }
+
+    /**
+     * Retires a poisoned presenter with its swapchain: core Vulkan cannot hand an acquired image back, so the
+     * next client tick rebuilds the swapchain and builds a fresh presenter. Repeated failures across those
+     * rebuilds fall back to the client thread instead of rebuilding forever.
+     */
+    private long retirePoisonedBackground(Throwable error) {
+        if (++this.backgroundPoisonFailures >= MAX_BACKGROUND_FAILURES) {
+            this.backgroundFailure = error;
+            return -1L;
+        }
+        this.backgroundStale = true;
+        return -1L;
     }
 
     /** Client thread: returns once the worker no longer touches the window. */
