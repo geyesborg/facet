@@ -91,6 +91,7 @@ public class ShaderProperties {
 	@Getter private OptionalBoolean beaconBeamDepth = OptionalBoolean.DEFAULT;
 	@Getter private OptionalBoolean separateAo = OptionalBoolean.DEFAULT;
 	@Getter private OptionalBoolean voxelizeLightBlocks = OptionalBoolean.DEFAULT;
+	@Getter private OptionalBoolean skipAllRendering = OptionalBoolean.DEFAULT;
 	@Getter private OptionalBoolean separateEntityDraws = OptionalBoolean.DEFAULT;
 	@Getter private OptionalBoolean frustumCulling = OptionalBoolean.DEFAULT;
 	@Getter private OptionalBoolean occlusionCulling = OptionalBoolean.DEFAULT;
@@ -290,6 +291,7 @@ public class ShaderProperties {
 			handleBooleanDirective(key, value, "beacon.beam.depth", bool -> beaconBeamDepth = bool);
 			handleBooleanDirective(key, value, "separateAo", bool -> separateAo = bool);
 			handleBooleanDirective(key, value, "voxelizeLightBlocks", bool -> voxelizeLightBlocks = bool);
+			handleBooleanDirective(key, value, "skipAllRendering", bool -> skipAllRendering = bool);
 			handleBooleanDirective(key, value, "separateEntityDraws", bool -> separateEntityDraws = bool);
 			handleBooleanDirective(key, value, "frustum.culling", bool -> frustumCulling = bool);
 			handleBooleanDirective(key, value, "occlusion.culling", bool -> occlusionCulling = bool);
@@ -1062,6 +1064,13 @@ public class ShaderProperties {
 		}
 		if (voxelizeLightBlocks == OptionalBoolean.TRUE) {
 			inert("voxelizeLightBlocks=true", "no light-block voxelization consumer exists");
+		}
+		if (skipAllRendering == OptionalBoolean.TRUE) {
+			// Parsed and carried on PackDirectives, but no consumer skips
+			// the gbuffer draws yet (#2744 slice 2), so true would read as
+			// applied while the full scene still renders. false requests
+			// exactly the current behaviour and stays silent.
+			inert("skipAllRendering=true", "gbuffer rendering is not skipped yet");
 		}
 		if (fallbackTex != 0) {
 			inert("fallbackTex=" + fallbackTex, "no fallback-texture binding exists");
