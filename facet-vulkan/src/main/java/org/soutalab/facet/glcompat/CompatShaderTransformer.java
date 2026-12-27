@@ -734,7 +734,9 @@ public class CompatShaderTransformer {
         return state;
     }
 
-    private static boolean evaluateConditionalDirective(
+    // Package-private seam so the contract test can judge conditional
+    // directive rulings without a shader.
+    static boolean evaluateConditionalDirective(
             String line,
             String directiveName,
             int directiveOffset,
@@ -744,9 +746,21 @@ public class CompatShaderTransformer {
         final String expression = switch (directiveName) {
             case "ifdef" -> "defined(" + macroOperand(line, directiveOffset) + ")";
             case "ifndef" -> "!defined(" + macroOperand(line, directiveOffset) + ")";
-            default -> line.substring(directiveOffset + 1 + directiveName.length());
+            default -> line.substring(directiveBodyStart(line, directiveOffset));
         };
         return conditionalExpressionValue(expression, macros, targetVersion) != 0;
+    }
+
+    /**
+     * Index just past the directive name on {@code line}, pad included: a
+     * spaced {@code # if} body starts after {@code if}, not at a fixed
+     * offset from the {@code '#'} that would leave {@code f} in the
+     * expression. Falls back to just after the {@code '#'} when no name
+     * matches, as the fixed offset did for a nameless directive.
+     */
+    private static int directiveBodyStart(String line, int directiveOffset) {
+        final Matcher matcher = directiveMatcher(DIRECTIVE_NAME_PATTERN, line, directiveOffset);
+        return matcher.lookingAt() ? matcher.end() : directiveOffset + 1;
     }
 
     /** Pure seam so the contract test can judge {@code #if} literal values without a shader. */
@@ -754,7 +768,14 @@ public class CompatShaderTransformer {
         return new GlslConditionalExpression(expression, macros, targetVersion).evaluate();
     }
 
-    private static final Pattern MACRO_OPERAND_PATTERN = Pattern.compile("[ \\t]*([A-Za-z_][A-Za-z0-9_]*)");
+    // The directive name is part of the pattern, as in MACRO_NAME_PATTERN:
+    // without it the operand group captured "ifdef" itself, so every
+    // evaluated #ifdef tested defined(ifdef) and every #ifndef tested
+    // !defined(ifndef), whatever macro the shader named. Case-insensitive
+    // because directiveName lower-cases, so #IFDEF reaches here too; the
+    // operand group keeps its own case.
+    private static final Pattern MACRO_OPERAND_PATTERN =
+            Pattern.compile("[ \\t]*(?i:ifdef|ifndef)[ \\t]+([A-Za-z_][A-Za-z0-9_]*)");
 
     private static String macroOperand(String line, int directiveOffset) {
         final Matcher matcher = directiveMatcher(MACRO_OPERAND_PATTERN, line, directiveOffset);
