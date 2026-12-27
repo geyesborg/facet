@@ -1255,7 +1255,7 @@ public final class SkyLayer {
                 return null;
             }
             if (close == token.length() - 1) {
-                Integer single = parseRangeEnd(token, true);
+                Integer single = parseRangeEnd(token, 0, token.length(), true);
                 return single == null ? null : new IntRange(single, single);
             }
             if (token.charAt(close + 1) != '-') {
@@ -1266,32 +1266,57 @@ public final class SkyLayer {
             // Find the separator after index 0 so "-10-20" keeps its sign.
             dash = token.indexOf('-', 1);
             if (dash < 0) {
-                Integer single = parseRangeEnd(token, parenthesisedEnds);
+                Integer single = parseRangeEnd(token, 0, token.length(), parenthesisedEnds);
                 return single == null ? null : new IntRange(single, single);
             }
         }
-        Integer min = parseRangeEnd(token.substring(0, dash), parenthesisedEnds);
-        Integer max = parseRangeEnd(token.substring(dash + 1), parenthesisedEnds);
+        // Scan each end by bounds in the token instead of cutting both
+        // ends out with substring (and copying a parenthesised or
+        // negative end again below) for every heights=/days= token in
+        // every sky layer on pack load; the ends are only parsed,
+        // never kept.
+        Integer min = parseRangeEnd(token, 0, dash, parenthesisedEnds);
+        Integer max = parseRangeEnd(token, dash + 1, token.length(), parenthesisedEnds);
         return min == null || max == null ? null : new IntRange(min, max);
     }
 
-    private static Integer parseRangeEnd(String text, boolean parenthesised) {
-        String t = asciiTrim(text);
-        boolean wrapped = parenthesised && t.startsWith("(") && t.endsWith(")") && t.length() > 2;
+    private static Integer parseRangeEnd(String text, int start, int end, boolean parenthesised) {
+        while (start < end && isAsciiWhitespace(text.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+            end--;
+        }
+        boolean wrapped = parenthesised && end - start > 2
+                && text.charAt(start) == '(' && text.charAt(end - 1) == ')';
         if (wrapped) {
-            t = t.substring(1, t.length() - 1);
+            start++;
+            end--;
         }
         // Ends are plain digits, a negative end only as -N (or (-N)
         // for heights=): parseInt would also accept a leading '+'
         // (+64) and signed zero (-0), landing them as the plain
         // form, mirroring CTM heights= / CIT range ends.
-        String digits = t.startsWith("-") ? t.substring(1) : t;
-        if (!isPlainDigits(digits)
-                || (t.startsWith("-") && isAllZeroDigits(digits))) {
+        boolean negative = start < end && text.charAt(start) == '-';
+        int digitsStart = negative ? start + 1 : start;
+        if (digitsStart == end) {
+            return null;
+        }
+        boolean allZero = true;
+        for (int i = digitsStart; i < end; i++) {
+            char c = text.charAt(i);
+            if (c < '0' || c > '9') {
+                return null;
+            }
+            if (c != '0') {
+                allZero = false;
+            }
+        }
+        if (negative && allZero) {
             return null;
         }
         try {
-            int value = Integer.parseInt(t);
+            int value = Integer.parseInt(text, start, end, 10);
             // Parentheses are only the negative-end spelling ((-3)-64);
             // a parenthesised non-negative end ((64), (-0), (+64)) is
             // garbled, not the plain form, mirroring CTM heights=.
