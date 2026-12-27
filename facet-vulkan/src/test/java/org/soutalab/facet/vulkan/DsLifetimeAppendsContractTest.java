@@ -130,6 +130,79 @@ class DsLifetimeAppendsContractTest {
     }
 
 
+    @Test
+    void teardownLeavesDeviceChildrenAndDeviceBehindTheDrainGate() throws IOException {
+        String context = Files.readString(findMain("VulkanContext.java"));
+        String body = deleteMethod(context);
+        int vanillaGate = body.indexOf("if (ringDrained && this.vanillaPostTeardown != null) {");
+        assertTrue(vanillaGate >= 0, "the vanilla post-teardown gate is present");
+        int guard = body.indexOf("if (!ringDrained) {", vanillaGate);
+        assertTrue(guard > vanillaGate,
+                "delete keeps an unconfirmed-drain guard ahead of the device-child teardown");
+        int guardOpen = body.indexOf('{', guard);
+        int guardClose = matchingBrace(body, guardOpen);
+        assertTrue(guardClose > guardOpen, "the unconfirmed-drain guard has a balanced body");
+        String guardBody = body.substring(guardOpen + 1, guardClose);
+        assertTrue(guardBody.contains("dropPipelineCache(deviceHandle);"),
+                "when savePipelineCache is skipped the static registry entry is dropped (BH10-06)");
+        assertEquals(1, countOccurrences(guardBody, "dropPipelineCache(deviceHandle);"),
+                "the unconfirmed drain drops the registry entry once");
+        assertTrue(guardBody.contains("this.teardownDeferred = true;")
+                        && guardBody.contains("return;"),
+                "the unconfirmed drain returns without destroying the device and blocks a repeated delete");
+        int deferredCheck = body.indexOf("if (this.teardownDeferred) {");
+        assertTrue(deferredCheck >= 0 && deferredCheck < body.indexOf("closeAsyncPresentSubmitter();"),
+                "a repeated delete sees the deferred flag before retrying native teardown");
+
+        int ringGate = body.indexOf("if (ringDrained) {", guardClose);
+        assertTrue(ringGate > guardClose, "the confirmed child teardown keeps its named ringDrained gate");
+        int ringOpen = body.indexOf('{', ringGate);
+        int ringClose = matchingBrace(body, ringOpen);
+        assertTrue(ringClose > ringOpen, "the ringDrained gate has a balanced body");
+        String gatedBody = body.substring(ringOpen + 1, ringClose);
+        String[] gated = {
+                "savePipelineCache();",
+                "vkDestroyCommandPool(this.device, lane.pool, null);",
+                "vkDestroyCommandPool(this.device, this.commandPool, null);",
+                "this.frameLinearRing.delete();",
+                "this.asyncComputeQueue.delete(ringDrained);",
+                "this.frameTimeline.delete();",
+                "facet$destroyDevice(ignored -> {",
+                "vkDestroyDevice(this.device, null);"
+        };
+        for (String seat : gated) {
+            assertTrue(gatedBody.contains(seat), "inside the ringDrained gate: " + seat);
+            assertFalse(guardBody.contains(seat), "absent from the unconfirmed-drain guard: " + seat);
+        }
+        assertEquals(4, countOccurrences(gatedBody, "allocator.delete();"),
+                "all four slab allocator maps are freed behind the drain gate");
+        assertFalse(guardBody.contains("allocator.delete();"),
+                "no slab allocator is freed on an unconfirmed drain");
+        assertFalse(guardBody.contains("freeMemory(this.device, ballast.longValue());"),
+                "no experiment ballast allocation is freed on an unconfirmed drain");
+        int save = gatedBody.indexOf("savePipelineCache();");
+        int pools = gatedBody.indexOf("vkDestroyCommandPool(this.device, lane.pool, null);");
+        int slabs = gatedBody.indexOf("allocator.delete();");
+        int ring = gatedBody.indexOf("this.frameLinearRing.delete();");
+        int async = gatedBody.indexOf("this.asyncComputeQueue.delete(ringDrained);");
+        int timeline = gatedBody.indexOf("this.frameTimeline.delete();");
+        int device = gatedBody.indexOf("facet$destroyDevice(ignored -> {");
+        assertTrue(save < pools && pools < slabs && slabs < ring && ring < async
+                        && async < timeline && timeline < device,
+                "the confirmed teardown order is unchanged: cache, pools, slabs, ring, async queue,"
+                        + " timeline, device");
+        int instanceDestroy = body.indexOf("vkDestroyInstance(this.instance, null);");
+        assertTrue(instanceDestroy > ringClose && !guardBody.contains("vkDestroyInstance"),
+                "the instance teardown is also skipped by the unconfirmed-drain return");
+
+        int lostReturn = body.indexOf("if (idle == org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST) {");
+        int quarantineGate = body.indexOf("if (releaseQuarantined) {");
+        int retireFlush = body.indexOf("VulkanRetireQueue.flushFor(deviceHandle);");
+        assertTrue(lostReturn >= 0 && lostReturn < quarantineGate && quarantineGate < retireFlush
+                        && retireFlush < body.indexOf("boolean ringDrained = false;"),
+                "the retire queue still flushes only inside the first confirmed-idle gate");
+    }
+
     // -- execution: the retire queue's device-tag discipline (L-1 mechanism) ----
 
     @Test
@@ -203,6 +276,53 @@ class DsLifetimeAppendsContractTest {
         int end = context.indexOf("vkDestroyDevice(this.device, null);", entry);
         assertTrue(end > entry, "delete destroys the device");
         return context.substring(entry, end);
+    }
+
+    private static String deleteMethod(String context) {
+        int entry = context.indexOf("    public void delete() {");
+        assertTrue(entry >= 0, "VulkanContext.delete is declared");
+        int open = context.indexOf('{', entry);
+        int close = matchingBrace(context, open);
+        assertTrue(close > open, "VulkanContext.delete has a balanced body");
+        return context.substring(entry, close + 1);
+    }
+
+    private static int matchingBrace(String text, int open) {
+        int depth = 0;
+        for (int i = open; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '"') {
+                i = skipQuoted(text, i + 1, '"');
+            } else if (c == '\'') {
+                i = skipQuoted(text, i + 1, '\'');
+            } else if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '/') {
+                int newline = text.indexOf('\n', i + 2);
+                i = newline < 0 ? text.length() - 1 : newline;
+            } else if (c == '/' && i + 1 < text.length() && text.charAt(i + 1) == '*') {
+                int end = text.indexOf("*/", i + 2);
+                i = end < 0 ? text.length() - 1 : end + 1;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static int skipQuoted(String text, int from, char quote) {
+        for (int i = from; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\\') {
+                i++;
+            } else if (c == quote || c == '\n') {
+                return i;
+            }
+        }
+        return text.length() - 1;
     }
 
     private static String region(String source, String startMarker, String endMarker) {
