@@ -103,6 +103,7 @@ public final class CemProgram {
 
     private final String modelName;
     private final String texturePath;
+    private final String resolvedTexturePath;
     private final int textureWidth;
     private final int textureHeight;
     private final float shadowSize;
@@ -123,6 +124,9 @@ public final class CemProgram {
             float[] initialValues) {
         this.modelName = Objects.requireNonNull(modelName, "modelName");
         this.texturePath = texturePath;
+        // Resolved once at load: the render seat reads the root sheet per entity bind and
+        // must not rebuild the path string each time. resolveTexturePath is pure.
+        this.resolvedTexturePath = resolveTexturePath(texturePath);
         this.textureWidth = textureWidth;
         this.textureHeight = textureHeight;
         this.shadowSize = shadowSize;
@@ -139,9 +143,11 @@ public final class CemProgram {
      * The root {@code texture} resolved to a pack-relative path
      * ({@code assets/<namespace>/...png}), or {@code null} when the program declares no
      * usable root sheet. This is the sheet the renderer binds for the whole entity.
+     * Computed once when the program is constructed, so repeated render-seat lookups
+     * return the same string without rebuilding it.
      */
     public String resolvedTexturePath() {
-        return resolveTexturePath(texturePath);
+        return resolvedTexturePath;
     }
 
     /**

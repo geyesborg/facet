@@ -48,6 +48,13 @@ public final class CemRenderRuntime {
     // ModelRenderer strongly as a WeakHashMap value would pin the ModelBase key forever. Wrapping
     // each ModelRenderer in a WeakReference breaks the reference cycle while keeping live parts cached.
     private static final Map<ModelBase, Map<String, WeakReference<ModelRenderer>>> PART_CACHE = new WeakHashMap<>();
+    /**
+     * Bind location per loaded program, resolved once from the program's root sheet and
+     * dropped on every reload ({@link #invalidateAll()}). Weakly keyed by the immutable
+     * program instance: values are {@link ResourceLocation}s and never reference the
+     * program, so a program no longer held anywhere cannot be pinned by this cache.
+     */
+    private static final Map<CemProgram, ResourceLocation> SHEET_CACHE = new WeakHashMap<>();
 
     /** Bit per pose field written by CEM, in the order the fields are restored below. */
     private static final int MASK_ROTATION_POINT = 0b000000111;
@@ -116,6 +123,7 @@ public final class CemRenderRuntime {
         MODEL_PROGRAM.clear();
         STATES.clear();
         PART_CACHE.clear();
+        SHEET_CACHE.clear();
         CemAdditiveGeometry.invalidateAll();
         CemAdapterRegistry.clearSharedAdapters();
     }
@@ -220,13 +228,35 @@ public final class CemRenderRuntime {
             return base;
         }
         CemProgram program = FacetCem.program(modelName);
-        String sheet = program == null ? null : program.resolvedTexturePath();
+        ResourceLocation sheet = sheetLocation(program);
+        return sheet == null ? base : sheet;
+    }
+
+    /**
+     * The bind location for {@code program}'s root sheet, or {@code null} when the program
+     * has no usable sheet or the resolved sheet is not an {@code assets/<domain>/<path>}
+     * shape. This runs per entity at {@code bindEntityTexture}, so the steady-state hit is
+     * a get-first probe that allocates nothing; the substrings and the
+     * {@link ResourceLocation} are built once per loaded program instance. Synchronized on
+     * this class, the same monitor {@link #invalidateAll()} clears the cache under.
+     */
+    static synchronized ResourceLocation sheetLocation(CemProgram program) {
+        if (program == null) {
+            return null;
+        }
+        ResourceLocation cached = SHEET_CACHE.get(program);
+        if (cached != null) {
+            return cached;
+        }
+        String sheet = program.resolvedTexturePath();
         int slash = sheetSlash(sheet);
         if (slash < 0) {
-            return base;
+            return null;
         }
-        return new ResourceLocation(sheet.substring("assets/".length(), slash),
+        ResourceLocation location = new ResourceLocation(sheet.substring("assets/".length(), slash),
                 sheet.substring(slash + 1));
+        SHEET_CACHE.put(program, location);
+        return location;
     }
 
     /**
