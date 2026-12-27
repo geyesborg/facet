@@ -456,34 +456,72 @@ public class PackDirectives {
 		// The capital-C shadowColor spelling is the same buffer as
 		// shadowcolor, as every shadowcolor directive already accepts;
 		// it canonicalises to the lowercase name the flip lookup uses.
-		for (String prefix : new String[]{"colortex", "shadowcolor", "shadowColor"}) {
-			if (buffer.startsWith(prefix)) {
-				int index;
-
-				try {
-					index = Integer.parseInt(buffer.substring(prefix.length()));
-				} catch (NumberFormatException e) {
-					return null;
-				}
-
-				// Only canonically spelled names denote a target, mirroring
-				// the blend-directive rule: colortex01 or colortex+1 would
-				// otherwise be stored verbatim, never match the colortex1
-				// lookup, and silently no-op instead of warning as unknown;
-				// colortex16 and beyond have no buffer at all, and neither
-				// do shadowcolor8 and beyond under either spelling.
-				boolean inRange = "colortex".equals(prefix)
-						? index < IrisLimits.MAX_COLOR_BUFFERS
-						: index < PackShadowDirectives.MAX_SHADOW_COLOR_BUFFERS_IRIS;
-
-				if (index < 0 || !inRange || !buffer.equals(prefix + index)) {
-					return null;
-				}
-				return "colortex".equals(prefix) ? buffer : "shadowcolor" + index;
-			}
+		// The three prefixes are disjoint, so they are tried in the
+		// same order the prefix-array loop tried them, without
+		// allocating that array on every call.
+		if (buffer.startsWith("colortex")) {
+			return canonicalFlipTarget(buffer, "colortex",
+					IrisLimits.MAX_COLOR_BUFFERS, true);
+		}
+		if (buffer.startsWith("shadowcolor")) {
+			return canonicalFlipTarget(buffer, "shadowcolor",
+					PackShadowDirectives.MAX_SHADOW_COLOR_BUFFERS_IRIS, true);
+		}
+		if (buffer.startsWith("shadowColor")) {
+			return canonicalFlipTarget(buffer, "shadowColor",
+					PackShadowDirectives.MAX_SHADOW_COLOR_BUFFERS_IRIS, false);
 		}
 
 		return null;
+	}
+
+	/**
+	 * The canonical name for a buffer already known to start with
+	 * {@code prefix}, or null when it denotes no target. The index is
+	 * parsed in place and the canonical-spelling check scans the
+	 * suffix, so neither cuts out a substring nor builds the
+	 * {@code prefix + index} string just to compare against it.
+	 * {@code keepSpelling} names are already canonical and pass
+	 * through as-is; the shadowColor alias is rebuilt lowercase.
+	 */
+	private static String canonicalFlipTarget(String buffer, String prefix,
+			int maxBuffers, boolean keepSpelling) {
+		int index;
+
+		try {
+			index = Integer.parseInt(buffer, prefix.length(), buffer.length(), 10);
+		} catch (NumberFormatException e) {
+			return null;
+		}
+
+		// Only canonically spelled names denote a target, mirroring
+		// the blend-directive rule: colortex01 or colortex+1 would
+		// otherwise be stored verbatim, never match the colortex1
+		// lookup, and silently no-op instead of warning as unknown;
+		// colortex16 and beyond have no buffer at all, and neither
+		// do shadowcolor8 and beyond under either spelling. The
+		// suffix is the canonical spelling exactly when it is ASCII
+		// digits with no leading zero: a sign, a Unicode digit (which
+		// parseInt accepts) or a leading zero all refuse, as the
+		// prefix + index comparison refused them.
+		if (index < 0 || index >= maxBuffers
+				|| !isCanonicalIndexSpelling(buffer, prefix.length())) {
+			return null;
+		}
+		return keepSpelling ? buffer : "shadowcolor" + index;
+	}
+
+	private static boolean isCanonicalIndexSpelling(String buffer, int start) {
+		if (buffer.length() - start > 1 && buffer.charAt(start) == '0') {
+			return false;
+		}
+		for (int i = start; i < buffer.length(); i++) {
+			char c = buffer.charAt(i);
+			if (c < '0' || c > '9') {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/** The raw {@code size.buffer.*} override declared for one colour buffer, if any. */
