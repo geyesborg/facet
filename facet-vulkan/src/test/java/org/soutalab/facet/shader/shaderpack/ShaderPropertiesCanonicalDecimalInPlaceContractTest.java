@@ -52,11 +52,13 @@ class ShaderPropertiesCanonicalDecimalInPlaceContractTest {
                     "indirect offset " + alias + " names no offset");
         }
 
+        // Any-case prefix: an exact duplicate key would collapse in
+        // Properties before the handler ever saw the genuine entry.
         ShaderProperties overwritten = properties(tempDir,
                 "bufferObject.1=2048\n"
                         + "bufferObject.\u0661=4096\n"
                         + "indirect.composite=1 16\n"
-                        + "indirect.composite=1 \u0663\u0662\n");
+                        + "INDIRECT.composite=1 \u0663\u0662\n");
         assertEquals(2048, overwritten.getBufferObjects().get(1).size(),
                 "a Unicode-digit alias does not overwrite the genuine buffer");
         assertEquals(16L, overwritten.getIndirectPointers().get("composite").offset(),
