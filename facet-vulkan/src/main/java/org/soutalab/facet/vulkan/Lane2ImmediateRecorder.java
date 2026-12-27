@@ -13249,7 +13249,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         // The same materialisation the slow path performs before its preflight:
         // after it, the scratch state and the key derived from it are this batch's own.
-        facet$materializeOfferState();
+        // A blend state the state conversion refuses keeps the batch on the recorder path,
+        // which owns the refusal and its counter; it must never be taken with a substituted state.
+        if (!facet$liveBlendStateSupported() || !facet$materializeOfferState()) {
+            facet$noteFastPathGateRefusal(FP_GATE_PREPARE_REFUSED);
+            return false;
+        }
         int[] state = this.facet$stateScratch;
         long stateKey = facet$stateKey(formatId, state);
         int boundTexture = this.immediateState.boundTextureName();
@@ -13983,6 +13988,69 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.currentGroupDepthRangeFar = this.rasterState.depthRangeFar();
     }
 
+    /**
+     * The raw light-coordinate diagnostic for a particle batch, split out of
+     * {@link #submitImmediateBatchBody} to keep that method under HotSpot's HugeMethodLimit: the
+     * logging block pushed it to 8031 bytes of bytecode, 31 over the 8000-byte limit (PR #6721).
+     * <p>
+     * Runs at most four times a session (the first one logs both vertices and its caller stack):
+     * the shader's conversion is right and the layout is right, so what is left is whether the
+     * input matches what GL would use - the lightmap is at offset 24 in this layout. Values near
+     * 0 would mean the batch is unlit rather than lit differently.
+     */
+    private void facet$logLightCoordSample(long vertexAddress, int vertexStride, int vertexCount) {
+        this.lightCoordLogged++;
+        try {
+            long at = vertexAddress + 24;
+            int first = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(at));
+            int second = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(at + vertexStride));
+            int last = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(
+                    vertexAddress + 24 + (long) (vertexCount - 1) * vertexStride));
+            float vx = org.lwjgl.system.MemoryUtil.memGetFloat(at - 24);
+            float vy = org.lwjgl.system.MemoryUtil.memGetFloat(at - 24 + 4);
+            float vz = org.lwjgl.system.MemoryUtil.memGetFloat(at - 24 + 8);
+            System.out.println("[Facet] FACET_FMT5_POS first=(" + round3(vx) + "," + round3(vy) + "," + round3(vz)
+                    + ") camera=(" + round3(this.glModelView[12]) + "," + round3(this.glModelView[13]) + ","
+                    + round3(this.glModelView[14]) + ")");
+            System.out.println("[Facet] FACET_LIGHTCOORD fmt=5 stride=" + vertexStride + " count=" + vertexCount
+                    + " first=0x" + Integer.toHexString(first) + "(" + first + ")"
+                    + " second=0x" + Integer.toHexString(second) + "(" + second + ")"
+                    + " last=0x" + Integer.toHexString(last) + "(" + last + ")"
+                    + " u_first=" + round3((first & 0xFF) / 16.0f) + " v_first=" + round3(((first >> 8) & 0xFF) / 16.0f)
+                    + " uraw_first=" + round3(first / 256.0f));
+            // Every vertex field of the first two vertices, once: whether the zero lights travel with a colour that
+            // is also zero (padding never written) or a real particle that happened to be unlit.
+            if (this.lightCoordLogged == 1) {
+                float tu0 = org.lwjgl.system.MemoryUtil.memGetFloat(vertexAddress + 12);
+                float tv0 = org.lwjgl.system.MemoryUtil.memGetFloat(vertexAddress + 16);
+                int c0 = org.lwjgl.system.MemoryUtil.memGetInt(vertexAddress + 20);
+                int lu0 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(vertexAddress + 24));
+                int lv0 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(vertexAddress + 26));
+                long v1 = vertexAddress + vertexStride;
+                float tu1 = org.lwjgl.system.MemoryUtil.memGetFloat(v1 + 12);
+                float tv1 = org.lwjgl.system.MemoryUtil.memGetFloat(v1 + 16);
+                int c1 = org.lwjgl.system.MemoryUtil.memGetInt(v1 + 20);
+                int lu1 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(v1 + 24));
+                int lv1 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(v1 + 26));
+                System.out.println("[Facet] FACET_FMT5_VERTEX"
+                        + " v0 uv=(" + round3(tu0) + "," + round3(tv0) + ") color=0x"
+                        + Integer.toHexString(c0) + " lmap=(" + lu0 + "," + lv0 + ")"
+                        + " v1 uv=(" + round3(tu1) + "," + round3(tv1) + ") color=0x"
+                        + Integer.toHexString(c1) + " lmap=(" + lu1 + "," + lv1 + ")");
+                StackTraceElement[] stack = new Throwable().getStackTrace();
+                StringBuilder frames = new StringBuilder();
+                // Skip this helper's own frame so the report names the same caller frames as before.
+                for (int i = 2; i < Math.min(stack.length, 15); i++) {
+                    frames.append(" <- ").append(stack[i].getClassName()).append('.')
+                            .append(stack[i].getMethodName()).append(':').append(stack[i].getLineNumber());
+                }
+                System.out.println("[Facet] FACET_FMT5_SITE" + frames);
+            }
+        } catch (RuntimeException | LinkageError error) {
+            this.lightCoordLogged = 4;
+        }
+    }
+
     boolean submitImmediateBatchBody(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
                                              int vertexCount, int drawMode, NativeGeometryBuffer retained) {
         if (!this.pendingRawWrites.isEmpty() && !this.immediateWindowBusy) {
@@ -14088,58 +14156,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return false;
         }
         if (formatId == 5 && this.lightCoordLogged < 4 && vertexAddress != 0 && vertexCount > 0) {
-            // The raw light coordinates of a particle batch, a few times. The shader's conversion is right and the layout is
-            // right, so what is left is whether the input matches what GL would use - the lightmap is at offset 24 in this
-            // layout. Values near 0 would mean the batch is unlit rather than lit differently.
-            this.lightCoordLogged++;
-            try {
-                long at = vertexAddress + 24;
-                int first = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(at));
-                int second = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(at + vertexStride));
-                int last = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(
-                        vertexAddress + 24 + (long) (vertexCount - 1) * vertexStride));
-                float vx = org.lwjgl.system.MemoryUtil.memGetFloat(at - 24);
-                float vy = org.lwjgl.system.MemoryUtil.memGetFloat(at - 24 + 4);
-                float vz = org.lwjgl.system.MemoryUtil.memGetFloat(at - 24 + 8);
-                System.out.println("[Facet] FACET_FMT5_POS first=(" + round3(vx) + "," + round3(vy) + "," + round3(vz)
-                        + ") camera=(" + round3(this.glModelView[12]) + "," + round3(this.glModelView[13]) + ","
-                        + round3(this.glModelView[14]) + ")");
-                System.out.println("[Facet] FACET_LIGHTCOORD fmt=5 stride=" + vertexStride + " count=" + vertexCount
-                        + " first=0x" + Integer.toHexString(first) + "(" + first + ")"
-                        + " second=0x" + Integer.toHexString(second) + "(" + second + ")"
-                        + " last=0x" + Integer.toHexString(last) + "(" + last + ")"
-                        + " u_first=" + round3((first & 0xFF) / 16.0f) + " v_first=" + round3(((first >> 8) & 0xFF) / 16.0f)
-                        + " uraw_first=" + round3(first / 256.0f));
-                // Every vertex field of the first two vertices, once: whether the zero lights travel with a colour that
-                // is also zero (padding never written) or a real particle that happened to be unlit.
-                if (this.lightCoordLogged == 1) {
-                    float tu0 = org.lwjgl.system.MemoryUtil.memGetFloat(vertexAddress + 12);
-                    float tv0 = org.lwjgl.system.MemoryUtil.memGetFloat(vertexAddress + 16);
-                    int c0 = org.lwjgl.system.MemoryUtil.memGetInt(vertexAddress + 20);
-                    int lu0 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(vertexAddress + 24));
-                    int lv0 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(vertexAddress + 26));
-                    long v1 = vertexAddress + vertexStride;
-                    float tu1 = org.lwjgl.system.MemoryUtil.memGetFloat(v1 + 12);
-                    float tv1 = org.lwjgl.system.MemoryUtil.memGetFloat(v1 + 16);
-                    int c1 = org.lwjgl.system.MemoryUtil.memGetInt(v1 + 20);
-                    int lu1 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(v1 + 24));
-                    int lv1 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(v1 + 26));
-                    System.out.println("[Facet] FACET_FMT5_VERTEX"
-                            + " v0 uv=(" + round3(tu0) + "," + round3(tv0) + ") color=0x"
-                            + Integer.toHexString(c0) + " lmap=(" + lu0 + "," + lv0 + ")"
-                            + " v1 uv=(" + round3(tu1) + "," + round3(tv1) + ") color=0x"
-                            + Integer.toHexString(c1) + " lmap=(" + lu1 + "," + lv1 + ")");
-                    StackTraceElement[] stack = new Throwable().getStackTrace();
-                    StringBuilder frames = new StringBuilder();
-                    for (int i = 1; i < Math.min(stack.length, 14); i++) {
-                        frames.append(" <- ").append(stack[i].getClassName()).append('.')
-                                .append(stack[i].getMethodName()).append(':').append(stack[i].getLineNumber());
-                    }
-                    System.out.println("[Facet] FACET_FMT5_SITE" + frames);
-                }
-            } catch (RuntimeException | LinkageError error) {
-                this.lightCoordLogged = 4;
-            }
+            // The raw light coordinates of a particle batch, a few times; the detail and its
+            // logging live in the helper split out to keep this method under HugeMethodLimit.
+            facet$logLightCoordSample(vertexAddress, vertexStride, vertexCount);
         }
         int expectedStride = facet$expectedStride(formatId);
         // The property name says "present from composite", and that is what it is for - but with the check below it
@@ -14421,6 +14440,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // place that reads the values.
             int[] state = this.facet$stateScratch;
             long stateKey = facet$offerStateKey(formatId);
+            if (this.facet$offerStateRefusal != null) {
+                this.immediateLastRefusal = this.facet$offerStateRefusal;
+                this.immediateStatistics.noteRefusedBeforeAppend();
+                facet$flushBeforeRefusal();
+                return false;
+            }
             if (BATCH_TIMINGS) this.immediateStatistics.addStateKeyNanos(System.nanoTime() - captureStart);
             if (SKY_NO_DEPTH && formatId == 7 && vertexCount == 676) {
                 // Diagnostic only: the same draw with the depth test removed, so the picture says whether the depth
@@ -14647,7 +14672,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.slowPathWriteEpoch = VulkanTextureRegistry.captureStore().textureWriteEpoch();
             // The slow path is the only reader of the captured values, and the key cache may have left the scratch
             // array stale: materialise it here, once, before the preflight and the group open both read it.
-            facet$materializeOfferState();
+            if (!facet$materializeOfferState()) {
+                this.immediateLastRefusal = "unsupported GL blend state: "
+                        + facet$unsupportedBlendReason(this.facet$stateSignature);
+                this.immediateStatistics.noteRefusedBeforeAppend();
+                facet$flushPendingForGlDrawCause(GlDrawWindowCensus.CAUSE_BATCH_SUBMIT);
+                return false;
+            }
             long prepareStart = BATCH_TIMINGS ? System.nanoTime() : 0L;
             PreparedImmediate prepared = prepareImmediate(formatId, boundTexture, stateKey, state,
                     liveTextureImage, !wrapperMayHaveMoved);
@@ -16662,21 +16693,40 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
-     * The sixteen-int state a signature maps to, with the lab switches applied.
+     * The state a signature maps to, with the lab switches applied, or {@code false} when the enabled blend state
+     * cannot be expressed.
      * <p>
      * Pure and static: the same signature always produces the same state, which is the property the model replay path
      * depends on when it keeps the array instead of capturing it again. The switches keep their meaning - each
      * substitutes the value the pipeline baked before a finding was fixed - and the window-target alpha mask stays
      * here because it is part of what a batch is told, not of the state the game asked for.
+     * <p>
+     * A blend factor outside {@link #glBlendFactorToVk}'s domain (including GL's dual-source factors, which the
+     * immediate pipeline cannot express) or a blend equation outside {@link #glBlendEquationToVk}'s domain returns
+     * {@code false} and leaves {@code state} untouched. Callers refuse the batch or draw rather than silently
+     * substitute a different input; the fallbacks this method used to write are gone. The factors and equations are
+     * ignored while blending is disabled, as GL ignores them.
      */
-    static void facet$stateFromSignature(int[] signature, int[] state) {
+    static boolean facet$stateFromSignature(int[] signature, int[] state) {
         boolean blend = signature[SIGNATURE_BLEND] != 0;
-        int source = blend ? glBlendFactorToVk(signature[SIGNATURE_SRC_RGB]) : 0;
-        int destination = blend ? glBlendFactorToVk(signature[SIGNATURE_DST_RGB]) : 0;
-        int sourceAlpha = blend ? glBlendFactorToVk(signature[SIGNATURE_SRC_ALPHA]) : 0;
-        int destinationAlpha = blend ? glBlendFactorToVk(signature[SIGNATURE_DST_ALPHA]) : 0;
-        int colorOp = blend ? glBlendEquationToVk(signature[SIGNATURE_EQ_RGB]) : 0;
-        int alphaOp = blend ? glBlendEquationToVk(signature[SIGNATURE_EQ_ALPHA]) : 0;
+        int source = 0;
+        int destination = 0;
+        int sourceAlpha = 0;
+        int destinationAlpha = 0;
+        int colorOp = 0;
+        int alphaOp = 0;
+        if (blend) {
+            source = glBlendFactorToVk(signature[SIGNATURE_SRC_RGB]);
+            destination = glBlendFactorToVk(signature[SIGNATURE_DST_RGB]);
+            sourceAlpha = glBlendFactorToVk(signature[SIGNATURE_SRC_ALPHA]);
+            destinationAlpha = glBlendFactorToVk(signature[SIGNATURE_DST_ALPHA]);
+            colorOp = glBlendEquationToVk(signature[SIGNATURE_EQ_RGB]);
+            alphaOp = glBlendEquationToVk(signature[SIGNATURE_EQ_ALPHA]);
+            if (source < 0 || destination < 0 || sourceAlpha < 0 || destinationAlpha < 0
+                    || colorOp < 0 || alphaOp < 0) {
+                return false;
+            }
+        }
         int writeMask = signature[SIGNATURE_COLOR_MASK];
         // Comparison switch, default on: forcing the threshold to zero isolates alpha testing in one build.
         boolean alphaTest = ALPHA_TEST_ENABLED && signature[SIGNATURE_ALPHA_TEST] != 0;
@@ -16711,8 +16761,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             alphaFunction = ALPHA_FUNC_OVERRIDE;
         }
         state[0] = blend ? 1 : 0;
-        state[1] = source < 0 ? org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC_ALPHA : source;
-        state[2] = destination < 0 ? org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : destination;
+        state[1] = source;
+        state[2] = destination;
         state[3] = signature[SIGNATURE_DEPTH_TEST] != 0 ? 1 : 0;
         state[4] = signature[SIGNATURE_DEPTH_WRITE] != 0 ? 1 : 0;
         // The cull slot carries the enable, the face and the winding: the pipelines bake all three (VulkanCullState),
@@ -16723,8 +16773,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         state[7] = signature[SIGNATURE_DEPTH_FUNC];
         state[8] = signature[SIGNATURE_LIGHTING] != 0 ? 1 : 0;
         // The first nine slots above keep their meaning; the appended ones follow.
-        state[9] = sourceAlpha < 0 ? org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE : sourceAlpha;
-        state[10] = destinationAlpha < 0 ? org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : destinationAlpha;
+        state[9] = sourceAlpha;
+        state[10] = destinationAlpha;
         state[11] = writeMask;
         state[12] = colorOp;
         state[13] = alphaOp;
@@ -16749,6 +16799,71 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     ? VulkanLogicOpState.encode(signature[SIGNATURE_LOGIC_OP] != 0, signature[SIGNATURE_LOGIC_OPCODE])
                     : VulkanLogicOpState.DISABLED;
         }
+        return true;
+    }
+
+    /**
+     * {@return whether every enabled blend input of a signature maps to a Vulkan value}.
+     * <p>
+     * The guard the model replay path asks before it arms a tuple and the checker behind
+     * {@link #facet$unsupportedBlendReason}; it shares the domains of {@link #glBlendFactorToVk} and
+     * {@link #glBlendEquationToVk} so a change to either translator is seen here too. A disabled blend reads no
+     * factors or equations, as in the state conversion.
+     */
+    static boolean facet$blendSignatureSupported(int[] signature) {
+        return signature[SIGNATURE_BLEND] == 0
+                || (glBlendFactorToVk(signature[SIGNATURE_SRC_RGB]) >= 0
+                        && glBlendFactorToVk(signature[SIGNATURE_DST_RGB]) >= 0
+                        && glBlendFactorToVk(signature[SIGNATURE_SRC_ALPHA]) >= 0
+                        && glBlendFactorToVk(signature[SIGNATURE_DST_ALPHA]) >= 0
+                        && glBlendEquationToVk(signature[SIGNATURE_EQ_RGB]) >= 0
+                        && glBlendEquationToVk(signature[SIGNATURE_EQ_ALPHA]) >= 0);
+    }
+
+    /**
+     * {@return the unsupported blend factors or equations of a signature for a refusal line, or null when supported}.
+     * <p>
+     * Cold path only: a refusal logs which GL enums the game asked for, so a mod's dual-source or bogus input can
+     * be named instead of reading as an unexplained skipped draw.
+     */
+    static String facet$unsupportedBlendReason(int[] signature) {
+        if (facet$blendSignatureSupported(signature)) {
+            return null;
+        }
+        StringBuilder reason = new StringBuilder();
+        appendUnsupportedBlendFactor(reason, "srcRgb", signature[SIGNATURE_SRC_RGB]);
+        appendUnsupportedBlendFactor(reason, "dstRgb", signature[SIGNATURE_DST_RGB]);
+        appendUnsupportedBlendFactor(reason, "srcAlpha", signature[SIGNATURE_SRC_ALPHA]);
+        appendUnsupportedBlendFactor(reason, "dstAlpha", signature[SIGNATURE_DST_ALPHA]);
+        if (reason.length() == 0) {
+            return "unsupported GL blend equation (rgb=0x"
+                    + Integer.toHexString(signature[SIGNATURE_EQ_RGB]) + " alpha=0x"
+                    + Integer.toHexString(signature[SIGNATURE_EQ_ALPHA]) + ")";
+        }
+        return "unsupported GL blend factor (" + reason + ")";
+    }
+
+    private static void appendUnsupportedBlendFactor(StringBuilder reason, String name, int glFactor) {
+        if (glBlendFactorToVk(glFactor) >= 0) {
+            return;
+        }
+        if (reason.length() > 0) {
+            reason.append(' ');
+        }
+        reason.append(name).append("=0x").append(Integer.toHexString(glFactor));
+    }
+
+    /** {@return whether the live mirror's enabled blend factors and equations are expressible}. */
+    boolean facet$liveBlendStateSupported() {
+        if (!this.immediateState.blendEnabled()) {
+            return true;
+        }
+        return glBlendFactorToVk(this.immediateState.blendSrcRgb()) >= 0
+                && glBlendFactorToVk(this.immediateState.blendDstRgb()) >= 0
+                && glBlendFactorToVk(this.immediateState.blendSrcAlpha()) >= 0
+                && glBlendFactorToVk(this.immediateState.blendDstAlpha()) >= 0
+                && glBlendEquationToVk(this.immediateState.blendEquationRgb()) >= 0
+                && glBlendEquationToVk(this.immediateState.blendEquationAlpha()) >= 0;
     }
 
 
@@ -16819,17 +16934,53 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * before the change still reads what it read. The key is computed over the whole array
      * ({@link #facet$stateKey}), which is what makes a batch that differs only in its alpha factors, its write mask
      * or its alpha comparison a different pipeline <em>and</em> a different group.
+     * <p>
+     * Returns {@code null} when the enabled blend state carries a factor or equation this renderer cannot express.
+     * A caller that gets {@code null} must refuse its draw; {@link #facet$stateRefusalReason()} names the input.
      */
     int[] facet$captureState() {
+        return facet$captureState(false);
+    }
+
+    /**
+     * Captures the state with blending forced off, for a call that draws blend-disabled regardless of the live GL
+     * state (the opaque framebuffer composite).
+     * <p>
+     * The live blend factors and equations are masked out of the signature, exactly as GL ignores them while
+     * blending is off, so an unexpressible live blend cannot refuse a draw that will never read it. The rest of the
+     * state is captured as {@link #facet$captureState()} does; the signature scratch is restored before returning, so
+     * {@link #facet$stateRefusalReason()} still names the live state's input.
+     */
+    int[] facet$captureStateWithBlendDisabled() {
+        return facet$captureState(true);
+    }
+
+    private int[] facet$captureState(boolean blendDisabled) {
         // Final-form Step 2's parity seat: this capture is the per-draw state read, so it is where the
         // single table and the legacy household are hash-compared. A no-op unless the parity probe is on.
         int[] signature = this.facet$stateSignature;
         facet$stateSignature(signature);
+        int liveBlend = 0;
+        if (blendDisabled) {
+            liveBlend = signature[SIGNATURE_BLEND];
+            signature[SIGNATURE_BLEND] = 0;
+        }
         int[] state = this.facet$stateScratch;
-        facet$stateFromSignature(signature, state);
+        boolean mapped = facet$stateFromSignature(signature, state);
+        if (blendDisabled) {
+            signature[SIGNATURE_BLEND] = liveBlend;
+        }
+        if (!mapped) {
+            return null;
+        }
         facet$applyMenuGuiProbe(state);
         facet$noteStateStatistics(state, signature[SIGNATURE_COLOR_MASK]);
         return state;
+    }
+
+    /** {@return why the last signature could not be captured, or null when it could}. */
+    String facet$stateRefusalReason() {
+        return facet$unsupportedBlendReason(this.facet$stateSignature);
     }
 
 
@@ -16858,8 +17009,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * path, which calls {@link #facet$materializeOfferState} before it uses them. That is also why the census moved
      * here from the capture: it counts groups, and its counters are named {@code *Groups}, so counting it once per
      * group rather than once per offer is what makes the names true.
+     * <p>
+     * Returns {@code 0} and records {@link #facet$offerStateRefusal} when the enabled blend state has a factor or
+     * equation this renderer cannot express; the caller refuses the batch before appending anything, and the refused
+     * state is never written to the key or packed caches.
      */
     long facet$offerStateKey(int formatId) {
+        this.facet$offerStateRefusal = null;
         long stateVersion = this.immediateState.keyStateVersion();
         NativeTextureEnvironment currentEnvironment = NativeTextureEnvironment.current();
         long environmentVersion = currentEnvironment.version();
@@ -16948,7 +17104,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (!sameFormatValid) {
             facet$stateSignature(signature, stateVersion, currentEnvironment, environmentVersion, windowTarget);
         }
-        facet$materializeSignature(signature, captureStarted);
+        if (!facet$materializeSignature(signature, captureStarted)) {
+            this.facet$offerStateRefusal = facet$unsupportedBlendReason(signature);
+            return 0L;
+        }
         long key = facet$stateKey(formatId, this.facet$stateScratch);
         if (this.facet$keyCacheValids[slot] && key == this.facet$keyCacheKeys[slot]) this.facet$keyMissSameKey++;
         if (packedSlot >= 0) {
@@ -17013,23 +17172,29 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * Called by the key resolution's miss branch (which needs the values to hash) and by the slow path (which reads
      * them). Idempotent: the flag says whether the array already holds the state the current key was taken under, so
      * a slow path that follows a miss pays nothing.
+     * {@return whether the state is expressible; false leaves the scratch untouched and {@link #facet$offerStateFresh}
+     * clear so the caller refuses instead of using a substituted state}.
      */
-    void facet$materializeOfferState() {
+    boolean facet$materializeOfferState() {
         if (this.facet$offerStateFresh) {
-            return;
+            return true;
         }
         long started = BATCH_TIMINGS ? System.nanoTime() : 0L;
         int[] signature = this.facet$stateSignature;
         facet$stateSignature(signature);
-        facet$materializeSignature(signature, started);
+        return facet$materializeSignature(signature, started);
     }
 
-    void facet$materializeSignature(int[] signature, long started) {
-        facet$stateFromSignature(signature, this.facet$stateScratch);
+    boolean facet$materializeSignature(int[] signature, long started) {
+        if (!facet$stateFromSignature(signature, this.facet$stateScratch)) {
+            this.facet$offerStateFresh = false;
+            return false;
+        }
         facet$applyMenuGuiProbe(this.facet$stateScratch);
         facet$noteStateStatistics(this.facet$stateScratch, signature[SIGNATURE_COLOR_MASK]);
         this.facet$offerStateFresh = true;
         if (BATCH_TIMINGS) this.immediateStatistics.addCaptureStateNanos(System.nanoTime() - started);
+        return true;
     }
 
 
@@ -17095,6 +17260,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Whether {@link #facet$stateScratch} holds the state the current offer key was taken under. */
     boolean facet$offerStateFresh;
+
+    /** Why the last {@link #facet$offerStateKey} returned no key, or null when it did. */
+    String facet$offerStateRefusal;
 
 
     /** {@return the offer state-key cache's hits and misses, for the verification summary}. */
@@ -17176,9 +17344,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
-     * The Vulkan blend op for one OpenGL blend equation. GL's constants are not Vulkan's and not ordinals of each
-     * other, so this is a translation and not a cast; an equation this renderer does not know falls back to ADD, which
-     * is GL's initial state and the one every caller in the fixture actually sets.
+     * The Vulkan blend op for one OpenGL blend equation, or -1 when it is not one of GL's five defined equations.
+     * GL's constants are not Vulkan's and not ordinals of each other, so this is a translation and not a cast.
+     * An unknown equation has no Vulkan operation the renderer can honestly bake: returning -1 lets the state
+     * conversion and the fast-path gate refuse the batch or draw instead of silently substituting ADD.
      */
     static int glBlendEquationToVk(int glEquation) {
         switch (glEquation) {
@@ -17187,8 +17356,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 return org.lwjgl.vulkan.VK10.VK_BLEND_OP_REVERSE_SUBTRACT;
             case Lane2ImmediateState.BLEND_MIN: return org.lwjgl.vulkan.VK10.VK_BLEND_OP_MIN;
             case Lane2ImmediateState.BLEND_MAX: return org.lwjgl.vulkan.VK10.VK_BLEND_OP_MAX;
-            case Lane2ImmediateState.BLEND_FUNC_ADD:
-            default: return org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD;
+            case Lane2ImmediateState.BLEND_FUNC_ADD: return org.lwjgl.vulkan.VK10.VK_BLEND_OP_ADD;
+            default: return -1;
         }
     }
 
@@ -26953,8 +27122,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * correspondence is checkable rather than implied: 0 ZERO, 1 ONE, 768 SRC_COLOR, 769 ONE_MINUS_SRC_COLOR,
      * 770 SRC_ALPHA, 771 ONE_MINUS_SRC_ALPHA, 772 DST_ALPHA, 773 ONE_MINUS_DST_ALPHA, 774 DST_COLOR,
      * 775 ONE_MINUS_DST_COLOR, 776 SRC_ALPHA_SATURATE, 32769 CONSTANT_COLOR, 32770 ONE_MINUS_CONSTANT_COLOR,
-     * 32771 CONSTANT_ALPHA, 32772 ONE_MINUS_CONSTANT_ALPHA. An unknown value returns -1 so the caller can refuse the
-     * batch rather than silently blend differently.
+     * 32771 CONSTANT_ALPHA, 32772 ONE_MINUS_CONSTANT_ALPHA. GL's dual-source factors ({@code GL_SRC1_COLOR} 0x88F9,
+     * {@code GL_SRC1_ALPHA} 0x8589 and their one-minus siblings) are unsupported by the immediate pipeline, and every
+     * unknown or unsupported value returns -1 so the caller refuses the batch rather than silently blend differently.
      */
     static int glBlendFactorToVk(int glFactor) {
         switch (glFactor) {

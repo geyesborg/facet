@@ -17,7 +17,7 @@ final class NativeFramebufferCompositor {
     private LeasedResource<VulkanDynamicMesh> quad;
     private float uMax, vMax;
     private long queued, selfCopiesSkipped;
-    /** Refused composites (drawpath audit DP-34): both throw seats below, counted so the verify line can gate on them. */
+    /** Refused composites (drawpath audit DP-34): throw seats and blend refusals, counted so the verify line can gate on them. */
     private long compositeRefusals;
 
     /** Rebuilt per composite; the group copies or shares the state, so the scratch itself is never retained. */
@@ -56,6 +56,10 @@ final class NativeFramebufferCompositor {
             GllessFrameTarget offTarget = b.offTargetTarget();
             if (offTarget != null && offTarget.isChainPairClearedTransparentBlack(sourceIdentity)) {
                 int[] checkState = b.facet$captureState();
+                if (checkState == null) {
+                    facet$refuseUnsupportedBlendState(texture, sourceIdentity, sourceIsMain);
+                    return;
+                }
                 // For a (0,0,0,0) source blended with ADD and (SRC_ALPHA|ONE, ONE_MINUS_SRC_ALPHA|ONE)
                 // and RGB-only writeMask (state[11]=7), output == dst identically.
                 if (checkState[0] != 0
@@ -90,30 +94,8 @@ final class NativeFramebufferCompositor {
             this.uMax = u;
             this.vMax = v;
         }
-        int[] liveState = b.facet$captureState();
-        if (this.stateScratch.length != liveState.length) {
-            this.stateScratch = new int[liveState.length];
-        }
-        System.arraycopy(liveState, 0, this.stateScratch, 0, liveState.length);
-        int[] state = this.stateScratch;
-        state[3] = 0; // depth test
-        state[4] = 0; // depth write
-        state[5] = 0; // a full-surface operation has no face-culling dependency
-        if (state.length > 16) {
-            state[16] = 0; // nor a polygon-mode one: the composite quad always fills
-        }
-        if (state.length > 17) {
-            state[17] = VulkanLogicOpState.DISABLED; // nor a logic-op one (#1822): the composite copies
-        }
-        state[6] = 0; // alpha reference
-        state[8] = 0; // lighting
-        state[11] = 7; // vanilla framebufferRenderExt writes RGB, retaining destination alpha
-        state[14] = 0; // alpha test disabled; sampled alpha controls blend only
-        if (opaque) {
-            state[0] = 0;
-            state[1] = state[2] = state[9] = state[10] = 0;
-            state[12] = state[13] = VK_BLEND_OP_ADD;
-        }
+        int[] state = facet$compositeState(opaque, texture, sourceIdentity, sourceIsMain);
+        if (state == null) return;
         long key = b.facet$stateKey(VulkanImmediateFormats.POSITION_TEX_COLOR, state);
         PreparedImmediate material = b.prepareImmediate(VulkanImmediateFormats.POSITION_TEX_COLOR, texture, key, state);
         if (material == null) {
@@ -163,6 +145,51 @@ final class NativeFramebufferCompositor {
         this.queued++;
     }
 
+    /**
+     * Captures the live state into the composite's scratch and applies the composite's fixed overrides.
+     * <p>
+     * An opaque composite writes with blending disabled (the overrides below set it, whatever GL holds), so it
+     * captures the state with the live blend enable masked off: GL ignores blend factors and equations while
+     * blending is off, and an unsupported live factor or equation must not refuse a composite that never reads
+     * them. A non-opaque composite keeps the live blend state and refuses when that state has no honest mapping,
+     * rather than substituting a factor.
+     *
+     * @return the composite state, or {@code null} after counting and printing a non-opaque refusal
+     */
+    int[] facet$compositeState(boolean opaque, int texture, long sourceIdentity, boolean sourceIsMain) {
+        int[] liveState = opaque
+                ? b.facet$captureStateWithBlendDisabled()
+                : b.facet$captureState();
+        if (liveState == null) {
+            facet$refuseUnsupportedBlendState(texture, sourceIdentity, sourceIsMain);
+            return null;
+        }
+        if (this.stateScratch.length != liveState.length) {
+            this.stateScratch = new int[liveState.length];
+        }
+        System.arraycopy(liveState, 0, this.stateScratch, 0, liveState.length);
+        int[] state = this.stateScratch;
+        state[3] = 0; // depth test
+        state[4] = 0; // depth write
+        state[5] = 0; // a full-surface operation has no face-culling dependency
+        if (state.length > 16) {
+            state[16] = 0; // nor a polygon-mode one: the composite quad always fills
+        }
+        if (state.length > 17) {
+            state[17] = VulkanLogicOpState.DISABLED; // nor a logic-op one (#1822): the composite copies
+        }
+        state[6] = 0; // alpha reference
+        state[8] = 0; // lighting
+        state[11] = 7; // vanilla framebufferRenderExt writes RGB, retaining destination alpha
+        state[14] = 0; // alpha test disabled; sampled alpha controls blend only
+        if (opaque) {
+            state[0] = 0;
+            state[1] = state[2] = state[9] = state[10] = 0;
+            state[12] = state[13] = VK_BLEND_OP_ADD;
+        }
+        return state;
+    }
+
     private static void vertex(VulkanDynamicMesh mesh, float x, float y, float u, float v) {
         mesh.nextVertex(); mesh.putPosition(x, y, 0); mesh.putUv(u, v); mesh.putColor(255,255,255,255);
     }
@@ -171,5 +198,12 @@ final class NativeFramebufferCompositor {
     void release() {
         if (this.quad != null) { this.quad.close(); this.quad = null; }
     }
+    private void facet$refuseUnsupportedBlendState(int texture, long sourceIdentity, boolean sourceIsMain) {
+        this.compositeRefusals++;
+        System.out.println("[Facet] FACET_COMPOSITE_REFUSED texture=" + texture
+                + " sourceIdentity=0x" + Long.toHexString(sourceIdentity) + " sourceIsMain=" + sourceIsMain
+                + " reason=unsupported blend state (" + b.facet$stateRefusalReason() + ")");
+    }
+
     String describe() { return "nativeFramebufferComposites=" + this.queued + " nativeSelfCopiesSkipped=" + this.selfCopiesSkipped + " nativeCompositeRefusals=" + this.compositeRefusals; }
 }

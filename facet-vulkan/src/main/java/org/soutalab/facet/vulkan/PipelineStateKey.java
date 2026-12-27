@@ -26,8 +26,9 @@ import org.soutalab.facet.vulkan.lane2.Lane2ImmediateState;
  *   {@link Lane2ImmediateState}'s {@code BLEND_*} constants. The 5-bit factor code below is
  *   injective over the union of both domains.</li>
  *   <li>blend equations reach the mirror as GL enums ({@code 0x8006..0x800B}); only their
- *   low nibble is stored, which is injective over the five defined equations and consistent
- *   with {@code glBlendEquationToVk}'s ADD default for unknown values in that family.</li>
+ *   low nibble is stored, which is injective over the five defined equations. An equation
+ *   outside that family is refused by {@code glBlendEquationToVk} and the blend gate rather
+ *   than defaulted to ADD, so a colliding low nibble never identifies an accepted state.</li>
  *   <li>depth and alpha functions reach the mirror as GL enums {@code 512..519}
  *   ({@code facet$vkCompareOp}'s domain; anything outside it bakes as LESS_OR_EQUAL). The
  *   alpha function's pre-first-call value is the ordinal {@code 4}, which lands in the
