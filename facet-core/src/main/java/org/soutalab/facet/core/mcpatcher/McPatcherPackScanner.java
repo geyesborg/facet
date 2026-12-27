@@ -814,19 +814,15 @@ public final class McPatcherPackScanner {
             }
         }
         if (colors != null) {
-            String colorDir = null;
-            for (String path : scanned) {
-                String file = path.substring(path.lastIndexOf('/') + 1);
-                if (isStemProperties(file, "color")) {
-                    colorDir = path.substring(0, path.length() - file.length());
-                    break;
-                }
-            }
+            String colorDir = ColorPropertiesPaths.colorPropertiesDirectory(scanned);
             if (colorDir != null) {
                 for (CustomColors.Channel channel : CHANNELS) {
                     String declared = colors.palettePath(channel);
                     if (declared != null) {
-                        out.add(colorDir + declared);
+                        String normalized = ColorPropertiesPaths.normalizePalettePath(declared);
+                        if (normalized != null) {
+                            out.add(colorDir + normalized);
+                        }
                     }
                 }
             }
@@ -1307,7 +1303,7 @@ public final class McPatcherPackScanner {
             return null;
         }
         // MP-5: color.properties sits directly under the root, not in a kind directory.
-        if (seg.length == 4 && isStemProperties(seg[3], "color")) {
+        if (seg.length == 4 && ColorPropertiesPaths.isRootColorProperties(path)) {
             return new Layout(seg[1], root, "color", "color.properties");
         }
         // The global CIT config also sits directly under the root in the

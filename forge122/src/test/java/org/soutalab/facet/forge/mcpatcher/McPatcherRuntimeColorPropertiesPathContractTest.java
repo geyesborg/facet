@@ -89,27 +89,39 @@ class McPatcherRuntimeColorPropertiesPathContractTest {
                 utf8("matchBlocks=stone\n"));
         pack.put("assets/aaa/mcpatcher/ctm/custom.png", png(0xAA0000));
         pack.put("assets/minecraft/mcpatcher/color.properties",
-                utf8("grass.palette=custom.png\n"));
-        pack.put("assets/minecraft/mcpatcher/custom.png", png(0x123456));
+                utf8("grass.palette=colormap/custom.png\n"));
+        pack.put("assets/minecraft/mcpatcher/colormap/custom.png", png(0x123456));
 
+        PackResourceSource source = PackResourceSource.ofMap(pack);
+        McPatcherPackScanner.Result result = McPatcherPackScanner.scan(source);
+        CustomColors colors = result.index().customColors();
+        assertNotNull(colors);
+        assertTrue(result.unsupported().isEmpty(),
+                () -> "the root color.properties's declared palette is consumed: "
+                        + result.unsupported());
+        McPatcherRuntime.install(result.index(), source);
         assertEquals(0x123456,
-                installAndResolve(pack, CustomColors.Channel.GRASS));
+                colors.resolve(CustomColors.Channel.GRASS, "plains", 0.5, 0.5, VANILLA));
     }
 
     @Test
     void declaredPalettePathsAreNormalisedBeforeExactLookup() throws IOException {
         Map<String, byte[]> pack = new HashMap<>();
         pack.put("assets/minecraft/mcpatcher/color.properties",
-                utf8("grass.palette=./grass.png\n"
+                utf8("grass.palette=./colormap/grass.png\n"
                         + "foliage.palette=colormap\\\\foliage.png\n"
                         + "water.palette=colormap//water.png\n"));
         // Strict map source: only the canonical slash-separated paths exist.
-        pack.put("assets/minecraft/mcpatcher/grass.png", png(0x101010));
+        pack.put("assets/minecraft/mcpatcher/colormap/grass.png", png(0x101010));
         pack.put("assets/minecraft/mcpatcher/colormap/foliage.png", png(0x202020));
         pack.put("assets/minecraft/mcpatcher/colormap/water.png", png(0x303030));
 
         PackResourceSource source = PackResourceSource.ofMap(pack);
-        McPatcherPackIndex index = McPatcherPackScanner.scan(source).index();
+        McPatcherPackScanner.Result result = McPatcherPackScanner.scan(source);
+        assertTrue(result.unsupported().isEmpty(),
+                () -> "declared palette spellings consume the canonical PNGs: "
+                        + result.unsupported());
+        McPatcherPackIndex index = result.index();
         CustomColors colors = index.customColors();
         assertNotNull(colors);
         McPatcherRuntime.install(index, source);
