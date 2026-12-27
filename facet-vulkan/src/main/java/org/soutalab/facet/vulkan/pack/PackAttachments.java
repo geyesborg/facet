@@ -1509,6 +1509,35 @@ final class PackAttachments implements AutoCloseable {
                 attachmentWritePending, clearArmed, mipDirty, hrKeys, hrLayouts);
     }
 
+    /**
+     * Captures the current state, reusing {@code reusable} when it already
+     * equals the live tracker state. Snapshots are immutable values, so a
+     * matching previous snapshot is returned as-is with no array allocation;
+     * any state change allocates a fresh snapshot and leaves the previous
+     * one intact.
+     */
+    StateSnapshot captureStateSnapshot(StateSnapshot reusable) {
+        if (reusable != null && matchesStateSnapshot(reusable)) {
+            return reusable;
+        }
+        return captureStateSnapshot();
+    }
+
+    /**
+     * Captures the state after recording a cached fullscreen chain. When
+     * recording mutated nothing, the entry snapshot ({@code entryState}) is
+     * also the post-state, so it is returned unchanged (the chain cache
+     * shares the one snapshot instead of capturing twice). Otherwise a
+     * previous post snapshot is reused when it equals the live state, or a
+     * fresh post snapshot is captured.
+     */
+    StateSnapshot capturePostState(StateSnapshot entryState, StateSnapshot previousPostState) {
+        if (matchesStateSnapshot(entryState)) {
+            return entryState;
+        }
+        return captureStateSnapshot(previousPostState);
+    }
+
     boolean matchesStateSnapshot(StateSnapshot snap) {
         if (snap == null || snap.resizeGen != resizeGeneration
                 || snap.shadowTex1Aliased != shadowTex1AliasedToShadowTex0
@@ -1610,6 +1639,105 @@ final class PackAttachments implements AutoCloseable {
         return activeTargets(outputNames, clear, outputNames, null);
     }
 
+    /**
+     * Reusable value memo for {@link #activeTargets}. The built
+     * {@link ActiveRenderTargets} is a pure value of its views and extent, so
+     * an entry whose value equals the freshly assembled one is returned
+     * directly even when the wrapper was built for a different name list. The
+     * per-call clear-arm and mip-dirty side effects are applied before the
+     * lookup, exactly as before; the memo only avoids re-allocating the array,
+     * immutable colour list and record when the resulting value is unchanged.
+     */
+    static final class ActiveTargetsMemo {
+        private static final int CAPACITY = 128;
+        private final ActiveRenderTargets[] entries = new ActiveRenderTargets[CAPACITY];
+        private final long[] hashes = new long[CAPACITY];
+        private int size;
+        private int victim;
+
+        static long hash(ActiveRenderTargets.RenderTargetView[] colors, int colorCount,
+                         ActiveRenderTargets.RenderTargetView depth, int width, int height) {
+            long h = 0x9E3779B97F4A7C15L ^ width;
+            h = h * 0xBF58476D1CE4E5B9L + height;
+            for (int i = 0; i < colorCount; i++) {
+                h = mixView(h, colors[i]);
+            }
+            return mixView(h, depth);
+        }
+
+        private static long mixView(long h, ActiveRenderTargets.RenderTargetView view) {
+            if (view == null) {
+                return h * 31 + 0x7f4a7c159e3779b9L;
+            }
+            h = h * 31 + view.imageViewHandle();
+            h = h * 31 + view.format();
+            h = h * 31 + view.loadOp().ordinal();
+            h = h * 31 + view.storeOp().ordinal();
+            return h;
+        }
+
+        ActiveRenderTargets lookup(ActiveRenderTargets.RenderTargetView[] colors, int colorCount,
+                                   ActiveRenderTargets.RenderTargetView depth,
+                                   int width, int height, long hash) {
+            for (int i = 0; i < size; i++) {
+                if (hashes[i] != hash) {
+                    continue;
+                }
+                ActiveRenderTargets candidate = entries[i];
+                if (matches(candidate, colors, colorCount, depth, width, height)) {
+                    return candidate;
+                }
+            }
+            return null;
+        }
+
+        void store(ActiveRenderTargets result, long hash) {
+            entries[victim] = result;
+            hashes[victim] = hash;
+            victim = (victim + 1) % CAPACITY;
+            if (size < CAPACITY) {
+                size++;
+            }
+        }
+
+        void clear() {
+            for (int i = 0; i < size; i++) {
+                entries[i] = null;
+                hashes[i] = 0L;
+            }
+            size = 0;
+            victim = 0;
+        }
+
+        private static boolean matches(ActiveRenderTargets candidate,
+                ActiveRenderTargets.RenderTargetView[] colors, int colorCount,
+                ActiveRenderTargets.RenderTargetView depth, int width, int height) {
+            if (candidate.width() != width || candidate.height() != height
+                    || !Objects.equals(candidate.depthAttachment(), depth)) {
+                return false;
+            }
+            List<ActiveRenderTargets.RenderTargetView> list = candidate.colorAttachments();
+            if (list.size() != colorCount) {
+                return false;
+            }
+            for (int i = 0; i < colorCount; i++) {
+                ActiveRenderTargets.RenderTargetView view = colors[i];
+                ActiveRenderTargets.RenderTargetView cached = list.get(i);
+                if (view != cached && !view.equals(cached)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    // Reusable assembly scratch for activeTargets; consumed synchronously in
+    // one call and never handed out (a miss copies the filled prefix into the
+    // result's own backing array).
+    private ActiveRenderTargets.RenderTargetView[] activeTargetsScratch =
+            new ActiveRenderTargets.RenderTargetView[0];
+    private ActiveTargetsMemo activeTargetsMemo = new ActiveTargetsMemo();
+
     /** The format shape of one output set: colour formats in output order, plus the depth format (0 when none). */
     record FormatShape(List<Integer> colorFormats, int depthFormat) {
     }
@@ -1660,11 +1788,20 @@ final class PackAttachments implements AutoCloseable {
     ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear,
                                       Collection<String> alternateOutputs,
                                       Collection<String> activeColorNames) {
-        // Built into a plain array and handed over through the trusted-list
-        // factory: the old ArrayList + record copyOf shape paid for two
-        // backing arrays and the list object on every pass (#1822).
-        ActiveRenderTargets.RenderTargetView[] colors =
-                new ActiveRenderTargets.RenderTargetView[outputNames.size()];
+        // Assembled into the reusable scratch first (value compare against the
+        // memo), then copied into the result's own exact-size array on a miss:
+        // the old ArrayList + record copyOf shape paid for two backing arrays
+        // and the list object on every pass (#1822).
+        ActiveRenderTargets.RenderTargetView[] scratch = activeTargetsScratch;
+        if (scratch == null || scratch.length < outputNames.size()) {
+            scratch = new ActiveRenderTargets.RenderTargetView[Math.max(outputNames.size(), 8)];
+            activeTargetsScratch = scratch;
+        }
+        ActiveTargetsMemo memo = activeTargetsMemo;
+        if (memo == null) {
+            memo = new ActiveTargetsMemo();
+            activeTargetsMemo = memo;
+        }
         int colorCount = 0;
         ActiveRenderTargets.RenderTargetView depth = null;
         String depthName = null;
@@ -1681,7 +1818,7 @@ final class PackAttachments implements AutoCloseable {
             }
             boolean depthTarget = isDepth(target.spec);
             if (!depthTarget && activeColorNames != null && !activeColorNames.contains(name)) {
-                colors[colorCount++] = NULL_COLOR_VIEW;
+                scratch[colorCount++] = NULL_COLOR_VIEW;
                 width = Math.max(width, target.width);
                 height = Math.max(height, target.height);
                 continue;
@@ -1709,7 +1846,7 @@ final class PackAttachments implements AutoCloseable {
                 depth = view;
                 depthName = name;
             } else {
-                colors[colorCount++] = view;
+                scratch[colorCount++] = view;
             }
             width = Math.max(width, target.width);
             height = Math.max(height, target.height);
@@ -1718,8 +1855,18 @@ final class PackAttachments implements AutoCloseable {
             width = viewWidth;
             height = viewHeight;
         }
-        return new ActiveRenderTargets(
+        long hash = ActiveTargetsMemo.hash(scratch, colorCount, depth, width, height);
+        ActiveRenderTargets memoized = memo.lookup(scratch, colorCount, depth, width, height, hash);
+        if (memoized != null) {
+            return memoized;
+        }
+        ActiveRenderTargets.RenderTargetView[] colors =
+                new ActiveRenderTargets.RenderTargetView[colorCount];
+        System.arraycopy(scratch, 0, colors, 0, colorCount);
+        ActiveRenderTargets result = new ActiveRenderTargets(
                 ActiveRenderTargets.immutableColorList(colors, colorCount), depth, width, height);
+        memo.store(result, hash);
+        return result;
     }
 
     /** Transitions the write image of a target to an attachment layout. */
@@ -2831,6 +2978,9 @@ final class PackAttachments implements AutoCloseable {
             scratch.layout = VK_IMAGE_LAYOUT_UNDEFINED;
         }
         halfResPool.clear();
+        if (activeTargetsMemo != null) {
+            activeTargetsMemo.clear();
+        }
         for (Target snap : shadowTerrainSnapshots.values()) {
             destroyTargetImages(device, snap);
         }
