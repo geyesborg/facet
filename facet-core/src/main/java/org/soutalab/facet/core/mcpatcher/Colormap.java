@@ -47,6 +47,25 @@ public final class Colormap {
         return argb[y * width + x] & 0xFFFFFF;
     }
 
+    /**
+     * The colour for a biome id at a world height in the era grid
+     * format ({@code palette.format=grid}, #2742): the x coordinate
+     * is the biome ID, one column per biome, and the y coordinate is
+     * the height, with world y=0 at the top of the image and the
+     * maximum build height at the bottom. A narrower image wraps in
+     * x (a 128-wide map gives rare biomes, common + 128, the common
+     * column; a 1-wide map is one height gradient for every biome),
+     * and a shorter image tops out: heights above it keep the
+     * bottom-row colour. Callers pass a non-negative era biome id;
+     * a biome with no era id never reaches here (the grid resolver
+     * falls back to vanilla instead of guessing a column).
+     */
+    public int colorAtGrid(int biomeId, int worldY) {
+        int x = Math.floorMod(biomeId, width);
+        int y = worldY < 0 ? 0 : Math.min(worldY, height - 1);
+        return argb[y * width + x] & 0xFFFFFF;
+    }
+
     private static double clamp01(double v) {
         return !(v > 0.0) ? 0.0 : v > 1.0 ? 1.0 : v;
     }
