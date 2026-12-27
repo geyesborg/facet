@@ -79,11 +79,13 @@ import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.LongConsumer;
+import java.util.function.LongSupplier;
 
 /**
  * The Lane 1 terrain frontend inside the window backend (S2-b): owns the resident section store,
@@ -756,7 +758,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final TerrainStageProgram[] generalPrograms = new TerrainStageProgram[KIND_COUNT];
     private final TerrainStageProgram[] axisNoLightPrograms = new TerrainStageProgram[KIND_COUNT];
     private final TerrainStageProgram[] generalNoLightPrograms = new TerrainStageProgram[KIND_COUNT];
-    private final Map<Long, Long> shaderModules = new HashMap<>();
+    // Content-keyed by the full SPIR-V word sequence (issue: same 32-bit hash
+    // aliasing defect as #6586). Accessed on the frontend's monitor, like the
+    // surrounding pipeline/cache state (shaderModule callers are synchronized).
+    private final Map<ShaderModuleKey, Long> shaderModules = new HashMap<>();
     // Primitive-valued (#1822 perf seat 103): pipelineFor probes this table
     // per terrain pass per frame through the reusable pipelineLookup key, so
     // a boxed HashMap<PipelineKey, Long> unboxed the retained handle on
@@ -6324,12 +6329,65 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return words;
     }
 
-    private long shaderModule(int[] spirvWords) {
-        long key = (long) spirvWords.hashCode() << 32 | spirvWords.length;
-        Long cached = shaderModules.get(key);
-        if (cached != null) {
-            return cached;
+    /**
+     * Cache key for {@link #shaderModules}: equality compares the complete SPIR-V
+     * word sequence, not only a 32-bit hash. Distinct modules can collide in
+     * {@link Arrays#hashCode}, and the previous hash-plus-length key then served one
+     * module's {@code VkShaderModule} for another module's code (same defect as
+     * #6586 in the pack pipeline factory). The constructor clones the words so
+     * mutation of the caller's array after keying cannot corrupt the key.
+     */
+    static final class ShaderModuleKey {
+        private final int[] words;
+        private final int hash;
+
+        ShaderModuleKey(int[] words) {
+            this.words = words.clone();
+            this.hash = Arrays.hashCode(this.words);
         }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof ShaderModuleKey key)) {
+                return false;
+            }
+            return this.hash == key.hash && Arrays.equals(this.words, key.words);
+        }
+
+        @Override
+        public int hashCode() {
+            return this.hash;
+        }
+    }
+
+    /**
+     * Cache hit/miss core of {@link #shaderModule(int[])}: looks the words up by
+     * their full-content key, creates only on a miss, and stores the created handle
+     * only after creation succeeds. Package-private so the cache contract is
+     * testable without a Vulkan device; callers hold this frontend's monitor
+     * (the map is a plain {@link HashMap}).
+     */
+    static long cachedShaderModule(Map<ShaderModuleKey, Long> cache, int[] words,
+            LongSupplier creator) {
+        ShaderModuleKey key = new ShaderModuleKey(words);
+        Long existing = cache.get(key);
+        if (existing != null) {
+            return existing;
+        }
+        long module = creator.getAsLong();
+        cache.put(key, module);
+        return module;
+    }
+
+    private long shaderModule(int[] spirvWords) {
+        return cachedShaderModule(this.shaderModules, spirvWords,
+                () -> createShaderModule(spirvWords));
+    }
+
+    private long createShaderModule(int[] spirvWords) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer code = stack.malloc(spirvWords.length * 4);
             code.asIntBuffer().put(spirvWords);
@@ -6338,9 +6396,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .pCode(code);
             java.nio.LongBuffer out = stack.mallocLong(1);
             check(VK10.vkCreateShaderModule(context.device(), info, null, out), "create terrain shader module");
-            long module = out.get(0);
-            shaderModules.put(key, module);
-            return module;
+            return out.get(0);
         }
     }
 
