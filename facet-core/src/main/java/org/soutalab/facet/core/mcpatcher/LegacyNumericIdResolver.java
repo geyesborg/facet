@@ -47,6 +47,25 @@ public interface LegacyNumericIdResolver {
             // keeps token order and refuses a null list or token
             // here instead of faulting the install.
             tokens = List.copyOf(tokens);
+            // The two halves are exclusive: resolve() answers either the
+            // rewritten tokens or the first refused token with an empty
+            // list, and the scanner branches on refusedToken alone -
+            // non-null skips the file and discards tokens, null installs
+            // them. A directly built refusal still carrying tokens
+            // therefore files a result no reader can answer consistently
+            // (the tokens look installable, the refusal says skip), and
+            // a blank refused token names nothing for the refusal
+            // message. Refuse both here, where the result freezes;
+            // every shape resolve() itself produces stays legal.
+            if (refusedToken != null && refusedToken.isBlank()) {
+                throw new IllegalArgumentException(
+                        "Resolution refusedToken must name the refused token, got blank");
+            }
+            if (refusedToken != null && !tokens.isEmpty()) {
+                throw new IllegalArgumentException(
+                        "Resolution refusing '" + refusedToken + "' must carry no tokens, got "
+                                + tokens);
+            }
         }
     }
 
