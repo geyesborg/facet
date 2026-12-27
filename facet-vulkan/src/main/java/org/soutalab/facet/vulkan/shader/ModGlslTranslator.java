@@ -1137,11 +1137,22 @@ public final class ModGlslTranslator {
                     if (!declaredBare) {
                         continue;
                     }
-                    Pattern reference = Pattern.compile("\\b" + Pattern.quote(alias.getKey()) + "\\b");
-                    vertex = reference.matcher(vertex).replaceAll(alias.getValue());
-                    fragment = reference.matcher(fragment).replaceAll(alias.getValue());
-                    if (geometry != null) {
-                        geometry = reference.matcher(geometry).replaceAll(alias.getValue());
+                    // The bare name is a necessary literal for its word-boundary
+                    // pattern: a stage that never spells it cannot match, so only
+                    // stages carrying the name pay the compile and the regex scan
+                    // (a declared-but-unreferenced alias skips all three).
+                    if (vertex.contains(alias.getKey()) || fragment.contains(alias.getKey())
+                            || (geometry != null && geometry.contains(alias.getKey()))) {
+                        Pattern reference = Pattern.compile("\\b" + Pattern.quote(alias.getKey()) + "\\b");
+                        if (vertex.contains(alias.getKey())) {
+                            vertex = reference.matcher(vertex).replaceAll(alias.getValue());
+                        }
+                        if (fragment.contains(alias.getKey())) {
+                            fragment = reference.matcher(fragment).replaceAll(alias.getValue());
+                        }
+                        if (geometry != null && geometry.contains(alias.getKey())) {
+                            geometry = reference.matcher(geometry).replaceAll(alias.getValue());
+                        }
                     }
                     float[] declaredDefault = uniformDefaults.remove(alias.getKey());
                     if (declaredDefault != null) {
@@ -1205,16 +1216,29 @@ public final class ModGlslTranslator {
                 if (declared.contains(name)) {
                     continue;
                 }
+                // Same necessary-literal guard as the declared-alias rewrite
+                // above: most standard names appear in no stage of a given
+                // program, and those skip the compile and every regex scan.
+                if (!vertex.contains(name) && !fragment.contains(name)
+                        && (geometry == null || !geometry.contains(name))) {
+                    continue;
+                }
                 Pattern reference = Pattern.compile("\\b" + Pattern.quote(name) + "\\b");
-                if (!reference.matcher(vertex).find() && !reference.matcher(fragment).find()
-                        && (geometry == null || !reference.matcher(geometry).find())) {
+                if (!(vertex.contains(name) && reference.matcher(vertex).find())
+                        && !(fragment.contains(name) && reference.matcher(fragment).find())
+                        && (geometry == null
+                                || !(geometry.contains(name) && reference.matcher(geometry).find()))) {
                     continue;
                 }
                 String canonical = PER_FRAME_NAME_ALIASES.get(name);
                 if (canonical != null) {
-                    vertex = reference.matcher(vertex).replaceAll(canonical);
-                    fragment = reference.matcher(fragment).replaceAll(canonical);
-                    if (geometry != null) {
+                    if (vertex.contains(name)) {
+                        vertex = reference.matcher(vertex).replaceAll(canonical);
+                    }
+                    if (fragment.contains(name)) {
+                        fragment = reference.matcher(fragment).replaceAll(canonical);
+                    }
+                    if (geometry != null && geometry.contains(name)) {
                         geometry = reference.matcher(geometry).replaceAll(canonical);
                     }
                     if (declared.contains(canonical)) {
