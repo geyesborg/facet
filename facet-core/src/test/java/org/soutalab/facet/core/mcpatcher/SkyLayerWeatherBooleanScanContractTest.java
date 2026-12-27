@@ -109,4 +109,18 @@ class SkyLayerWeatherBooleanScanContractTest {
         assertEquals(List.of("invalid fade 'n\u03bf'; using default true"),
                 fade.warnings());
     }
+
+    @Test
+    void sameLengthNearMissesStillMiss() {
+        SkyLayer.ParseResult result = parseG5("weather=cleax raim thundar rain\n");
+        assertTrue(result.isValid(), String.valueOf(result.rejectionReason()));
+        assertEquals(Set.of(SkyLayer.Weather.RAIN), result.layer().weather());
+        assertEquals(3, result.warnings().size());
+        for (String garbled : new String[] {"2", "ox", "yex", "trux", "falze"}) {
+            SkyLayer.ParseResult bool = parseG5("rotate=" + garbled + "\n");
+            assertTrue(bool.layer().rotate(), garbled);
+            assertEquals(1, bool.warnings().size(), garbled);
+        }
+    }
+
 }
