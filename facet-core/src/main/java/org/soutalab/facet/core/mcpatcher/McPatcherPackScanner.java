@@ -34,7 +34,7 @@ import java.util.TreeMap;
  * <p>Unparseable or unreadable files are skipped and stay visible in
  * {@link Result#skipped()}; nothing is silently half-parsed. Known
  * OptiFine/MCPatcher features Facet does not implement yet (natural
- * textures, custom GUI/animations/lightmap) are
+ * textures, Better Grass, custom GUI/animations/lightmap) are
  * recorded in {@link Result#unsupported()} so the caller can warn once
  * per reload instead of the pack silently half-applying. Emissive
  * {@code *_e.png} sheets are implemented (#2158) and ride the index as
@@ -738,6 +738,11 @@ public final class McPatcherPackScanner {
                 }
             } else if (seg.length == 4 && isStemProperties(seg[3], "natural")) {
                 counts.merge("natural textures (" + root + "/natural.properties)", 1, Integer::sum);
+            } else if (seg.length == 4 && isStemProperties(seg[3], "bettergrass")) {
+                // Better Grass (#5845) has no consumer yet; name the
+                // root config once per reload instead of silently
+                // ignoring it, as natural.properties already is.
+                counts.merge("better grass (" + root + "/bettergrass.properties)", 1, Integer::sum);
             } else if (seg.length == 4 && isStemProperties(seg[3], "emissive")
                     && !honouredEmissive.contains(path)) {
                 counts.merge("emissive texture config (" + root + "/emissive.properties)",
@@ -763,7 +768,8 @@ public final class McPatcherPackScanner {
         }
         List<String> out = new ArrayList<>();
         counts.forEach((entry, count) -> out.add(
-                entry.contains("natural.properties") || entry.contains("emissive.properties")
+                entry.contains("natural.properties") || entry.contains("bettergrass.properties")
+                        || entry.contains("emissive.properties")
                         ? entry : entry + " x" + count));
         return List.copyOf(out);
     }
