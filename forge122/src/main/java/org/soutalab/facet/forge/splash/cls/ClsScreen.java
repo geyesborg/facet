@@ -71,17 +71,17 @@ final class ClsScreen {
         final ClsExpression change;
         final Map<String, ClsExpression> locals;
         final Map<String, ClsExpression> kept;
-        final Element element;
+        final List<Element> elements;
         final ArrayDeque<History> entries = new ArrayDeque<>();
         Object previous;
         long count;
 
         Factory(ClsExpression change, Map<String, ClsExpression> locals, Map<String, ClsExpression> kept,
-                Element element) {
+                List<Element> elements) {
             this.change = change;
             this.locals = locals;
             this.kept = kept;
-            this.element = element;
+            this.elements = elements;
         }
     }
 
@@ -245,7 +245,7 @@ final class ClsScreen {
                         continue;
                     }
                     factories.add(new Factory(expression(factory, "change", ALWAYS), expressions(factory.get("variables")),
-                            expressions(factory.get("kept_variables")), element(factory.get("to_create"))));
+                            expressions(factory.get("kept_variables")), factoryElements(factory.get("to_create"))));
                 } catch (IOException | IllegalArgumentException | IllegalStateException
                          | UnsupportedOperationException error) {
                     warn(error);
@@ -502,6 +502,36 @@ final class ClsScreen {
     }
 
     /**
+     * Reads a factory {@code to_create}: one RenderingPart, or an array
+     * of them drawn in array order for each history item. Array entries
+     * take the same element route as the single form, so a reference
+     * string or a wrapper {@code should_render} works per entry. An
+     * invalid entry is named in a warning and skipped instead of
+     * losing the whole factory; an array with no valid entry, like a
+     * missing or invalid single form, still refuses the factory. The
+     * array keeps the render list's {@link #MAX_ELEMENTS} cap.
+     */
+    private List<Element> factoryElements(JsonElement value) throws IOException {
+        if (value == null || !value.isJsonArray()) return List.of(element(value));
+        List<Element> result = new ArrayList<>();
+        int count = 0;
+        for (JsonElement entry : value.getAsJsonArray()) {
+            if (++count > MAX_ELEMENTS) {
+                warn("to_create list exceeds cap of " + MAX_ELEMENTS + "; extra entries ignored");
+                break;
+            }
+            try {
+                result.add(element(entry));
+            } catch (IOException | IllegalArgumentException | IllegalStateException
+                     | UnsupportedOperationException error) {
+                warn(error);
+            }
+        }
+        if (result.isEmpty()) throw invalid("no valid to_create elements");
+        return List.copyOf(result);
+    }
+
+    /**
      * Merges a config {@code parent} reference: the parent Config's
      * fields are added before the child's, so parent renders/factories
      * come first and a child constant/variable/function overrides a
@@ -697,7 +727,10 @@ final class ClsScreen {
                 context.put("factory_index", item.index);
                 context.put("factory_count", factory.count);
                 evaluate(factory.locals, context);
-                valid |= drawElement(g, factory.element, context, width, height);
+                for (Element element : factory.elements) {
+                    boolean drawn = drawElement(g, element, context, width, height);
+                    valid |= drawn;
+                }
             }
             return valid || factory.entries.isEmpty();
         } catch (IllegalArgumentException error) {
