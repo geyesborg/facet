@@ -267,22 +267,23 @@ class PackShadowSamplingContractTest {
     @Test
     void executorResolvesAttachmentFilteringFromTheTargetSpec() throws IOException {
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
-        assertTrue(executor.contains("targetNamed(name)"),
+        assertTrue(executor.contains("targetNamedOrNull(name)"),
                 "the attachments seat must resolve the target's spec from the plan");
-        assertTrue(executor.contains("RenderTargetSpec::nearestFilter"),
+        assertTrue(executor.contains("samplerNearestFilter(targetSpec, shadowSampler)"),
+                "the attachments seat must derive filtering from the spec with the shadow-sampler form");
+        assertTrue(executor.contains("targetSpec.nearestFilter()"),
                 "the filtering resolution must read the plan spec's nearestFilter");
         assertTrue(executor.contains(
                         "!nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name))"),
                 "the attachments seat must sample with the target's declared filtering,"
                         + " forced to NEAREST for integer formats (shadow hunt C4-07)");
-        assertTrue(executor.contains("!spec.hardwareFiltering()"),
+        assertTrue(executor.contains("!targetSpec.hardwareFiltering()"),
                 "the attachments seat must fold a declared shadowHardwareFiltering=false"
                         + " into the comparison sampler's nearest form");
         assertTrue(executor.contains("RenderTargetSpec.Kind.SHADOW_MAP"),
                 "the hardware filtering fold applies to shadow map targets only");
-        assertTrue(executor.contains("shadowSampler && !nearest"),
-                "the fold is gated on the comparison (shadow sampler) binding form,"
-                        + " and the Nearest word keeps precedence");
+        assertTrue(executor.contains("return shadowSampler"),
+                "the fold is gated on the comparison (shadow sampler) binding form");
     }
 
     private static String source(String relative) throws IOException {
