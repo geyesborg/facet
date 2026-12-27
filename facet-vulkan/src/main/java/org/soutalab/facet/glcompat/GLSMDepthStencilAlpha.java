@@ -34,8 +34,14 @@ public final class GLSMDepthStencilAlpha {
 
     private GLSMDepthStencilAlpha() {}
 
+    // GL defines eight comparison functions, GL_NEVER..GL_ALWAYS, for the depth,
+    // alpha and stencil tests; anything else is GL_INVALID_ENUM and leaves the
+    // recorded function (and, for stencil/alpha, its ref/mask/reference) unchanged.
+    private static boolean isComparisonFunc(int func) {
+        return func >= GL11.GL_NEVER && func <= GL11.GL_ALWAYS;
+    }
+
     public static void glDepthFunc(int func) {
-        ctx().exitCapture.write(ExitStateCapture.DEPTH_FUNC);
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordDepthFunc(func);
@@ -43,6 +49,12 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        // Recorded display-list calls re-enter here on replay, so a refused
+        // function stays refused there too.
+        if (!isComparisonFunc(func)) {
+            return;
+        }
+        ctx().exitCapture.write(ExitStateCapture.DEPTH_FUNC);
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || func != ctx().depthState.getFunc()) {
             if (caching) mod(ctx().depthState).setFunc(func);
@@ -93,7 +105,6 @@ public final class GLSMDepthStencilAlpha {
     }
 
     public static void glAlphaFunc(int function, float reference) {
-        ctx().exitCapture.writeAlpha();
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordAlphaFunc(function, reference);
@@ -101,6 +112,10 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        if (!isComparisonFunc(function)) {
+            return;
+        }
+        ctx().exitCapture.writeAlpha();
         final DeferredAlphaHandler ah = GLSMHooks.alphaHandler;
         if (ah != null && ah.isAlphaTestLocked()) {
             ctx().alphaState.beforeModify();
@@ -124,6 +139,9 @@ public final class GLSMDepthStencilAlpha {
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!isComparisonFunc(func)) {
+            return;
         }
         // Lane 2 ledger, unconditional (#1822): the executor mirror below runs only on a
         // cache change, and a cache hit must still repair a value another route wrote -
@@ -212,6 +230,9 @@ public final class GLSMDepthStencilAlpha {
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!isComparisonFunc(func)) {
+            return;
         }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
         org.soutalab.facet.vulkan.NativeRasterState.current().stencilFunc(face, func, ref, mask);
