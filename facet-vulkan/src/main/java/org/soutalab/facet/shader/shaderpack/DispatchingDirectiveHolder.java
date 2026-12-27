@@ -213,16 +213,14 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 					return;
 				}
 
-				String vec2Args = trimAscii(value.substring("vec2".length()));
+				long vec2Args = constructorArgs(value, "vec2".length());
 
-				if (!vec2Args.startsWith("(") || !vec2Args.endsWith(")")) {
+				if (vec2Args < 0) {
 					errorConstRejection(key, "Failed to process " + directive + ": value was not a valid vec2 constructor");
 					return;
 				}
 
-				vec2Args = vec2Args.substring(1, vec2Args.length() - 1);
-
-				String[] parts = commaParts(vec2Args);
+				String[] parts = commaParts(value, (int) (vec2Args >> 32), (int) vec2Args);
 
 				if (parts.length == 1) {
 					// GLSL splat: vec2(0.5) repeats the one scalar in every component.
@@ -262,16 +260,14 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 					return;
 				}
 
-				String ivec3Args = trimAscii(value.substring("ivec3".length()));
+				long ivec3Args = constructorArgs(value, "ivec3".length());
 
-				if (!ivec3Args.startsWith("(") || !ivec3Args.endsWith(")")) {
+				if (ivec3Args < 0) {
 					errorConstRejection(key, "Failed to process " + directive + ": value was not a valid ivec3 constructor");
 					return;
 				}
 
-				ivec3Args = ivec3Args.substring(1, ivec3Args.length() - 1);
-
-				String[] parts = commaParts(ivec3Args);
+				String[] parts = commaParts(value, (int) (ivec3Args >> 32), (int) ivec3Args);
 
 				if (parts.length == 1) {
 					// GLSL splat: ivec3(0.5) repeats the one scalar in every component.
@@ -312,14 +308,12 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 					return;
 				}
 
-				String vec4Args = trimAscii(value.substring("vec4".length()));
+				long vec4Args = constructorArgs(value, "vec4".length());
 
-				if (!vec4Args.startsWith("(") || !vec4Args.endsWith(")")) {
+				if (vec4Args < 0) {
 					errorConstRejection(key, "Failed to process " + directive + ": value was not a valid vec4 constructor");
 					return;
 				}
-
-				vec4Args = vec4Args.substring(1, vec4Args.length() - 1);
 
 				// GLSL composes a vec4 from smaller vectors
 				// (vec4(vec3(0.0), 1.0), vec4(vec2(...), vec2(...)));
@@ -329,7 +323,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 				// splat included) and require four components total;
 				// the single-scalar splat vec4(0.5) is the one-part
 				// case of the same rule.
-				List<Float> components = flattenVecComponents(vec4Args, 4);
+				List<Float> components = flattenVecComponents(value, (int) (vec4Args >> 32), (int) vec4Args, 4);
 
 				if (components == null) {
 					errorConstRejection(key, "Failed to process " + directive +
@@ -377,48 +371,96 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 	}
 
 	/**
-	 * Flattens one float-vector constructor argument list to its
-	 * components: each top-level argument is a scalar or a nested
-	 * {@code vec2}/{@code vec3}/{@code vec4} constructor, a single
-	 * scalar splats to {@code size} components, and the total must be
-	 * exactly {@code size}. Returns null for a malformed list (empty
-	 * argument from a trailing or doubled comma, unbalanced
-	 * parentheses, a non-float nested constructor, an unparseable
-	 * scalar, or a wrong component total), so the caller refuses the
-	 * directive whole and keeps the earlier value.
+	 * The argument bounds inside a {@code vecN(...)} constructor value,
+	 * packed as {@code from << 32 | to}, or -1 when the value after the
+	 * constructor name, ASCII-trimmed, is not parenthesised. Read in
+	 * place: the name strip, the trim and the parenthesis strip each
+	 * used to cut a fresh substring copy of the remaining arguments,
+	 * so one directive value was copied three times before its
+	 * arguments were even split, on every program source at pack load.
+	 * The caller has already checked the name prefix.
 	 */
-	private static List<Float> flattenVecComponents(String args, int size) {
-		List<String> parts = splitTopLevel(args);
+	private static long constructorArgs(String value, int nameLength) {
+		int start = nameLength;
+		int end = value.length();
+
+		while (start < end && isAsciiWhitespace(value.charAt(start))) {
+			start++;
+		}
+
+		while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+			end--;
+		}
+
+		if (end - start < 2 || value.charAt(start) != '(' || value.charAt(end - 1) != ')') {
+			return -1;
+		}
+
+		return ((long) (start + 1) << 32) | (end - 1);
+	}
+
+	/**
+	 * Flattens one float-vector constructor argument list, read from
+	 * {@code args[from, to)} bounds, to its components: each top-level
+	 * argument is a scalar or a nested {@code vec2}/{@code vec3}/
+	 * {@code vec4} constructor, a single scalar splats to {@code size}
+	 * components, and the total must be exactly {@code size}. Returns
+	 * null for a malformed list (empty argument from a trailing or
+	 * doubled comma, unbalanced parentheses, a non-float nested
+	 * constructor, an unparseable scalar, or a wrong component
+	 * total), so the caller refuses the directive whole and keeps the
+	 * earlier value.
+	 */
+	private static List<Float> flattenVecComponents(String args, int from, int to, int size) {
+		long[] parts = splitTopLevel(args, from, to);
 
 		if (parts == null) {
 			return null;
 		}
 
-		if (parts.size() == 1 && nestedVecSize(parts.get(0)) < 0) {
-			Float only = parseComponent(parts.get(0));
+		if (parts.length == 1) {
+			int partFrom = (int) (parts[0] >> 32);
+			int partTo = (int) parts[0];
 
-			if (only == null) {
-				return null;
+			if (nestedVecSize(args, partFrom, partTo) < 0) {
+				Float only = parseComponent(args, partFrom, partTo);
+
+				if (only == null) {
+					return null;
+				}
+
+				List<Float> splat = new ArrayList<>(size);
+
+				for (int i = 0; i < size; i++) {
+					splat.add(only);
+				}
+
+				return splat;
 			}
-
-			List<Float> splat = new ArrayList<>(size);
-
-			for (int i = 0; i < size; i++) {
-				splat.add(only);
-			}
-
-			return splat;
 		}
 
 		List<Float> components = new ArrayList<>(size);
 
-		for (String part : parts) {
-			int nestedSize = nestedVecSize(part);
+		for (long part : parts) {
+			int partFrom = (int) (part >> 32);
+			int partTo = (int) part;
+			int nestedSize = nestedVecSize(args, partFrom, partTo);
 
 			if (nestedSize > 0) {
-				String nestedArgs = trimAscii(part.substring("vecN".length()));
-				List<Float> nested = flattenVecComponents(
-						nestedArgs.substring(1, nestedArgs.length() - 1), nestedSize);
+				// nestedVecSize already proved the parenthesised rest;
+				// recompute its trimmed bounds in place.
+				int nestedFrom = partFrom + "vecN".length();
+				int nestedTo = partTo;
+
+				while (nestedFrom < nestedTo && isAsciiWhitespace(args.charAt(nestedFrom))) {
+					nestedFrom++;
+				}
+
+				while (nestedTo > nestedFrom && isAsciiWhitespace(args.charAt(nestedTo - 1))) {
+					nestedTo--;
+				}
+
+				List<Float> nested = flattenVecComponents(args, nestedFrom + 1, nestedTo - 1, nestedSize);
 
 				if (nested == null) {
 					return null;
@@ -426,7 +468,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 				components.addAll(nested);
 			} else {
-				Float component = parseComponent(part);
+				Float component = parseComponent(args, partFrom, partTo);
 
 				if (component == null) {
 					return null;
@@ -439,21 +481,32 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 		return components.size() == size ? components : null;
 	}
 
-	/** The size of a {@code vec2}/{@code vec3}/{@code vec4} constructor argument, or -1. */
-	private static int nestedVecSize(String part) {
-		for (int size = 2; size <= 4; size++) {
-			String name = "vec" + size;
-
-			if (part.startsWith(name)) {
-				String rest = trimAscii(part.substring(name.length()));
-
-				if (rest.startsWith("(") && rest.endsWith(")")) {
-					return size;
-				}
-			}
+	/** The size of a {@code vec2}/{@code vec3}/{@code vec4} constructor argument in bounds, or -1. */
+	private static int nestedVecSize(String part, int from, int to) {
+		if (to - from < 4 || part.charAt(from) != 'v' || part.charAt(from + 1) != 'e'
+				|| part.charAt(from + 2) != 'c') {
+			return -1;
 		}
 
-		return -1;
+		char digit = part.charAt(from + 3);
+
+		if (digit < '2' || digit > '4') {
+			return -1;
+		}
+
+		int start = from + 4;
+		int end = to;
+
+		while (start < end && isAsciiWhitespace(part.charAt(start))) {
+			start++;
+		}
+
+		while (end > start && isAsciiWhitespace(part.charAt(end - 1))) {
+			end--;
+		}
+
+		return end - start >= 2 && part.charAt(start) == '(' && part.charAt(end - 1) == ')'
+				? digit - '0' : -1;
 	}
 
 	// Comment-directive integers (/* SHADOWRES:2048 */) write plain
@@ -479,12 +532,18 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 	}
 
 	private static Float parseComponent(String part) {
-		if (isPadded(part) || !isFloatSpelling(part)) {
+		return parseComponent(part, 0, part.length());
+	}
+
+	private static Float parseComponent(String part, int from, int to) {
+		if (isPadded(part, from, to) || !isFloatSpelling(part, from, to)) {
 			return null;
 		}
 
 		try {
-			return Float.parseFloat(part);
+			// The one copy that stays: Float.parseFloat takes a whole
+			// string, so the scalar itself is cut out once.
+			return Float.parseFloat(part.substring(from, to));
 		} catch (NumberFormatException e) {
 			return null;
 		}
@@ -497,9 +556,9 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 	// Infinity/NaN words, hex float (0x1.8p1) and the d/D double
 	// suffix as canonical, installing each instead of refusing
 	// log-and-drop like other garbled directives.
-	private static boolean isFloatSpelling(String part) {
-		int i = 0;
-		int n = part.length();
+	private static boolean isFloatSpelling(String part, int from, int to) {
+		int i = from;
+		int n = to;
 
 		if (i < n && (part.charAt(i) == '+' || part.charAt(i) == '-')) {
 			i++;
@@ -565,36 +624,21 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 	// strips the FS-GS-RS-US controls and every control at or below
 	// space, and Float.parseFloat trims controls itself, so a
 	// control-padded constructor landed as the genuine const value.
-	private static String trimAscii(String text) {
-		int start = 0;
-		int end = text.length();
-
-		while (start < end && isAsciiWhitespace(text.charAt(start))) {
-			start++;
-		}
-
-		while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
-			end--;
-		}
-
-		return text.substring(start, end);
-	}
-
 	private static boolean isAsciiWhitespace(char c) {
 		return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u000b' || c == '\f';
 	}
 
-	private static boolean isPadded(String part) {
-		return !part.isEmpty()
-				&& (part.charAt(0) <= ' ' || Character.isWhitespace(part.charAt(0))
-						|| part.charAt(part.length() - 1) <= ' '
-						|| Character.isWhitespace(part.charAt(part.length() - 1)));
+	private static boolean isPadded(String part, int from, int to) {
+		return from < to
+				&& (part.charAt(from) <= ' ' || Character.isWhitespace(part.charAt(from))
+						|| part.charAt(to - 1) <= ' '
+						|| Character.isWhitespace(part.charAt(to - 1)));
 	}
 
 	/**
 	 * The comma-separated parts of a flat constructor argument list,
 	 * each ASCII-trimmed: the same parts
-	 * {@code args.split(",", -1)} plus a {@link #trimAscii} per part
+	 * {@code args.split(",", -1)} plus an ASCII trim per part
 	 * produced (empty arguments kept, so a leading, doubled or
 	 * trailing comma still counts and refuses on arity or parse),
 	 * scanned in place instead of through the regex split machinery
@@ -602,10 +646,10 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 	 * parentheses still split, as they did before: only the vec4
 	 * path flattens nested constructors ({@link #splitTopLevel}).
 	 */
-	private static String[] commaParts(String args) {
+	private static String[] commaParts(String args, int from0, int to0) {
 		int count = 1;
 
-		for (int i = 0; i < args.length(); i++) {
+		for (int i = from0; i < to0; i++) {
 			if (args.charAt(i) == ',') {
 				count++;
 			}
@@ -613,10 +657,10 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 
 		String[] parts = new String[count];
 		int part = 0;
-		int start = 0;
+		int start = from0;
 
-		for (int i = 0; i <= args.length(); i++) {
-			if (i == args.length() || args.charAt(i) == ',') {
+		for (int i = from0; i <= to0; i++) {
+			if (i == to0 || args.charAt(i) == ',') {
 				int from = start;
 				int to = i;
 
@@ -636,24 +680,53 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 		return parts;
 	}
 
-	/** Splits on commas outside nested parentheses; null on an empty part or unbalanced parentheses. */
-	private static List<String> splitTopLevel(String args) {
-		List<String> parts = new ArrayList<>();
+	/**
+	 * The ASCII-trimmed bounds of the parts split on commas outside
+	 * nested parentheses, packed {@code from << 32 | to} per part, in
+	 * one pass over {@code args[from, to)}; null on an empty part or
+	 * unbalanced parentheses. The parts used to be cut out as
+	 * substrings and trimmed into a second substring each, then
+	 * copied again by the nested-constructor check.
+	 */
+	private static long[] splitTopLevel(String args, int from, int to) {
+		long[] parts = new long[4];
+		int count = 0;
 		int depth = 0;
-		int start = 0;
+		int start = from;
 
-		for (int i = 0; i < args.length(); i++) {
-			char c = args.charAt(i);
+		for (int i = from; i <= to; i++) {
+			if (i == to || (args.charAt(i) == ',' && depth == 0)) {
+				int partFrom = start;
+				int partTo = i;
 
-			if (c == '(') {
-				depth++;
-			} else if (c == ')') {
-				if (--depth < 0) {
+				while (partFrom < partTo && isAsciiWhitespace(args.charAt(partFrom))) {
+					partFrom++;
+				}
+
+				while (partTo > partFrom && isAsciiWhitespace(args.charAt(partTo - 1))) {
+					partTo--;
+				}
+
+				if (partFrom == partTo) {
 					return null;
 				}
-			} else if (c == ',' && depth == 0) {
-				parts.add(trimAscii(args.substring(start, i)));
+
+				if (count == parts.length) {
+					parts = java.util.Arrays.copyOf(parts, count * 2);
+				}
+
+				parts[count++] = ((long) partFrom << 32) | (partTo & 0xffffffffL);
 				start = i + 1;
+			} else {
+				char c = args.charAt(i);
+
+				if (c == '(') {
+					depth++;
+				} else if (c == ')') {
+					if (--depth < 0) {
+						return null;
+					}
+				}
 			}
 		}
 
@@ -661,15 +734,7 @@ public class DispatchingDirectiveHolder implements DirectiveHolder {
 			return null;
 		}
 
-		parts.add(trimAscii(args.substring(start)));
-
-		for (String part : parts) {
-			if (part.isEmpty()) {
-				return null;
-			}
-		}
-
-		return parts;
+		return count == parts.length ? parts : java.util.Arrays.copyOf(parts, count);
 	}
 
 	private void typeCheckHelper(String expected, Map<String, ? extends Object> candidates, ConstDirectiveParser.ConstDirective directive) {
