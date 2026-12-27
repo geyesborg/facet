@@ -8,8 +8,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The register-pressure pass cuts the whole fragment shader into lines
- * with an in-place newline scan sized once, instead of the regex split,
- * in both {@code apply} and {@code annotateBranchTextureLoops}. The cut
+ * with a single indexOf pass presized from an estimated line length
+ * (batch benchmarking showed a count-then-cut scan slower than the old
+ * split's JDK fast path), and {@code apply} hands its rewritten lines
+ * straight to {@code annotateBranchTextureLoops} instead of joining
+ * them for a re-split. The cut
  * is exactly the old {@code split("\n", -1)} ruling: trailing empty
  * lines survive, a {@code \r} stays at the end of its line, and a final
  * line with no newline is kept as is.
