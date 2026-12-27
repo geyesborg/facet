@@ -2,15 +2,17 @@ package org.soutalab.facet.forge.mixin.features.textures;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import net.minecraft.client.renderer.texture.TextureMap;
 import net.minecraft.client.resources.IResourceManager;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.vulkan.FacetBackend;
 import org.soutalab.facet.vulkan.FacetBackends;
-import org.soutalab.facet.vulkan.TestInstances;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.Collections;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -23,8 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * open its batch in a HEAD inject and close it in a RETURN inject; a throw from the stitched body
  * skipped the RETURN, leaving the patch batch and the stitch trace open until the next begin.
  * The mixin now wraps the whole method with MixinExtras {@code @WrapMethod} and closes in a
- * finally. The wrapped method is invoked directly on an allocated mixin with a throwing
- * {@code Operation}: no device, no atlas, and the close is observed through a recording backend.
+ * finally. The wrapper delegates to a static bracket helper that takes the atlas, so the
+ * begin/original/throw/close ordering is exercised directly on a minimal {@code TextureMap}
+ * with a throwing {@code Operation}: no device, no atlas load, and the ordering is observed
+ * through a recording backend.
  */
 class TextureMapStitchPhaseMixinTest {
 
@@ -89,10 +93,15 @@ class TextureMapStitchPhaseMixinTest {
 
     @Test
     void stitchBracketClosesUploadBatchOnceWhenLoadThrows() throws Exception {
-        Object mixin = TestInstances.allocate(mixinClass());
-        Method wrapper = mixinClass().getDeclaredMethod("facet$stitchBracket",
-                IResourceManager.class, Operation.class);
-        wrapper.setAccessible(true);
+        TextureMap atlas = new TextureMap("textures") {
+            @Override
+            public int getGlTextureId() {
+                return 42;
+            }
+        };
+        Method bracket = mixinClass().getDeclaredMethod("facet$runStitchBracket",
+                TextureMap.class, Map.class, IResourceManager.class, Operation.class);
+        bracket.setAccessible(true);
         RecordingBackend backend = new RecordingBackend();
         FacetBackend previous = FacetBackends.current();
         try {
@@ -100,25 +109,37 @@ class TextureMapStitchPhaseMixinTest {
             Operation<Void> throwing = new Operation<Void>() {
                 @Override
                 public Void call(Object... args) {
+                    assertEquals(1, backend.beginCalls,
+                            "the upload batch begins before the wrapped load runs");
+                    assertEquals(42, backend.lastGlTextureId,
+                            "the atlas GL name reaches the backend before the load");
+                    assertEquals(0, backend.endCalls,
+                            "the batch stays open while the wrapped load runs");
                     throw new IllegalStateException("atlas load failed");
                 }
             };
             InvocationTargetException failure = assertThrows(InvocationTargetException.class,
-                    () -> wrapper.invoke(mixin, new Object[] {null, throwing}));
+                    () -> bracket.invoke(null, atlas, Collections.emptyMap(), null, throwing));
             assertInstanceOf(IllegalStateException.class, failure.getCause(),
                     "the atlas load failure propagates unchanged");
             assertEquals("atlas load failed", failure.getCause().getMessage());
             assertEquals(1, backend.endCalls,
                     "the finally closes the upload batch exactly once when the load throws");
 
+            backend.beginCalls = 0;
             backend.endCalls = 0;
             Operation<Void> normal = new Operation<Void>() {
                 @Override
                 public Void call(Object... args) {
+                    assertEquals(1, backend.beginCalls,
+                            "the upload batch begins before the wrapped load returns");
+                    assertEquals(0, backend.endCalls,
+                            "the batch stays open while the wrapped load runs");
                     return null;
                 }
             };
-            wrapper.invoke(mixin, new Object[] {null, normal});
+            bracket.invoke(null, atlas, Collections.emptyMap(), null, normal);
+            assertEquals(1, backend.beginCalls, "the normal load begins the batch once");
             assertEquals(1, backend.endCalls,
                     "the finally closes the upload batch exactly once on the normal path");
         } finally {
@@ -128,10 +149,9 @@ class TextureMapStitchPhaseMixinTest {
 
     @Test
     void stitchOpenAndCloseHelpersPairTheUploadBatch() throws Exception {
-        Object mixin = TestInstances.allocate(mixinClass());
         Method open = mixinClass().getDeclaredMethod("facet$openStitchBatch", int.class);
         open.setAccessible(true);
-        Method close = mixinClass().getDeclaredMethod("facet$closeStitchBatch");
+        Method close = mixinClass().getDeclaredMethod("facet$closeStitchBatch", Map.class);
         close.setAccessible(true);
         RecordingBackend backend = new RecordingBackend();
         FacetBackend previous = FacetBackends.current();
@@ -141,7 +161,7 @@ class TextureMapStitchPhaseMixinTest {
             assertEquals(1, backend.beginCalls, "the open helper begins the batch once");
             assertEquals(42, backend.lastGlTextureId, "the atlas GL name reaches the backend");
             assertEquals(0, backend.endCalls);
-            close.invoke(mixin);
+            close.invoke(null, Collections.emptyMap());
             assertEquals(1, backend.endCalls, "the close helper ends the batch once");
         } finally {
             FacetBackends.install(previous);

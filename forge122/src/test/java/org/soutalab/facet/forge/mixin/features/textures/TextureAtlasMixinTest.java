@@ -398,6 +398,41 @@ class TextureAtlasMixinTest {
     }
 
     @Test
+    void visibleAnimationPassRunsSetupBeforeTheFirstSpriteCallback() throws Exception {
+        List<String> events = new ArrayList<>();
+        class OrderedSprite extends TextureAtlasSprite implements SpriteExtension {
+            OrderedSprite(String name) {
+                super(name);
+            }
+
+            @Override
+            public void celeritas$markActive() {
+            }
+
+            @Override
+            public boolean celeritas$shouldUpdate() {
+                events.add("shouldUpdate");
+                return true;
+            }
+
+            @Override
+            public void updateAnimation() {
+                events.add("updateAnimation");
+            }
+        }
+        animHelper("facet$resetAnimationCount");
+        try {
+            invokeVisibleAnimationPass(List.of(new OrderedSprite("test:blocks/portal")),
+                    () -> events.add("setup"), () -> events.add("close"));
+            assertEquals(List.of("setup", "shouldUpdate", "updateAnimation", "close"), events,
+                    "the pass runs its setup - the gate's resident-set feed - before the first "
+                            + "sprite callback, and closes only after the loop");
+        } finally {
+            animHelper("facet$resetAnimationCount");
+        }
+    }
+
+    @Test
     void visibleAnimationPassClosesBatchAndFinishesCountWhenShouldUpdateThrows() throws Exception {
         assertPassFailureClosesOnce(List.of(new FakeSprite("test:blocks/active", true,
                         new IllegalStateException("shouldUpdate failed"), null)),

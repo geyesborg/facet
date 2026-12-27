@@ -29,6 +29,14 @@ public class TextureMapStitchPhaseMixin {
 
     @WrapMethod(method = "loadTextureAtlas", require = 0)
     private void facet$stitchBracket(IResourceManager resourceManager, Operation<Void> original) {
+        facet$runStitchBracket((TextureMap) (Object) this, this.mapUploadedSprites,
+                resourceManager, original);
+    }
+
+    @Unique
+    private static void facet$runStitchBracket(TextureMap atlas,
+            Map<String, TextureAtlasSprite> uploadedSprites,
+            IResourceManager resourceManager, Operation<Void> original) {
         ModelPhaseTrace.stitchBegin();
         // Bracket the entire atlas stitch upload loop in a single Vulkan patch batch:
         // TextureMap.finishLoading uploads tens of thousands of sprites one by one through
@@ -37,14 +45,14 @@ public class TextureMapStitchPhaseMixin {
         // a 250-mod pack). Pending batching attaches automatically as soon as sprite #1 creates
         // the atlas mirror and flushes in a handful of batched multi-region transfers.
         try {
-            facet$openStitchBatch(((TextureMap) (Object) this).getGlTextureId());
+            facet$openStitchBatch(atlas.getGlTextureId());
         } catch (Throwable ignored) {
             // A batching hint must never break atlas stitching.
         }
         try {
             original.call(resourceManager);
         } finally {
-            facet$closeStitchBatch();
+            facet$closeStitchBatch(uploadedSprites);
         }
     }
 
@@ -58,7 +66,7 @@ public class TextureMapStitchPhaseMixin {
     }
 
     @Unique
-    private void facet$closeStitchBatch() {
+    private static void facet$closeStitchBatch(Map<String, TextureAtlasSprite> uploadedSprites) {
         try {
             org.soutalab.facet.vulkan.FacetBackend backend =
                     org.soutalab.facet.vulkan.FacetBackends.current();
@@ -71,6 +79,6 @@ public class TextureMapStitchPhaseMixin {
         if (!ModelPhaseTrace.ENABLED) {
             return;
         }
-        ModelPhaseTrace.stitchEnd(this.mapUploadedSprites == null ? -1 : this.mapUploadedSprites.size());
+        ModelPhaseTrace.stitchEnd(uploadedSprites == null ? -1 : uploadedSprites.size());
     }
 }
