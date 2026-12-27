@@ -6,8 +6,6 @@
 package org.soutalab.facet.shader.transform;
 
 import com.google.common.base.Stopwatch;
-import it.unimi.dsi.fastutil.objects.Object2IntMap;
-import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import org.soutalab.facet.shader.ShaderLogger;
 import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 import org.soutalab.facet.shader.model.ShaderType;
@@ -91,7 +89,7 @@ public class ShaderTransformer {
     // derived tables are exactly the ones the old class-init derivation built.
     private static volatile PackCompilerCapabilities hoistCaps;
     private static volatile Pattern hoistPattern;
-    private static volatile Object2IntMap<String> keywordToVersion;
+    private static volatile VersionRequirement[] hoistRequirements;
     private static volatile int maxSupportedHoistVersion;
 
     private static void ensureHoistState() {
@@ -109,7 +107,8 @@ public class ShaderTransformer {
 
     private static void buildHoistState(PackCompilerCapabilities caps) {
         StringBuilder patternBuilder = new StringBuilder();
-        Object2IntOpenHashMap<String> versionMap = new Object2IntOpenHashMap<>();
+        VersionRequirement[] supported = new VersionRequirement[VERSION_REQUIREMENTS.length];
+        int supportedCount = 0;
         int maxVersion = 0;
 
         for (VersionRequirement req : VERSION_REQUIREMENTS) {
@@ -119,13 +118,18 @@ public class ShaderTransformer {
                 }
                 patternBuilder.append("\\b").append(Pattern.quote(req.keyword))
                         .append(req.keyword.endsWith("image") ? "\\w*\\b" : "\\b");
-                versionMap.put(req.keyword, req.minVersion);
+                supported[supportedCount++] = req;
                 maxVersion = Math.max(maxVersion, req.minVersion);
             }
         }
+        // Highest requirement first, so the scan below can stop at the
+        // first entry that cannot raise the version already required.
+        java.util.Arrays.sort(supported, 0, supportedCount,
+                java.util.Comparator.comparingInt(VersionRequirement::minVersion).reversed());
 
         hoistPattern = patternBuilder.isEmpty() ? null : Pattern.compile(patternBuilder.toString());
-        keywordToVersion = patternBuilder.isEmpty() ? null : versionMap;
+        hoistRequirements = supportedCount == 0 ? null
+                : java.util.Arrays.copyOf(supported, supportedCount);
         maxSupportedHoistVersion = maxVersion;
         hoistCaps = caps;
     }
@@ -136,25 +140,48 @@ public class ShaderTransformer {
         }
     }
 
-    private static int getRequiredVersion(String shaderSource, int declaredVersion) {
+    // Package-private for the contract test; the scan itself is unchanged
+    // in what it decides, only in how a match is identified.
+    static int getRequiredVersion(String shaderSource, int declaredVersion) {
         ensureHoistState();
         Pattern pat = hoistPattern;
-        Object2IntMap<String> map = keywordToVersion;
-        if (pat == null || map == null || declaredVersion >= maxSupportedHoistVersion) {
+        VersionRequirement[] requirements = hoistRequirements;
+        if (pat == null || requirements == null || declaredVersion >= maxSupportedHoistVersion) {
             return declaredVersion;
         }
 
         Matcher m = pat.matcher(shaderSource);
         int required = declaredVersion;
         while (m.find()) {
-            String token = m.group();
-            String key = token.startsWith("iimage") ? "iimage" : (token.startsWith("uimage") ? "uimage" : token);
-            int ver = map.getInt(key);
-            if (ver > required) {
-                required = ver;
-                if (required >= maxSupportedHoistVersion) {
+            // Identify the matched keyword by its bounds in the source
+            // instead of copying the token out with group() and hashing
+            // it into a map: uint/flat-style keywords occur throughout a
+            // shader and this scan runs per stage, twice per transform.
+            // The rulings are the old ones: an image keyword matches by
+            // prefix (iimage2D counts as iimage), every other keyword
+            // matches the whole token, and only a requirement above the
+            // version already required can raise it - entries are sorted
+            // highest first, so the first entry at or below it ends the
+            // identification for this match.
+            int start = m.start();
+            int length = m.end() - start;
+            for (VersionRequirement req : requirements) {
+                if (req.minVersion <= required) {
                     break;
                 }
+                String keyword = req.keyword;
+                boolean matches = keyword.endsWith("image")
+                        ? length >= keyword.length()
+                                && shaderSource.regionMatches(start, keyword, 0, keyword.length())
+                        : length == keyword.length()
+                                && shaderSource.regionMatches(start, keyword, 0, keyword.length());
+                if (matches) {
+                    required = req.minVersion;
+                    break;
+                }
+            }
+            if (required >= maxSupportedHoistVersion) {
+                break;
             }
         }
         return required;
