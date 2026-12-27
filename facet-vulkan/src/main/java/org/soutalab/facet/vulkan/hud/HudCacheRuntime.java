@@ -146,6 +146,13 @@ public final class HudCacheRuntime {
     private static boolean backFaceNeedsClear;
     private static boolean cycleRedirected;
     private static boolean passCaptureFailed;
+    /** Whether anything was handed to the renderer for the back face during this cycle. */
+    private static boolean cycleDrew;
+    /**
+     * Whether the last completed cycle had nothing to draw. Its face was never written and may still hold
+     * an older HUD, so it is presented by drawing nothing instead of compositing it.
+     */
+    private static boolean frontFaceEmpty;
     private static int lastGuiGroupCount;
     private static long passesCompleted;
     private static long framesHeaded;
@@ -939,6 +946,7 @@ public final class HudCacheRuntime {
             backFaceNeedsClear = false;
         } else if (range.startInclusive() == 0) {
             cycleRedirected = false;
+            cycleDrew = false;
             backFaceNeedsClear = true;
         }
         return range;
@@ -958,8 +966,9 @@ public final class HudCacheRuntime {
             return;
         }
         // An unwritten face may still contain pixels from two cycles ago.
-        // Allow empty early passes, but never publish a failed capture.
-        if (passCaptureFailed || (cycleRedirected && backFaceNeedsClear && scheduler.lastPass())) {
+        // Allow empty early passes, but never publish a failed capture. A cycle that drew nothing did not
+        // fail: retrying it would keep the previous HUD on screen for as long as the HUD stays empty.
+        if (passCaptureFailed || (cycleDrew && backFaceNeedsClear && scheduler.lastPass())) {
             abandonFramePass();
             return;
         }
@@ -969,6 +978,7 @@ public final class HudCacheRuntime {
         if (scheduler.cyclesCompleted() != cyclesBefore) {
             // The cycle ended: an unconsumed clear (no pass opened a capture window)
             // must not outlive the flip and clear the next cycle's back face early.
+            frontFaceEmpty = cycleRedirected && backFaceNeedsClear;
             backFaceNeedsClear = false;
             // The faces just flipped: the new front face belongs to the target's current
             // allocation generation. A later realloc replaces it with undefined images and
@@ -1056,11 +1066,20 @@ public final class HudCacheRuntime {
     }
 
     /**
+     * Records that a main-target draw was handed to the renderer while the redirect is on. If the back face is
+     * still unwritten when the cycle ends, that draw was lost and the capture is retried.
+     */
+    public static synchronized void noteRedirectedDraw() {
+        cycleDrew |= redirectActive;
+    }
+
+    /**
      * Composites the completed front face onto the frame image if the cache is enabled, a
-     * composite seat is wired, and a completed front face stands allocated. No-op when OFF.
+     * composite seat is wired, and a completed front face stands allocated. No-op when OFF, and
+     * when the completed cycle had nothing to draw.
      */
     public static synchronized void compositeFrontIfReady() {
-        if (!enabled || ridingActive || compositeSeat == null || !presentable()) {
+        if (!enabled || ridingActive || compositeSeat == null || !presentable() || frontFaceEmpty) {
             return;
         }
         compositeSeat.compositeHudCacheFront(target, scheduler.frontFace());
@@ -1372,6 +1391,10 @@ public final class HudCacheRuntime {
         redirectActive = false;
         releasePending = false;
         backFaceNeedsClear = false;
+        cycleRedirected = false;
+        passCaptureFailed = false;
+        cycleDrew = false;
+        frontFaceEmpty = false;
         lastGuiGroupCount = 0;
         passesCompleted = 0L;
         framesHeaded = 0L;
