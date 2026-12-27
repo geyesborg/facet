@@ -1,5 +1,8 @@
 package org.soutalab.facet.forge.mixin.core;
 
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -207,24 +210,27 @@ public abstract class RenderItemMixin {
      * {@code RenderItem.renderItemModelIntoGUI} ({@code func_191962_a}). Default OFF; when OFF
      * or when no GPU {@code BakeSeat} is wired, returns immediately on the first branch with zero
      * overhead. On HIT, blits the baked 2D atlas cell, marks animated sprites active, and cancels
-     * the vanilla GUI draw.
+     * the vanilla GUI draw. The wrapper aborts the in-flight bake cell if the vanilla body throws,
+     * then rethrows so the failure reaches the caller unchanged.
      */
-    @Inject(method = { "func_191962_a", "renderItemModelIntoGUI" }, at = @At("HEAD"), cancellable = true, require = 0)
-    private void facet$guiItemBakeHead(ItemStack stack, int x, int y, IBakedModel bakedmodel, CallbackInfo info) {
-        // #2844 seat 1: piggyback animated/glint detection on the actual GUI item
-        // draw. HudCacheController ignores this outside an active HOTBAR element,
-        // so inventory/screen draws cannot change HUD classification.
-        org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.noteGuiItemDraw(stack, bakedmodel);
-        if (org.soutalab.facet.forge.gui.GuiItemBakeController.INSTANCE
-                .onRenderItemModelIntoGuiHead(stack, x, y, bakedmodel)) {
-            info.cancel();
+    @WrapMethod(method = { "func_191962_a", "renderItemModelIntoGUI" }, require = 0)
+    private void facet$guiItemBake(ItemStack stack, int x, int y, IBakedModel bakedmodel, Operation<Void> original) {
+        org.soutalab.facet.forge.gui.GuiItemBakeController controller =
+                org.soutalab.facet.forge.gui.GuiItemBakeController.INSTANCE;
+        try {
+            // #2844 seat 1: piggyback animated/glint detection on the actual GUI item
+            // draw. HudCacheController ignores this outside an active HOTBAR element,
+            // so inventory/screen draws cannot change HUD classification.
+            org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.noteGuiItemDraw(stack, bakedmodel);
+            if (controller.onRenderItemModelIntoGuiHead(stack, x, y, bakedmodel)) {
+                return;
+            }
+            original.call(stack, x, y, bakedmodel);
+        } catch (Throwable error) {
+            controller.abortActiveBake();
+            throw error;
         }
-    }
-
-    @Inject(method = { "func_191962_a", "renderItemModelIntoGUI" }, at = @At("RETURN"), require = 0)
-    private void facet$guiItemBakeReturn(ItemStack stack, int x, int y, IBakedModel bakedmodel, CallbackInfo info) {
-        org.soutalab.facet.forge.gui.GuiItemBakeController.INSTANCE
-                .onRenderItemModelIntoGuiReturn(x, y);
+        controller.onRenderItemModelIntoGuiReturn(x, y);
     }
 
     @Shadow
