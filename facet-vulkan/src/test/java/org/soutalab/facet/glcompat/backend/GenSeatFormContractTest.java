@@ -86,8 +86,10 @@ class GenSeatFormContractTest {
                 "createTexture2d registers the name it mints in the name ledger,"
                         + " tagged as a texture for the kind-aware glIs* answers");
         String forget = window(registry, "public void forgetTexture(int glTextureId)", 2600);
-        assertTrue(forget.contains("GlsmNameLedger.current().removeName(glTextureId)"),
-                "forgetTexture retires the name in the name ledger");
+        assertTrue(forget.contains("GlsmNameLedger.current().removeName(glTextureId,"
+                        + " GlsmNameLedger.NameKind.TEXTURE)"),
+                "forgetTexture retires the texture claim in the name ledger, leaving a"
+                        + " same-numbered shader/program claim live");
     }
 
     @Test

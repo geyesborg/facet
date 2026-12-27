@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.lang.reflect.Field;
@@ -38,7 +37,7 @@ class GlsmNameLedgerPrimitiveContractTest {
     @Test
     void ledgersArePrimitiveCollections() throws Exception {
         assertTrue(fieldOf("liveNames") instanceof IntOpenHashSet);
-        assertTrue(fieldOf("nameKinds") instanceof Int2ObjectOpenHashMap);
+        assertTrue(fieldOf("kindClaims") instanceof Int2IntOpenHashMap);
         assertTrue(fieldOf("liveSync") instanceof LongOpenHashSet);
         assertTrue(fieldOf("leaseGenerationsOverflow") instanceof Int2IntOpenHashMap);
         assertTrue(fieldOf("nullAllocatedNames") instanceof IntOpenHashSet);
