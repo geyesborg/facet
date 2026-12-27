@@ -2293,6 +2293,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             this.windowBackend = true;
             return;
         }
+        // The HUD cache target's images and slab belong to this device: release them while the device
+        // is still live and settled, before the rest of the release sequence runs. The window-owned
+        // exit above keeps the backend and its device, so its HUD cache stays bound.
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.unbind(this.context);
         this.loadingSurface.delete();
         // The model meshes belong to this backend and hold buffers this device owns. settleGpu succeeded just above, so
         // the last submission has completed and nothing more will be recorded: the release is immediate and counted as

@@ -234,6 +234,10 @@ public final class HudCacheTarget implements AutoCloseable {
      * images and their memory are freed together through {@link Backing#retire}.
      */
     public void releaseImages() {
+        releaseImages(false);
+    }
+
+    private void releaseImages(boolean closeSlab) {
         long[] views = {this.faceViews[FRONT], this.faceViews[BACK], this.depthView};
         long[] images = {this.faceImages[FRONT], this.faceImages[BACK], this.depthImage};
         TransientAttachmentSlab.Allocation[] allocations = {
@@ -255,6 +259,15 @@ public final class HudCacheTarget implements AutoCloseable {
             }
         }
         if (!owned) {
+            if (closeSlab) {
+                if (this.slab.liveAllocations() == 0) {
+                    this.slab.close();
+                } else {
+                    // An earlier release is still retired on the GPU (or another target of a
+                    // shared slab still holds claims): close only once the slab is unused.
+                    this.backing.retire(this::closeSlabIfUnused);
+                }
+            }
             return;
         }
         this.backing.retire(() -> {
@@ -269,12 +282,31 @@ public final class HudCacheTarget implements AutoCloseable {
                     this.slab.release(allocations[i]);
                 }
             }
+            if (closeSlab) {
+                // The images bound into the slab are gone and their claims released: the
+                // segments' device memory can now be freed safely once no other claim lives.
+                closeSlabIfUnused();
+            }
         });
     }
 
+    /** Frees the slab's device memory only once every image bound into it has released its claim. */
+    private void closeSlabIfUnused() {
+        if (this.slab.liveAllocations() == 0) {
+            this.slab.close();
+        }
+    }
+
+    /**
+     * Releases every image and closes the backing slab once no claim remains, so no device memory
+     * survives the target. The slab's segments are freed only after the images bound into them are
+     * destroyed: while images stand, both steps ride one retired task; a slab whose images were
+     * already released is closed behind any earlier queued release, and a slab shared with another
+     * target still holding claims is left for that target's close to free.
+     */
     @Override
     public void close() {
-        releaseImages();
+        releaseImages(true);
     }
 
     /**

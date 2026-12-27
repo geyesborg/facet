@@ -225,13 +225,80 @@ public final class HudCacheRuntime {
     /**
      * The production binding seat, called once from {@code VulkanBackendAdapter}'s constructor.
      * Only the context is kept; the target (and its slab) is created lazily at the first enabled
-     * frame head, when the frame colour format is settled rather than provisional.
+     * frame head, when the frame colour format is settled rather than provisional. Binding a
+     * different context (or binding none) releases the previous target first: its images and slab
+     * belong to the device that created them and must never be reused or reallocated by another
+     * device.
      */
     public static synchronized void bind(VulkanContext vulkanContext) {
+        if (vulkanContext == null) {
+            unbind();
+            return;
+        }
+        if (context != vulkanContext) {
+            releaseBoundState(context);
+        }
         context = vulkanContext;
         if (scheduler == null) {
             scheduler = new HudScheduler(FALLBACK_GROUP_NANOS, budgetNanos(), MAX_PASSES);
         }
+    }
+
+    /**
+     * The production unbind seat, called from {@code VulkanBackendAdapter.facet$deleteSettled}
+     * after the device settled and before it is torn down. Releases the target's images and closes
+     * its slab while the context's device is still live, then clears every bound reference so no
+     * later frame can reach images from the retired device.
+     * <p>
+     * Idempotent and identity-guarded: when a successor backend has already rebound the runtime,
+     * an older backend's teardown leaves the new binding untouched; a null owner unbinds
+     * unconditionally (the device-free test seat).
+     */
+    public static synchronized void unbind(VulkanContext owner) {
+        if (owner != null && context != owner) {
+            return;
+        }
+        releaseBoundState(context);
+    }
+
+    /** Unconditionally unbinds and releases the bound target (idempotent). */
+    public static synchronized void unbind() {
+        releaseBoundState(context);
+    }
+
+    /**
+     * Releases the bound target while its device is still live and drops the runtime's device
+     * and cycle state. The target's close retires its image destruction and slab free through
+     * the device's retire queue, so the slab's memory is freed only after the images bound into
+     * it are destroyed; when the device is already gone or being destroyed the native release
+     * is skipped (the handles die with the device/process) and only the references are cleared.
+     */
+    private static void releaseBoundState(VulkanContext bound) {
+        if (redirectActive && compositeSeat != null) {
+            compositeSeat.setHudCacheRedirect(false);
+        }
+        redirectActive = false;
+        HudCacheTarget oldTarget = target;
+        target = null;
+        context = null;
+        presentableGeneration = -1L;
+        releasePending = false;
+        scheduler = null;
+        passInFlight = false;
+        currentRange = null;
+        backFaceNeedsClear = false;
+        cycleRedirected = false;
+        passCaptureFailed = false;
+        cycleDrew = false;
+        frontFaceEmpty = false;
+        if (oldTarget == null) {
+            return;
+        }
+        if (bound == null) {
+            oldTarget.close();
+            return;
+        }
+        bound.facet$runWhileDeviceLive(() -> oldTarget.close());
     }
 
     /** Test seat: installs a scheduler without any device, so cycles can be driven head-less. */
