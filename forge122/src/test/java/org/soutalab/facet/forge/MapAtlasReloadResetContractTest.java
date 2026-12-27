@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -16,19 +18,26 @@ import org.soutalab.facet.core.frame.MapAtlas;
 import org.soutalab.facet.core.frame.MapAtlasDrawConsumer;
 import org.soutalab.facet.core.frame.MapAtlasUploadScheduler;
 import org.soutalab.facet.core.frame.MapAtlasWiring;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Resource reload resets for the map atlas (issue #6655): a reload deletes
- * and re-creates every map's dynamic texture, so the wiring's identity tables,
- * slots, scheduler, draw consumer, atlas pixel buffer and the seat's GL atlas
- * texture must all be dropped at the end of the reload.
+ * World-unload and deletion lifecycle of the map atlas (issue #6655):
+ * {@code MapItemRenderer.clearLoadedMaps} (called from
+ * {@code EntityRenderer.resetData} on world unload) deletes every loaded
+ * map's dynamic texture through {@code TextureManager.deleteTexture}, so the
+ * per-texture delete hook drops each map's identity and slot and the clear
+ * RETURN hook drops the wiring's buffer/scheduler/draw-consumer and the seat's
+ * GL atlas texture. A resource reload does not delete map textures
+ * ({@code TextureManager.onResourceManagerReload} only calls the empty
+ * {@code DynamicTexture.loadTexture}), so no reset may hang off
+ * {@code Minecraft.refreshResources}.
  *
- * <p>STRUCTURAL PIN (explicit, per AGENTS.md): the reload hook itself runs
- * inside {@code Minecraft.refreshResources} and needs a live game, so the
- * wiring shape is pinned from source below: the RETURN handler must call the
- * seat facade, and the facade must clear the wiring and reset the atlas
- * texture. The facade itself is executed device-free (no atlas texture exists
- * in these tests, so {@link MapAtlasDrawSeat#reset()} performs no GL call).
+ * <p>STRUCTURAL PIN (explicit, per AGENTS.md): the lifecycle hooks run
+ * inside live game methods and need a real {@code TextureManager}/{@code
+ * MapItemRenderer}, so their wiring shape is pinned from source and their
+ * handler descriptors from the compiled classes below. The seat facade itself
+ * is executed device-free (no atlas texture exists in these tests, so
+ * {@link MapAtlasDrawSeat#reset()} performs no GL call).
  */
 class MapAtlasReloadResetContractTest {
 
@@ -36,7 +45,7 @@ class MapAtlasReloadResetContractTest {
 
     @AfterEach
     void clearSharedWiring() {
-        MapAtlasDrawSeat.resetForResourceReload();
+        MapAtlasDrawSeat.resetAll();
     }
 
     private static int[] tile(int argb) {
@@ -46,7 +55,7 @@ class MapAtlasReloadResetContractTest {
     }
 
     @Test
-    void reloadResetDropsRegistrationsSlotsUploadsSchedulerAndBuffer() {
+    void worldUnloadResetDropsRegistrationsSlotsUploadsSchedulerAndBuffer() {
         MapAtlasWiring wiring = MapAtlasWiring.shared();
         wiring.clear();
         wiring.registerMapTexture(41, 7);
@@ -59,7 +68,7 @@ class MapAtlasReloadResetContractTest {
         // Re-dirty slot 0 so the upload is still pending in the wiring.
         assertEquals(0, wiring.onMapPixels(41, tile(0xFF000001), 128, 128));
 
-        MapAtlasDrawSeat.resetForResourceReload();
+        MapAtlasDrawSeat.resetAll();
 
         assertEquals(-1, wiring.mapOfTexture(41));
         assertEquals(-1, wiring.mapOfTexture(42));
@@ -68,7 +77,7 @@ class MapAtlasReloadResetContractTest {
         assertEquals(-1, wiring.atlas().slotOf(7));
         assertEquals(-1, wiring.atlas().slotOf(8));
         assertEquals(0, wiring.atlas().liveCount());
-        assertTrue(wiring.drainUploads().isEmpty(), "no stale tile may stay dirty after a reload");
+        assertTrue(wiring.drainUploads().isEmpty(), "no stale tile may stay dirty after a world unload");
         int atlasEdge = wiring.atlas().atlasPixels();
         assertEquals(atlasEdge * atlasEdge, wiring.atlasPixels().length);
         int[] freshBuffer = wiring.atlasPixels();
@@ -84,7 +93,7 @@ class MapAtlasReloadResetContractTest {
     }
 
     @Test
-    void reRegistersFreshMapTexturesAfterReloadWithoutStaleIdentity() {
+    void reRegistersFreshMapTexturesAfterWorldUnloadWithoutStaleIdentity() {
         MapAtlasWiring wiring = MapAtlasWiring.shared();
         wiring.clear();
         wiring.registerMapTexture(41, 7);
@@ -93,9 +102,9 @@ class MapAtlasReloadResetContractTest {
         assertEquals(1, before.size());
         int versionBefore = before.get(0).version();
 
-        MapAtlasDrawSeat.resetForResourceReload();
+        MapAtlasDrawSeat.resetAll();
 
-        // The reload deleted texture 41; the next map draw registers a fresh
+        // World unload deleted texture 41; the next map draw registers a fresh
         // GL texture for the same map id and uploads its first pixels.
         assertEquals(-1, wiring.slotForTexture(41));
         wiring.registerMapTexture(90, 7);
@@ -108,7 +117,7 @@ class MapAtlasReloadResetContractTest {
         assertEquals(1, after.size());
         assertEquals(0, after.get(0).slot());
         assertTrue(after.get(0).version() > versionBefore,
-                "post-reload acquisition must raise the slot version past the pre-reload one");
+                "post-unload acquisition must raise the slot version past the pre-unload one");
         assertEquals(0xFF778899, after.get(0).pixels()[0]);
         assertEquals(0xFF778899, after.get(0).pixels()[TILE - 1]);
         assertEquals(-1, wiring.mapOfTexture(41));
@@ -116,36 +125,82 @@ class MapAtlasReloadResetContractTest {
     }
 
     /**
-     * STRUCTURAL PIN (explicit, per AGENTS.md): the reload seat runs inside
-     * {@code Minecraft.refreshResources}, so its source shape is the contract.
+     * STRUCTURAL PIN (explicit, per AGENTS.md): the world-unload clearance
+     * runs inside MapItemRenderer.clearLoadedMaps, and the seat facade lives
+     * in MapAtlasDrawSeat, so both source shapes and the handler descriptor
+     * are the contract.
      */
     @Test
-    void refreshResourcesReturnHookResetsTheMapAtlas() throws Exception {
-        String mixin = readSource("org/soutalab/facet/forge/mixin/core/MinecraftMixin.java");
-        int hookAt = mixin.indexOf("private void facet$mapAtlasReloadReset(CallbackInfo ci)");
-        assertTrue(hookAt >= 0, "MinecraftMixin must carry the map atlas reload hook");
+    void worldUnloadClearHookResetsTheMapAtlas() throws Exception {
+        String mixin = readSource(
+                "org/soutalab/facet/forge/mixin/core/MapItemRendererMapAtlasMixin.java");
+        int hookAt = mixin.indexOf(
+                "private void facet$resetMapAtlasOnClear(CallbackInfo info)");
+        assertTrue(hookAt >= 0,
+                "MapItemRendererMapAtlasMixin must carry the clearLoadedMaps reset hook");
         int injectAt = mixin.lastIndexOf("@Inject", hookAt);
         assertTrue(injectAt >= 0 && mixin.substring(injectAt, hookAt)
-                        .contains("method = {\"refreshResources\", \"func_110436_a\"}"),
-                "the reload hook must target Minecraft.refreshResources / func_110436_a");
+                        .contains("method = {\"clearLoadedMaps\", \"func_148249_a\"}"),
+                "the reset hook must target MapItemRenderer.clearLoadedMaps / func_148249_a");
         assertTrue(mixin.substring(injectAt, hookAt).contains("at = @At(\"RETURN\")"),
-                "the reload hook must run at RETURN, after every reload listener finished");
+                "the reset hook must run at RETURN, after every loaded map's texture was deleted");
         int hookEnd = mixin.indexOf("\n    }", hookAt);
         assertTrue(hookEnd > hookAt);
         assertTrue(mixin.substring(hookAt, hookEnd)
-                        .contains("MapAtlasDrawSeat.resetForResourceReload()"),
-                "the refreshResources RETURN hook must reset the map atlas");
+                        .contains("MapAtlasDrawSeat.resetAll()"),
+                "the clearLoadedMaps RETURN hook must reset the map atlas");
+
+        Method handler = Class.forName(
+                        "org.soutalab.facet.forge.mixin.core.MapItemRendererMapAtlasMixin",
+                        false, MapAtlasReloadResetContractTest.class.getClassLoader())
+                .getDeclaredMethod("facet$resetMapAtlasOnClear", CallbackInfo.class);
+        assertTrue(Modifier.isPrivate(handler.getModifiers()),
+                "the clearLoadedMaps reset handler is introduced by the mixin and must be private");
+        assertEquals(void.class, handler.getReturnType());
 
         String seat = readSource("org/soutalab/facet/forge/MapAtlasDrawSeat.java");
-        int resetAt = seat.indexOf("void resetForResourceReload()");
-        assertTrue(resetAt >= 0, "MapAtlasDrawSeat must expose the reload reset facade");
+        int resetAt = seat.indexOf("void resetAll()");
+        assertTrue(resetAt >= 0, "MapAtlasDrawSeat must expose the resetAll facade");
         int resetEnd = seat.indexOf("\n    }", resetAt);
         assertTrue(resetEnd > resetAt);
         String body = seat.substring(resetAt, resetEnd);
         assertTrue(body.contains("MapAtlasWiring.shared().clear()"),
-                "the reload facade must drop every wiring registration and slot");
+                "the world-unload facade must drop every wiring registration and slot");
         assertTrue(body.contains("reset()"),
-                "the reload facade must drop the shared atlas texture");
+                "the world-unload facade must drop the shared atlas texture");
+    }
+
+    /**
+     * STRUCTURAL PIN (explicit, per AGENTS.md): individual map-texture
+     * deletion is hooked in TextureManager.deleteTexture, while
+     * Minecraft.refreshResources must not reset live maps because the texture
+     * manager's reload listener performs no deletion.
+     */
+    @Test
+    void deletionHookDropsDeletedMapAndResourceReloadNeverClears() throws Exception {
+        String textureMixin = readSource(
+                "org/soutalab/facet/forge/mixin/core/TextureManagerMapAtlasMixin.java");
+        int hookAt = textureMixin.indexOf(
+                "private void facet$unregisterDeletedMapTexture(ResourceLocation location,");
+        assertTrue(hookAt >= 0,
+                "TextureManagerMapAtlasMixin must carry the deleteTexture hook");
+        int injectAt = textureMixin.lastIndexOf("@Inject", hookAt);
+        assertTrue(injectAt >= 0 && textureMixin.substring(injectAt, hookAt)
+                        .contains("method = {\"deleteTexture\", \"func_147645_c\"}"),
+                "the delete hook must target TextureManager.deleteTexture / func_147645_c");
+        assertTrue(textureMixin.substring(injectAt, hookAt).contains("at = @At(\"HEAD\")"),
+                "the delete hook must read the texture before deleteTexture removes it");
+        int hookEnd = textureMixin.indexOf("\n    }", hookAt);
+        assertTrue(hookEnd > hookAt);
+        assertTrue(textureMixin.substring(hookAt, hookEnd)
+                        .contains("facet$unregisterDeletedTextureId(texture.getGlTextureId())"),
+                "the deleteTexture hook must drop the deleted texture's map identity and slot");
+        assertFalse(textureMixin.contains("method = {\"onResourceManagerReload\""),
+                "resource reload does not delete map textures and must not clear live atlas mappings");
+
+        String mcMixin = readSource("org/soutalab/facet/forge/mixin/core/MinecraftMixin.java");
+        assertFalse(mcMixin.contains("MapAtlasDrawSeat"),
+                "refreshResources does not delete map textures: no map atlas reset may hang off it");
     }
 
     private static String readSource(String relPath) throws Exception {

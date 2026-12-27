@@ -88,6 +88,26 @@ public class MapItemRendererMapAtlasMixin {
     }
 
     /**
+     * World unload reset (#6655): {@code clearLoadedMaps} deletes every
+     * loaded map's dynamic texture through {@code TextureManager.deleteTexture}
+     * (whose hook drops each map's identity and slot) and runs from
+     * {@code EntityRenderer.resetData} when the world unloads. At RETURN no
+     * loaded map remains, so the shared atlas pixel buffer, scheduler/draw
+     * consumer and GL atlas texture are reset; the next map draw recreates
+     * the atlas from fresh tiles. Resource reload does not delete map
+     * textures and leaves live atlas mappings alone.
+     */
+    @Inject(method = {"clearLoadedMaps", "func_148249_a"}, at = @At("RETURN"), require = 0)
+    private void facet$resetMapAtlasOnClear(CallbackInfo info) {
+        try {
+            MapAtlasDrawSeat.resetAll();
+        } catch (Throwable ignored) {
+            // Same rule as the other map atlas hooks: a bookkeeping reset
+            // must never break clearing the loaded maps.
+        }
+    }
+
+    /**
      * The bind half of the draw-side consumption: a bind of a slotted map
      * texture binds the atlas texture instead and arms the UV remap; every
      * other bind (decorations, unslotted maps) runs vanilla and disarms it.

@@ -499,21 +499,6 @@ public class MinecraftMixin {
         org.soutalab.facet.impl.FacetFrameRelease.onResourceReloadComplete();
     }
 
-    /**
-     * Map atlas reload reset (#6655): {@code MapItemRenderer}'s own reload listener deletes every
-     * map's dynamic texture, so at RETURN the atlas identity tables, slots, scheduler and GL atlas
-     * texture all describe textures that no longer exist. Dropping them lets the next map draw
-     * re-register the recreated map textures and rebuild the atlas from empty tiles.
-     */
-    @Inject(method = {"refreshResources", "func_110436_a"}, at = @At("RETURN"), require = 0)
-    private void facet$mapAtlasReloadReset(CallbackInfo ci) {
-        try {
-            org.soutalab.facet.forge.MapAtlasDrawSeat.resetForResourceReload();
-        } catch (Throwable ignored) {
-            // Same rule as the other map atlas hooks: a bookkeeping reset must never break a reload.
-        }
-    }
-
     /** Read once: this hook runs per splash frame, and the fixture switch cannot change mid-run. */
     private static final boolean facet$VALIDATION = HarnessConfig.enabled();
 
