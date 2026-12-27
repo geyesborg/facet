@@ -15,6 +15,8 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import org.lwjgl.opengl.GL11;
 
+import java.util.Objects;
+
 public final class StateSet {
     public static final int R_DEPTH = 1;
     public static final int R_BLEND = 1 << 1;
@@ -50,7 +52,7 @@ public final class StateSet {
     private static StateSet lastForMask;
 
     public final int glMask;
-    public final long[] members;
+    private final long[] members;
     public final int restore;
     public final int bump;
     public final boolean blendSnapshot;
@@ -58,11 +60,23 @@ public final class StateSet {
 
     StateSet(int glMask, long[] members, int restore, int bump, boolean blendSnapshot) {
         this.glMask = glMask;
-        this.members = members;
+        // Freeze the member table at construction: the named sets are shared
+        // constants and forMask caches its sets for the life of the process,
+        // while Feature.maskToMembers hands out its own cached array itself,
+        // so the public field this replaces let any holder rewrite which
+        // stacks a glPushAttrib mask saves and restores, corrupting both
+        // caches at once. The copy is once per set; contains() below stays a
+        // plain field read on the push path.
+        this.members = Objects.requireNonNull(members, "members").clone();
         this.restore = restore;
         this.bump = bump;
         this.blendSnapshot = blendSnapshot;
         this.pushCommand = () -> GLStateManager.pushStateLive(this);
+    }
+
+    /** A copy of the member table; mutating it cannot move this set. */
+    public long[] members() {
+        return members.clone();
     }
 
     public boolean contains(int id) {
