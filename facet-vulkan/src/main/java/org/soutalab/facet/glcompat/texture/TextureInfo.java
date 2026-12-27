@@ -150,25 +150,34 @@ public class TextureInfo {
     }
 
     // -- explicit accessors (delomboked during the S4 native conversion) --
+    // Every sampler/content setter below bumps changeStamp, as
+    // setMinFilter/setMagFilter already did: the stamp is documented to
+    // count every content or sampler change so a holder of a copy can
+    // tell it is stale, but wrap, level/LOD bounds, LOD bias, anisotropy,
+    // generate-mipmap and atlas gutter moved without moving the stamp,
+    // so a copy taken before a wrap or anisotropy change still compared
+    // current. setTarget stays unstamped: it is bind-time identity,
+    // rewritten on every bind, and the upload seats that change storage
+    // already bump through bumpUploadGeneration().
     public int getId() { return id; }
     public int getTarget() { return target; }
     public void setTarget(int target) { this.target = target; }
-    public void setWrapS(int wrapS) { this.wrapS = wrapS; }
-    public void setWrapT(int wrapT) { this.wrapT = wrapT; }
-    public void setMaxLevel(int maxLevel) { this.maxLevel = maxLevel; }
+    public void setWrapS(int wrapS) { this.wrapS = wrapS; changeStamp++; }
+    public void setWrapT(int wrapT) { this.wrapT = wrapT; changeStamp++; }
+    public void setMaxLevel(int maxLevel) { this.maxLevel = maxLevel; changeStamp++; }
     public int getBaseLevel() { return baseLevel; }
-    public void setBaseLevel(int baseLevel) { this.baseLevel = baseLevel; }
+    public void setBaseLevel(int baseLevel) { this.baseLevel = baseLevel; changeStamp++; }
     public int getMinLod() { return minLod; }
-    public void setMinLod(int minLod) { this.minLod = minLod; }
+    public void setMinLod(int minLod) { this.minLod = minLod; changeStamp++; }
     public int getMaxLod() { return maxLod; }
-    public void setMaxLod(int maxLod) { this.maxLod = maxLod; }
+    public void setMaxLod(int maxLod) { this.maxLod = maxLod; changeStamp++; }
     public float getLodBias() { return lodBias; }
-    public void setLodBias(float lodBias) { this.lodBias = lodBias; }
-    public void setMaxAnisotropy(float maxAnisotropy) { this.maxAnisotropy = maxAnisotropy; }
+    public void setLodBias(float lodBias) { this.lodBias = lodBias; changeStamp++; }
+    public void setMaxAnisotropy(float maxAnisotropy) { this.maxAnisotropy = maxAnisotropy; changeStamp++; }
     public boolean isGenerateMipmap() { return generateMipmap; }
-    public void setGenerateMipmap(boolean generateMipmap) { this.generateMipmap = generateMipmap; }
+    public void setGenerateMipmap(boolean generateMipmap) { this.generateMipmap = generateMipmap; changeStamp++; }
     public int getAtlasGutter() { return atlasGutter; }
-    public void setAtlasGutter(int atlasGutter) { this.atlasGutter = atlasGutter; }
+    public void setAtlasGutter(int atlasGutter) { this.atlasGutter = atlasGutter; changeStamp++; }
     public int getUploadGeneration() { return uploadGeneration; }
     public boolean isWrittenOutsideUploads() { return writtenOutsideUploads; }
     public int getChangeStamp() { return changeStamp; }
