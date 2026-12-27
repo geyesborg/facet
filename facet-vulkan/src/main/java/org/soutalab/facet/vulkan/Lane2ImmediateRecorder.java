@@ -24079,18 +24079,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // glClear(0) clears nothing: no marker is worth a queue entry, a latch, or a submission.
             return;
         }
-        float[] rgba = new float[4];
-        FramebufferClearState.current().clearColor(rgba);
-        double depth = FramebufferClearState.current().depth();
-        // The channel mask this clear was issued under. The live read is the issue-time value
-        // here - this method runs synchronously inside the game's glClear, the same rule the
-        // colour read above follows; every route below carries it with the clear from here.
-        int channelMask = NativeRasterState.current().colorMask();
-        // The scissor this clear was issued under, captured by the same rule (#1822): GL clips
-        // glClear by the scissor box. this.rasterState is NativeRasterState.current() - the one
-        // owner both the main-route refusal (facet$queueCanCarryMainClear) and the group scissor
-        // capture read - so the "applies" predicate here is theirs, not a second opinion.
-        QueuedClear issued = QueuedClear.issued(mask, rgba, depth, channelMask, this.rasterState);
         long resolved = drawFbo <= 0 ? Long.MIN_VALUE
                 : this.targetRegistry.identityForFramebufferName(drawFbo);
         boolean fixtureClear = resolved != Long.MIN_VALUE && resolved != 0L
@@ -24115,8 +24103,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     + " currentIdentity=0x" + Long.toHexString(this.targetRegistry.currentIdentity())
                     + callers(stack));
         }
-        long identity = drawFbo <= 0 ? Long.MIN_VALUE
-                : this.targetRegistry.identityForFramebufferName(drawFbo);
+        long identity = resolved;
         if (identity == Long.MIN_VALUE && drawFbo > 0) {
             // Raw-GL framebuffer: no object identity was ever reported, so resolve through the colour texture its
             // attach call recorded, then the identity that texture was reported under.
@@ -24133,6 +24120,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // own clear machinery), not the pair queue.
             return;
         }
+        float[] rgba = new float[4];
+        FramebufferClearState.current().clearColor(rgba);
+        double depth = FramebufferClearState.current().depth();
+        // The channel mask this clear was issued under. The live read is the issue-time value
+        // here - this method runs synchronously inside the game's glClear, the same rule the
+        // colour read below follows; every route below carries it with the clear from here.
+        int channelMask = NativeRasterState.current().colorMask();
+        // The scissor this clear was issued under, captured by the same rule (#1822): GL clips
+        // glClear by the scissor box. this.rasterState is NativeRasterState.current() - the one
+        // owner both the main-route refusal (facet$queueCanCarryMainClear) and the group scissor
+        // capture read - so the "applies" predicate here is theirs, not a second opinion.
+        QueuedClear issued = QueuedClear.issued(mask, rgba, depth, channelMask, this.rasterState);
         // Close the batch still being filled first: the clear's queue position is "after everything offered so far",
         // and an open group has no place in the queue to carry the marker yet.
         if (this.currentGroupUsed && this.currentGroupTarget == identity) {
