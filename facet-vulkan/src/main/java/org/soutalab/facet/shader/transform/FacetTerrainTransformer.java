@@ -29,75 +29,45 @@ public final class FacetTerrainTransformer {
         if (vertexSource == null || vertexSource.isEmpty()) {
             return TerrainVertexRequirements.NONE;
         }
-        // One in-place scan of the whole ASCII word tokens instead of up to
-        // eight contains guards plus up to five regex finds over the whole
-        // source. A token counts only when it is exactly one of the eight
-        // attribute names, which is exactly the old patterns' ruling: each
-        // name starts and ends with a word character, so a maximal word run
-        // equal to the name is the same as a word-boundary match, and a
-        // longer identifier that merely contains the name never counts.
-        boolean mcEntity = false;
-        boolean normal = false;
-        boolean tangent = false;
-        boolean midTexCoord = false;
-        boolean midBlock = false;
-        int length = vertexSource.length();
-        int i = 0;
-        while (i < length) {
-            if (!isWordChar(vertexSource.charAt(i))) {
-                i++;
-                continue;
-            }
-            int start = i;
-            while (i < length && isWordChar(vertexSource.charAt(i))) {
-                i++;
-            }
-            switch (i - start) {
-                case 8 -> {
-                    if (vertexSource.regionMatches(start, "vaNormal", 0, 8)) {
-                        normal = true;
-                    }
-                }
-                case 9 -> {
-                    if (vertexSource.regionMatches(start, "mc_Entity", 0, 9)) {
-                        mcEntity = true;
-                    } else if (vertexSource.regionMatches(start, "gl_Normal", 0, 9)) {
-                        normal = true;
-                    }
-                }
-                case 10 -> {
-                    if (vertexSource.regionMatches(start, "at_tangent", 0, 10)) {
-                        tangent = true;
-                    }
-                }
-                case 11 -> {
-                    if (vertexSource.regionMatches(start, "iris_Normal", 0, 11)) {
-                        normal = true;
-                    } else if (vertexSource.regionMatches(start, "at_midBlock", 0, 11)) {
-                        midBlock = true;
-                    }
-                }
-                case 14 -> {
-                    if (vertexSource.regionMatches(start, "mc_midTexCoord", 0, 14)) {
-                        midTexCoord = true;
-                    }
-                }
-                case 17 -> {
-                    if (vertexSource.regionMatches(start, "gl_MultiTexCoord3", 0, 17)) {
-                        midTexCoord = true;
-                    }
-                }
-                default -> {
-                }
-            }
-            if (mcEntity && normal && tangent && midTexCoord && midBlock) {
-                break;
-            }
-        }
+        // Per-name indexOf plus a word-boundary verify instead of contains
+        // guards plus regex finds, and instead of a whole-source token scan:
+        // batch benchmarking (seats 376-425) showed the token scan slower
+        // than the old guards when names are absent or some are present,
+        // because it always walks every character. indexOf keeps the JDK's
+        // vectorized rejection of absent names, and the boundary check is
+        // exactly the old patterns' ruling: each name starts and ends with a
+        // word character, so before/after not [A-Za-z0-9_] is regex \\b for
+        // these names, and a longer identifier containing the name (for
+        // example mc_EntityCount or _mc_Entity) never counts.
+        boolean mcEntity = hasWord(vertexSource, "mc_Entity");
+        boolean normal = hasWord(vertexSource, "gl_Normal")
+                || hasWord(vertexSource, "vaNormal")
+                || hasWord(vertexSource, "iris_Normal");
+        boolean tangent = hasWord(vertexSource, "at_tangent");
+        boolean midTexCoord = hasWord(vertexSource, "mc_midTexCoord")
+                || hasWord(vertexSource, "gl_MultiTexCoord3");
+        boolean midBlock = hasWord(vertexSource, "at_midBlock");
         if (!mcEntity && !normal && !tangent && !midTexCoord && !midBlock) {
             return TerrainVertexRequirements.NONE;
         }
         return new TerrainVertexRequirements(mcEntity, normal, tangent, midTexCoord, midBlock);
+    }
+
+    private static boolean hasWord(String source, String name) {
+        int from = 0;
+        while (true) {
+            int at = source.indexOf(name, from);
+            if (at < 0) {
+                return false;
+            }
+            int end = at + name.length();
+            boolean beforeOk = at == 0 || !isWordChar(source.charAt(at - 1));
+            boolean afterOk = end == source.length() || !isWordChar(source.charAt(end));
+            if (beforeOk && afterOk) {
+                return true;
+            }
+            from = at + 1;
+        }
     }
 
     private static boolean isWordChar(char c) {

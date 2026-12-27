@@ -7,13 +7,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
- * {@code detectVertexRequirements} scans the whole ASCII word tokens in
- * one in-place pass instead of up to eight {@code contains} guards plus
- * up to five regex finds over the whole source. A token counts only when
- * it is exactly one of the eight attribute names, which is the old
- * word-boundary patterns' ruling unchanged: longer identifiers that
- * merely contain a name never count, and a non-ASCII letter delimits a
- * token just as it did for the regex word boundary.
+ * {@code detectVertexRequirements} finds each of the eight attribute
+ * names with {@code indexOf} plus a word-boundary verify instead of
+ * {@code contains} guards plus regex finds. Batch benchmarking showed a
+ * whole-source token scan slower than the old guards when names are
+ * absent or some are present; indexOf keeps the vectorized rejection.
+ * The ruling is the old word-boundary patterns' unchanged: longer
+ * identifiers that merely contain a name never count, and a non-ASCII
+ * letter delimits just as it did for the regex word boundary.
  */
 class FacetTerrainTransformerWholeWordRequirementScanContractTest {
 
