@@ -141,6 +141,25 @@ public final class TextureStagingPool {
     }
 
     /**
+     * Returns the RESERVED slice at {@code offset} to the free runs without marking it submitted.
+     * This is the rollback for a batch whose submission failed before the GPU could read the
+     * slice: the bytes written into it are discarded and the space is reusable immediately.
+     * Never call this on an IN_FLIGHT or FRAME_RIDING slice - the GPU may still be reading it.
+     *
+     * @throws IllegalStateException when no reserved slice starts at {@code offset}
+     */
+    public void releaseReserved(long offset) {
+        for (Segment segment : this.segments) {
+            if (segment.offset == offset && segment.state == RESERVED) {
+                segment.state = FREE;
+                coalesce();
+                return;
+            }
+        }
+        throw new IllegalStateException("no reserved staging slice at offset " + offset);
+    }
+
+    /**
      * Stamps the RESERVED slice at {@code offset} with the timeline value the batch that reads
      * it completes at. From here the slice is IN_FLIGHT and cannot be handed out again until
      * {@link #releaseCompleted(long)} retires the stamp.

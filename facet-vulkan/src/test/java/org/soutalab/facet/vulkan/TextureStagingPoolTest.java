@@ -25,6 +25,38 @@ class TextureStagingPoolTest {
     }
 
     @Test
+    void aReleasedReservedSliceReturnsToTheFreeRuns() {
+        TextureStagingPool pool = new TextureStagingPool(1024L, 256L);
+        long first = pool.allocate(100L);
+        long second = pool.allocate(100L);
+        assertEquals(200L, pool.usedBytes());
+        pool.releaseReserved(second);
+        assertEquals(100L, pool.usedBytes(), "only the unreleased slice remains used");
+        assertEquals(924L, pool.largestFreeRun(),
+                "the released slice coalesces with the free alignment prefix and tail");
+        pool.releaseReserved(first);
+        assertEquals(0L, pool.usedBytes());
+        assertEquals(1024L, pool.largestFreeRun(), "the whole pool is one free run again");
+        assertFalse(pool.hasOutstanding());
+        assertEquals(0L, pool.allocate(1024L));
+    }
+
+    @Test
+    void releasingANonReservedSliceIsRefused() {
+        TextureStagingPool pool = new TextureStagingPool(512L, 1L);
+        assertThrows(IllegalStateException.class, () -> pool.releaseReserved(0L),
+                "no slice exists at offset 0 before any allocation");
+        long offset = pool.allocate(512L);
+        assertThrows(IllegalStateException.class, () -> pool.releaseReserved(offset + 1L));
+        pool.markSubmitted(offset, 1L);
+        assertThrows(IllegalStateException.class, () -> pool.releaseReserved(offset),
+                "an in-flight slice cannot be rolled back");
+        assertEquals(512L, pool.usedBytes());
+        pool.releaseCompleted(1L);
+        assertEquals(0L, pool.usedBytes());
+    }
+
+    @Test
     void exhaustionIsAValueNotAnEvent() {
         TextureStagingPool pool = new TextureStagingPool(512L, 1L);
         assertEquals(0L, pool.allocate(512L));

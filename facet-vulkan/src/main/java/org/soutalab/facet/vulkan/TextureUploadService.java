@@ -241,6 +241,16 @@ public final class TextureUploadService {
          */
         long FRAME_RIDING = -1L;
 
+        /**
+         * Records and submits one batch. Throwing means the batch was not accepted: the
+         * service returns the batch's reserved staging slices to free and leaves every
+         * request queued with its source snapshot intact for a retry. A submitter that has
+         * already queued work reading the batch's staging slices must not throw, because
+         * the retry may overwrite those slices; a failed queue submission that poisons the
+         * device is the owner's shutdown path, not a retryable batch failure.
+         *
+         * @return the frame timeline value the batch completes at, or {@link #FRAME_RIDING}
+         */
         long submit(java.util.List<ResolvedUpload> batch);
     }
 
@@ -517,7 +527,17 @@ public final class TextureUploadService {
                 }
                 break;
             }
-            long stamp = submitter.submit(java.util.Collections.unmodifiableList(batch));
+            long stamp;
+            try {
+                stamp = submitter.submit(java.util.Collections.unmodifiableList(batch));
+            } catch (RuntimeException | Error failure) {
+                // The batch was not accepted: give back every slice reserved for it and leave
+                // the queue (and the requests' source snapshots) untouched for a retry.
+                for (ResolvedUpload resolved : batch) {
+                    this.pool.releaseReserved(resolved.stagingOffset);
+                }
+                throw failure;
+            }
             for (ResolvedUpload resolved : batch) {
                 if (stamp == BatchSubmitter.FRAME_RIDING) {
                     this.pool.markSubmittedFrameRiding(resolved.stagingOffset);

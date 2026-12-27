@@ -237,6 +237,156 @@ class TextureUploadServiceTest {
     }
 
     @Test
+    void aSubmitFailureReturnsTheBatchesSlicesAndRetainsTheQueue() {
+        long source = org.lwjgl.system.MemoryUtil.nmemAlloc(64L);
+        assertTrue(source != 0L);
+        try {
+            for (int i = 0; i < 64; i++) {
+                org.lwjgl.system.MemoryUtil.memPutByte(source + i, (byte) (i + 1));
+            }
+            TextureUploadService service = new TextureUploadService(1024L, 16L);
+            TextureUploadService.UploadRequest snapshotted = new TextureUploadService.UploadRequest(
+                    12L, 0, 7, false, TextureUploadService.Urgency.DEFERRABLE,
+                    new TextureUploadService.Region(0, 0, 1, 0, 0, 0, 1, 1, 1), source, 64L);
+            service.enqueue(request(11L, 100L, TextureUploadService.Urgency.DEFERRABLE));
+            service.enqueue(snapshotted);
+            service.enqueue(request(13L, 300L, TextureUploadService.Urgency.DEFERRABLE));
+            assertTrue(service.snapshotQueuedSource(snapshotted));
+
+            TextureUploadService.BatchSubmitter failing = batch -> {
+                throw new IllegalStateException("record failed");
+            };
+            IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                    () -> service.flush(0L, failing));
+            assertEquals("record failed", thrown.getMessage());
+            assertEquals(0L, service.stagingPool().usedBytes(),
+                    "every slice reserved for the failed batch is free again");
+            assertEquals(1024L, service.stagingPool().largestFreeRun(),
+                    "the rolled-back reservations coalesce into the whole pool");
+            assertFalse(service.stagingPool().hasOutstanding());
+            assertEquals(3, service.pendingRequests());
+            assertEquals(464L, service.pendingBytes());
+            assertEquals(0L, service.submits());
+            assertEquals(0L, service.uploadedBytes());
+            assertTrue(service.isQueued(snapshotted));
+            assertTrue(snapshotted.hasOwnedSource(), "the failed batch retains its source snapshot");
+            assertTrue(snapshotted.sourceAddress != source, "the request still reads its own copy");
+
+            FakeSubmitter succeeding = new FakeSubmitter();
+            TextureUploadService.FlushResult result = service.flush(0L, succeeding);
+            assertEquals(1, result.batchesSubmitted());
+            assertEquals(3, result.requestsSubmitted());
+            assertEquals(464L, result.bytesSubmitted());
+            assertEquals(1, succeeding.batches.size());
+            assertEquals(11L, succeeding.batches.get(0).get(0).request.image);
+            assertEquals(12L, succeeding.batches.get(0).get(1).request.image);
+            assertEquals(13L, succeeding.batches.get(0).get(2).request.image);
+            assertEquals(0, service.pendingRequests());
+            assertEquals(0L, service.pendingBytes());
+            assertFalse(snapshotted.hasOwnedSource(),
+                    "the successful submit releases the owned source copy");
+            assertEquals(1L, service.submits());
+            assertEquals(464L, service.uploadedBytes());
+            assertEquals(464L, service.stagingPool().usedBytes());
+
+            service.flush(succeeding.lastStamp(), succeeding);
+            assertEquals(0L, service.stagingPool().usedBytes(),
+                    "the pool releases the submitted slices once their stamp completes");
+            assertEquals(1024L, service.stagingPool().largestFreeRun());
+        } finally {
+            org.lwjgl.system.MemoryUtil.nmemFree(source);
+        }
+    }
+
+    @Test
+    void aSubmitFailureAfterAnEarlierBatchKeepsThatBatchAndRetriesTheRestOnce() {
+        long source = org.lwjgl.system.MemoryUtil.nmemAlloc(200L);
+        assertTrue(source != 0L);
+        try {
+            for (int i = 0; i < 200; i++) {
+                org.lwjgl.system.MemoryUtil.memPutByte(source + i, (byte) (i + 1));
+            }
+            TextureUploadService service = new TextureUploadService(512L, 1L);
+            TextureUploadService.UploadRequest first =
+                    request(11L, 200L, TextureUploadService.Urgency.DEFERRABLE);
+            TextureUploadService.UploadRequest second = new TextureUploadService.UploadRequest(
+                    12L, 0, 7, false, TextureUploadService.Urgency.DEFERRABLE,
+                    new TextureUploadService.Region(0, 0, 1, 0, 0, 0, 1, 1, 1), source, 200L);
+            TextureUploadService.UploadRequest third =
+                    request(13L, 100L, TextureUploadService.Urgency.DEFERRABLE);
+            service.enqueue(first);
+            service.enqueue(second);
+            service.enqueue(third);
+            assertTrue(service.snapshotQueuedSource(second));
+
+            List<List<TextureUploadService.ResolvedUpload>> attempts =
+                    new ArrayList<List<TextureUploadService.ResolvedUpload>>();
+            TextureUploadService.BatchSubmitter flaky = batch -> {
+                attempts.add(new ArrayList<TextureUploadService.ResolvedUpload>(batch));
+                if (attempts.size() == 2) {
+                    throw new IllegalStateException("second batch failed");
+                }
+                return 100L;
+            };
+            boolean[] refusedOnce = { false };
+            TextureUploadService.DeferralGate gate = request -> {
+                if (request == second && !refusedOnce[0]) {
+                    refusedOnce[0] = true;
+                    return false;
+                }
+                return true;
+            };
+
+            assertThrows(IllegalStateException.class, () -> service.flush(0L, flaky, gate));
+            assertEquals(2, attempts.size(), "the first batch submitted and the second was attempted");
+            assertEquals(1, attempts.get(0).size());
+            assertEquals(11L, attempts.get(0).get(0).request.image);
+            assertEquals(2, attempts.get(1).size());
+            assertEquals(12L, attempts.get(1).get(0).request.image);
+            assertEquals(13L, attempts.get(1).get(1).request.image);
+            assertEquals(200L, service.stagingPool().usedBytes(),
+                    "only the first, accepted batch's slice stays in flight");
+            assertEquals(312L, service.stagingPool().largestFreeRun(),
+                    "the rolled-back second batch coalesces into one free run");
+            assertEquals(100L, service.stagingPool().oldestInFlightValue());
+            assertEquals(2, service.pendingRequests());
+            assertEquals(300L, service.pendingBytes());
+            assertEquals(1L, service.submits());
+            assertEquals(200L, service.uploadedBytes());
+            assertFalse(service.isQueued(first));
+            assertTrue(service.isQueued(second));
+            assertTrue(service.isQueued(third));
+            assertTrue(second.hasOwnedSource(), "the retried request keeps its snapshot");
+
+            FakeSubmitter retry = new FakeSubmitter();
+            TextureUploadService.FlushResult result = service.flush(100L, retry);
+            assertEquals(1, result.batchesSubmitted());
+            assertEquals(2, result.requestsSubmitted());
+            assertEquals(300L, result.bytesSubmitted());
+            assertEquals(0, service.pendingRequests());
+            assertEquals(0L, service.pendingBytes());
+            assertFalse(second.hasOwnedSource(), "the successful retry releases the snapshot");
+            List<TextureUploadService.ResolvedUpload> retried = retry.batches.get(0);
+            assertEquals(2, retried.size());
+            assertEquals(12L, retried.get(0).request.image);
+            assertEquals(13L, retried.get(1).request.image);
+            assertEquals(0L, retried.get(0).stagingOffset,
+                    "the completed first batch's slice is reused by the retry");
+            assertEquals(300L, service.stagingPool().usedBytes(),
+                    "the retried batch's 300 bytes are the only slices now in flight");
+
+            service.flush(retry.lastStamp(), retry);
+            assertEquals(0L, service.stagingPool().usedBytes());
+            assertEquals(512L, service.stagingPool().largestFreeRun());
+            assertEquals(0, service.pendingRequests());
+            assertEquals(2L, service.submits());
+            assertEquals(500L, service.uploadedBytes());
+        } finally {
+            org.lwjgl.system.MemoryUtil.nmemFree(source);
+        }
+    }
+
+    @Test
     void cancelDropsOnlyTheNamedImagesRequestsAndKeepsFifoOrder() {
         // q-facet-v040-1086/1089: the destroy seat cancels its own image's queued
         // requests before draining, because a queued request freezes the raw VkImage
