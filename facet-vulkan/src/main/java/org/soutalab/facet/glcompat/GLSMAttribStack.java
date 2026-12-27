@@ -57,6 +57,10 @@ public final class GLSMAttribStack {
         rejectExitCapture();
         final int slot = ctx().clientAttribStackPointer;
         if (slot >= CLIENT_ATTRIB_STACK_DEPTH) {
+            // A push on a full client stack is GL_STACK_OVERFLOW with the
+            // stack unchanged; warning and ignoring it silently made
+            // glGetError report GL_NO_ERROR.
+            EXECUTOR.recordError(GL11.GL_STACK_OVERFLOW);
             warnOnce("pushclientattrib-overflow", "glPushClientAttrib called with a full client attribute stack ({} deep); ignoring", CLIENT_ATTRIB_STACK_DEPTH);
             return;
         }
@@ -73,6 +77,9 @@ public final class GLSMAttribStack {
     public static void glPopClientAttrib() {
         rejectExitCapture();
         if (ctx().clientAttribStackPointer == 0) {
+            // A pop on an empty client stack is GL_STACK_UNDERFLOW, as
+            // above; the warning alone left glGetError at GL_NO_ERROR.
+            EXECUTOR.recordError(GL11.GL_STACK_UNDERFLOW);
             warnOnce("popclientattrib-underflow", "glPopClientAttrib called with an empty client attribute stack; ignoring");
             return;
         }
@@ -90,6 +97,18 @@ public final class GLSMAttribStack {
     }
 
     public static void glPushAttrib(int mask) {
+        // A push on a full attribute stack is GL_STACK_OVERFLOW with the
+        // stack unchanged. pushStateLive threw IllegalStateException out
+        // of the GL call instead, after the debug group opened. The check
+        // sits before recording and the group, so no state moves; while
+        // merely compiling a display list the push is recorded and errors
+        // only if replay executes it against a full stack, and under
+        // compile-and-execute it errors at once and records nothing.
+        if (DisplayListManager.getRecordMode() != RecordMode.COMPILE
+                && ctx().attribDepth >= MAX_ATTRIB_STACK_DEPTH) {
+            EXECUTOR.recordError(GL11.GL_STACK_OVERFLOW);
+            return;
+        }
         if (compileOnly(() -> DisplayListManager.recordPushAttrib(mask))) {
             return;
         }
@@ -98,6 +117,17 @@ public final class GLSMAttribStack {
     }
 
     public static void glPopAttrib() {
+        // A pop on an empty attribute stack is GL_STACK_UNDERFLOW with
+        // nothing restored. popState threw IllegalStateException out of
+        // the GL call instead, after the debug group closed. As with the
+        // push check above, compiling records the pop and replay errors
+        // against an empty stack; compile-and-execute errors at once and
+        // records nothing, and poppingAttributes never flips.
+        if (DisplayListManager.getRecordMode() != RecordMode.COMPILE
+                && ctx().attribDepth <= 0) {
+            EXECUTOR.recordError(GL11.GL_STACK_UNDERFLOW);
+            return;
+        }
         if (compileOnly(DisplayListManager::recordPopAttrib)) {
             return;
         }
