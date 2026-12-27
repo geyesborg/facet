@@ -33,6 +33,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * inside device-bound recording paths, so no device-free call can execute
  * them; the pin is that both seats consume the one latch and neither seat
  * re-reads the live predicate for the flip.
+ *
+ * <p>The deferred-replay half covers the cross-frame split the latch alone
+ * could not close: the worker replays a frame one behind the client, so the
+ * latch's shared recording value already belongs to the next frame at replay
+ * time. A {@code DeferredFramePacket} therefore carries the direction its own
+ * frame head decided, the latch holds it per slot while that slot's recording
+ * is open, and the worker's seats read the slot's value. The present half
+ * pins both present bodies to one validity-checked borrow snapshot, so the
+ * present decision and the flip decision can never disagree about a handle a
+ * swapchain recreation retired.
  */
 class PresentFlipLatchContractTest {
 
@@ -139,6 +149,62 @@ class PresentFlipLatchContractTest {
         }
     }
 
+    @Test
+    void slotRecordingKeepsItsDirectionWhenTheClientArmsTheNextFrame() {
+        // The worker opens frame N's packet recording on slot 0 with the direction frame N's
+        // head decided. The client then arms frame N+1, which is not borrowed: the shared
+        // recording value moves on, but slot 0's open recording must keep frame N's direction.
+        FrameCoordinator.FlipLatch latch = new FrameCoordinator.FlipLatch();
+        latch.latch(5L, true);
+        latch.beginSlotRecording(0, true);
+        latch.latch(6L, false);
+        assertTrue(latch.recordingValue(0),
+                "the replayed recording keeps the direction captured at its own frame head");
+        assertFalse(latch.recordingValue(),
+                "the shared recording value belongs to the client's current frame");
+        // A slot no packet ever opened falls back to the shared value.
+        assertFalse(latch.recordingValue(1));
+    }
+
+    @Test
+    void packetCarriesTheDirectionResolvedAtItsFrameHead() {
+        // Packet creation resolves the frame's latched value for the frame id; later latch
+        // arms for other frames cannot reach into the packet.
+        FrameCoordinator.FlipLatch latch = new FrameCoordinator.FlipLatch();
+        latch.latch(5L, true);
+        boolean captured = latch.resolve(5L, () -> {
+            throw new AssertionError("an armed frame must not re-read live");
+        });
+        FullFrameRenderThread.DeferredFramePacket packet =
+                new FullFrameRenderThread.DeferredFramePacket(5L, 0, ignored -> { }, captured);
+        latch.latch(6L, false);
+        assertTrue(packet.flip, "the packet keeps the direction its frame head decided");
+        assertFalse(new FullFrameRenderThread.DeferredFramePacket(6L, 1, ignored -> { }).flip,
+                "packets created without a captured direction default to unflipped");
+    }
+
+    @Test
+    void workerReplayReadsThePacketsDirectionNotTheClientsNextFrame() throws Exception {
+        // The full #2087 interleave at the coordinator seat: frame N was decided borrowed at
+        // its head and its packet carries that direction onto slot 0; the client has already
+        // armed frame N+1 (not borrowed) while the worker still replays frame N.
+        FrameCoordinator coordinator = new FrameCoordinator(null, null);
+        coordinator.frameId = 5L;
+        coordinator.mainTargetFlipLatch.latch(coordinator.frameId, true);
+        coordinator.mainTargetFlipLatch.beginSlotRecording(0, true);
+        coordinator.frameId = 6L;
+        coordinator.mainTargetFlipLatch.latch(coordinator.frameId, false);
+        coordinator.frameBufferOpen = true;
+        assertFalse(coordinator.mainTargetFlipLatched(),
+                "a read on the client thread answers the client's open recording");
+        // Staged as the render worker mid-replay (the state executeDeferredPacket leaves),
+        // the same seat must answer the replayed packet's direction.
+        set(coordinator.fullFrameRenderThread, "worker", Thread.currentThread());
+        set(coordinator, "workerExpectedSlot", 0);
+        assertTrue(coordinator.mainTargetFlipLatched(),
+                "the replayed frame keeps the direction captured at its own frame head");
+    }
+
     /** What the frame head does: decide the direction from the acquired image, then open the recording. */
     private static void openRecording(FrameCoordinator coordinator, boolean borrowed) {
         coordinator.mainTargetFlipLatch.latch(coordinator.frameId, borrowed);
@@ -167,6 +233,8 @@ class PresentFlipLatchContractTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java";
     private static final String COORDINATOR =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java";
+    private static final String PRESENT_SWAPCHAIN =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PresentSwapchain.java";
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");
@@ -345,6 +413,43 @@ class PresentFlipLatchContractTest {
                 "the funnel viewport must consume the frame's latched flip");
         assertTrue(funnel.contains("FrameCoordinator.facet$isBorrowedColorView("),
                 "the funnel flip must be guarded to windows over the borrowed image");
+    }
+
+    @Test
+    void presentBodiesDecideFromOneValidityCheckedSnapshot() throws IOException {
+        // #2087 fix 2: both per-frame present bodies (the worker's deferred present and the
+        // main present body) used to re-read the raw borrow field half a dozen times per
+        // present. A swapchain recreation retires the handle's generation without clearing
+        // the field, so the raw read could pick the direct present for a retired image while
+        // the flip latch - which reads through the validity lens - answered for the composed
+        // path, and the recorded candidate identity described the retired image. The pin is
+        // source shape because both bodies only exist inside device-bound present paths, so
+        // no device-free call can execute them: each body takes exactly one
+        // liveBorrowedPresentImage() snapshot and derives image, layout, borrowed-ness and
+        // the direct-vs-composed decision from it.
+        String swapchain = read(PRESENT_SWAPCHAIN);
+        String workerBody = bodyBetween(swapchain,
+                "void facet$presentDeferredFrameOnWorker(long packetFrameId)",
+                "private boolean facet$presentFrameBody()");
+        String mainBody = bodyBetween(swapchain,
+                "private boolean facet$presentFrameBody()",
+                "private void dumpFrameIfRequested(int presented)");
+        for (String body : new String[] {workerBody, mainBody}) {
+            assertEquals(1, countOccurrences(body, "liveBorrowedPresentImage()"),
+                    "each present body takes exactly one validity-checked borrow snapshot");
+            assertFalse(body.contains("borrowedPresentImage()"),
+                    "no present body may re-read the raw borrow field after the #2087 fix");
+            assertTrue(body.contains("if (presentBorrow != null)"),
+                    "the direct-vs-composed decision must consume the snapshot");
+        }
+    }
+
+    private static String bodyBetween(String text, String startMarker, String endMarker) {
+        int start = text.indexOf(startMarker);
+        int end = text.indexOf(endMarker, start);
+        assertTrue(start >= 0 && end > start,
+                "cannot locate the method body between " + startMarker + " and " + endMarker);
+        return text.substring(start, end);
     }
 
     private static int countOccurrences(String text, String needle) {
