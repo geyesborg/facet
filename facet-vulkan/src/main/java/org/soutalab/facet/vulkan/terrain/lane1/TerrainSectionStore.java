@@ -295,6 +295,15 @@ public final class TerrainSectionStore {
     private long refusedGeneral;
     private long refusedAux;
 
+    // Reusable upload write seats: every upload runs under this store's monitor, so one
+    // configured writer/IO per path serves all calls without per-upload allocation. Each
+    // upload clears its seat in a finally block, so no carrier array or staging chunk stays
+    // reachable from the store once the call returns.
+    private final GeometryUploadWriter geometryWriter = new GeometryUploadWriter();
+    private final RawUploadWriter rawWriter = new RawUploadWriter();
+    private final LegacyUploadIO legacyUploadIO = new LegacyUploadIO();
+    private final StagedUploadIO stagedUploadIO = new StagedUploadIO();
+
     /**
      * @param axisSpace    slab space for the 16 B axis quads
      * @param generalSpace slab space for the 84 B general quads
@@ -473,43 +482,16 @@ public final class TerrainSectionStore {
             axisCounts[layer] = geometry.axisLayer(layer).size();
             generalCounts[layer] = geometry.generalLayer(layer).size();
         }
-        int[] cornerLight = geometry.cornerLight();
-        return doUpload(sectionX, sectionY, sectionZ, 0, axisCounts, generalCounts,
-                geometry.mcEntityIds(), geometry.midTexCoords(),
-                geometry.midBlock(), null, new LegacyUploadIO(new LightWriter() {
-                    @Override
-                    public void writeLight(MemorySegment segment) {
-                        if (cornerLight.length > 0) {
-                            MemorySegment.copy(cornerLight, 0, segment, ValueLayout.JAVA_INT,
-                                    0L, cornerLight.length);
-                        }
-                    }
-                }, new LayerWriter() {
-                    @Override
-                    public void writeAxis(MemorySegment segment, int layer, int quadCursor, int count) {
-                        List<PackedAxisQuad> axis = geometry.axisLayer(layer);
-                        for (int i = 0; i < count; i++) {
-                            axis.get(i).writeTo(segment,
-                                    (long) (quadCursor + i) * PackedAxisQuad.BYTE_SIZE);
-                        }
-                    }
-
-                    @Override
-                    public void writeGeneral(MemorySegment segment, int layer, int quadCursor, int count) {
-                        List<GeneralQuad> general = geometry.generalLayer(layer);
-                        for (int i = 0; i < count; i++) {
-                            general.get(i).writeTo(segment,
-                                    (long) (quadCursor + i) * GeneralQuad.BYTE_SIZE);
-                        }
-                    }
-
-                    @Override
-                    public TranslucentMeta translucentMeta() {
-                        return TerrainSectionStore.translucentMeta(
-                                geometry.axisLayer(LAYER_TRANSLUCENT),
-                                geometry.generalLayer(LAYER_TRANSLUCENT));
-                    }
-                }), timelineValue);
+        geometryWriter.configure(geometry);
+        legacyUploadIO.configure(geometryWriter, geometryWriter);
+        try {
+            return doUpload(sectionX, sectionY, sectionZ, 0, axisCounts, generalCounts,
+                    geometry.mcEntityIds(), geometry.midTexCoords(),
+                    geometry.midBlock(), null, legacyUploadIO, timelineValue);
+        } finally {
+            geometryWriter.clear();
+            legacyUploadIO.clear();
+        }
     }
 
     /**
@@ -531,78 +513,19 @@ public final class TerrainSectionStore {
         // arrays (earlyS7): no concatenated column is materialised on this path.
         // A carrier holding no column writes nothing, exactly as the empty
         // concatenated column's zero-length loop did.
-        LightWriter lightWriter;
-        if (!raw.hasCornerLight()) {
-            lightWriter = segment -> {
-            };
-        } else {
-            lightWriter = segment -> {
-                int cursor = 0;
-                for (int layer = 0; layer < LAYER_COUNT; layer++) {
-                    int words = raw.axisCounts()[layer] * 2;
-                    if (words > 0) {
-                        MemorySegment.copy(raw.axisLight()[layer], 0, segment,
-                                ValueLayout.JAVA_INT, (long) cursor * 4L, words);
-                        cursor += words;
-                    }
-                }
-                for (int layer = 0; layer < LAYER_COUNT; layer++) {
-                    int words = raw.generalCounts()[layer] * 2;
-                    if (words > 0) {
-                        MemorySegment.copy(raw.generalLight()[layer], 0, segment,
-                                ValueLayout.JAVA_INT, (long) cursor * 4L, words);
-                        cursor += words;
-                    }
-                }
-            };
+        rawWriter.configure(raw);
+        legacyUploadIO.configure(rawWriter, raw.precomputedClusterBounds(), rawWriter);
+        try {
+            // columnsAdopted=true: the three concatenated columns above were
+            // built fresh for this call and are adopted, not cloned (#1822 next41).
+            return doUpload(sectionX, sectionY, sectionZ, raw.sectionFlags(), raw.axisCounts(),
+                    raw.generalCounts(), raw.concatenatedAux(), raw.midTexCoords(),
+                    raw.midBlockColumn(), raw.preparedFaceCounts(), legacyUploadIO,
+                    timelineValue, true);
+        } finally {
+            rawWriter.clear();
+            legacyUploadIO.clear();
         }
-        return doUpload(sectionX, sectionY, sectionZ, raw.sectionFlags(), raw.axisCounts(), raw.generalCounts(),
-                raw.concatenatedAux(), raw.midTexCoords(),
-                raw.midBlockColumn(), raw.preparedFaceCounts(), new LegacyUploadIO(lightWriter, raw.precomputedClusterBounds(), new LayerWriter() {
-                    @Override
-                    public void writeAxis(MemorySegment segment, int layer, int quadCursor, int count) {
-                        if (count == 0) {
-                            return;
-                        }
-                        MemorySegment.copy(raw.axisWords()[layer], 0, segment, ValueLayout.JAVA_INT,
-                                (long) quadCursor * PackedAxisQuad.BYTE_SIZE, count * 4);
-                    }
-
-                    @Override
-                    public void writeGeneral(MemorySegment segment, int layer, int quadCursor, int count) {
-                        if (count == 0) {
-                            return;
-                        }
-                        if (raw.generalWords() != null) {
-                            MemorySegment.copy(raw.generalWords()[layer], 0, segment, ValueLayout.JAVA_INT,
-                                    (long) quadCursor * GeneralQuad.BYTE_SIZE, count * GeneralQuad.WORD_COUNT);
-                            return;
-                        }
-                        float[] positions = raw.generalPositions()[layer];
-                        int[] meta = raw.generalMeta()[layer];
-                        for (int i = 0; i < count; i++) {
-                            long offset = (long) (quadCursor + i) * GeneralQuad.BYTE_SIZE;
-                            MemorySegment.copy(positions, i * 12, segment, ValueLayout.JAVA_FLOAT,
-                                    offset, 12);
-                            MemorySegment.copy(meta, i * 9, segment, ValueLayout.JAVA_INT,
-                                    offset + 48L, 9);
-                        }
-                    }
-
-                    @Override
-                    public TranslucentMeta translucentMeta() {
-                        if (raw.preparedTranslucent() != null) {
-                            return raw.preparedTranslucent();
-                        }
-                        return TerrainSectionStore.translucentMeta(
-                                raw.axisWords()[LAYER_TRANSLUCENT],
-                                raw.axisCounts()[LAYER_TRANSLUCENT],
-                                raw.generalPositions()[LAYER_TRANSLUCENT],
-                                raw.generalCounts()[LAYER_TRANSLUCENT]);
-                    }
-                    // columnsAdopted=true: the three concatenated columns above were
-                    // built fresh for this call and are adopted, not cloned (#1822 next41).
-                }), timelineValue, true);
     }
 
     /** {@link #uploadCapped} outcome: the section was uploaded. */
@@ -687,12 +610,15 @@ public final class TerrainSectionStore {
         DeviceLocalSlabSpace axisDevice = (DeviceLocalSlabSpace) axisSpace;
         DeviceLocalSlabSpace generalDevice = (DeviceLocalSlabSpace) generalSpace;
         DeviceLocalSlabSpace auxDevice = (DeviceLocalSlabSpace) auxSpace;
-        return doUpload(sectionX, sectionY, sectionZ, staged.sectionFlags(),
-                staged.axisCounts(), staged.generalCounts(),
-                staged.mcEntityIds(), staged.midTexCoords(), staged.midBlock(),
-                staged.faceCounts(),
-                new StagedUploadIO(axisDevice.context(), staged, axisDevice, generalDevice, auxDevice),
-                timelineValue);
+        stagedUploadIO.configure(axisDevice.context(), staged, axisDevice, generalDevice, auxDevice);
+        try {
+            return doUpload(sectionX, sectionY, sectionZ, staged.sectionFlags(),
+                    staged.axisCounts(), staged.generalCounts(),
+                    staged.mcEntityIds(), staged.midTexCoords(), staged.midBlock(),
+                    staged.faceCounts(), stagedUploadIO, timelineValue);
+        } finally {
+            stagedUploadIO.clear();
+        }
     }
 
     /** The staged counterpart of {@link #uploadCapped}. */
@@ -728,6 +654,138 @@ public final class TerrainSectionStore {
     /** How one upload writes its per-corner light column into the light segment. */
     private interface LightWriter {
         void writeLight(MemorySegment segment);
+    }
+
+    /**
+     * Reusable object-path writer: configured with one upload's geometry before
+     * {@link #doUpload} and cleared afterwards so the store never retains the carrier.
+     */
+    private final class GeometryUploadWriter implements LayerWriter, LightWriter {
+        private SectionGeometry geometry;
+        private int[] cornerLight;
+
+        void configure(SectionGeometry geometry) {
+            this.geometry = geometry;
+            this.cornerLight = geometry.cornerLight();
+        }
+
+        void clear() {
+            this.geometry = null;
+            this.cornerLight = null;
+        }
+
+        @Override
+        public void writeLight(MemorySegment segment) {
+            if (cornerLight.length > 0) {
+                MemorySegment.copy(cornerLight, 0, segment, ValueLayout.JAVA_INT,
+                        0L, cornerLight.length);
+            }
+        }
+
+        @Override
+        public void writeAxis(MemorySegment segment, int layer, int quadCursor, int count) {
+            List<PackedAxisQuad> axis = geometry.axisLayer(layer);
+            for (int i = 0; i < count; i++) {
+                axis.get(i).writeTo(segment, (long) (quadCursor + i) * PackedAxisQuad.BYTE_SIZE);
+            }
+        }
+
+        @Override
+        public void writeGeneral(MemorySegment segment, int layer, int quadCursor, int count) {
+            List<GeneralQuad> general = geometry.generalLayer(layer);
+            for (int i = 0; i < count; i++) {
+                general.get(i).writeTo(segment, (long) (quadCursor + i) * GeneralQuad.BYTE_SIZE);
+            }
+        }
+
+        @Override
+        public TranslucentMeta translucentMeta() {
+            return TerrainSectionStore.translucentMeta(
+                    geometry.axisLayer(LAYER_TRANSLUCENT),
+                    geometry.generalLayer(LAYER_TRANSLUCENT));
+        }
+    }
+
+    /**
+     * Reusable raw-path writer: configured with one upload's carrier before
+     * {@link #doUpload} and cleared afterwards so the store releases the borrowed arrays.
+     */
+    private final class RawUploadWriter implements LayerWriter, LightWriter {
+        private SectionGeometryRaw raw;
+
+        void configure(SectionGeometryRaw raw) {
+            this.raw = raw;
+        }
+
+        void clear() {
+            this.raw = null;
+        }
+
+        @Override
+        public void writeLight(MemorySegment segment) {
+            if (!raw.hasCornerLight()) {
+                return;
+            }
+            int cursor = 0;
+            for (int layer = 0; layer < LAYER_COUNT; layer++) {
+                int words = raw.axisCounts()[layer] * 2;
+                if (words > 0) {
+                    MemorySegment.copy(raw.axisLight()[layer], 0, segment,
+                            ValueLayout.JAVA_INT, (long) cursor * 4L, words);
+                    cursor += words;
+                }
+            }
+            for (int layer = 0; layer < LAYER_COUNT; layer++) {
+                int words = raw.generalCounts()[layer] * 2;
+                if (words > 0) {
+                    MemorySegment.copy(raw.generalLight()[layer], 0, segment,
+                            ValueLayout.JAVA_INT, (long) cursor * 4L, words);
+                    cursor += words;
+                }
+            }
+        }
+
+        @Override
+        public void writeAxis(MemorySegment segment, int layer, int quadCursor, int count) {
+            if (count == 0) {
+                return;
+            }
+            MemorySegment.copy(raw.axisWords()[layer], 0, segment, ValueLayout.JAVA_INT,
+                    (long) quadCursor * PackedAxisQuad.BYTE_SIZE, count * 4);
+        }
+
+        @Override
+        public void writeGeneral(MemorySegment segment, int layer, int quadCursor, int count) {
+            if (count == 0) {
+                return;
+            }
+            if (raw.generalWords() != null) {
+                MemorySegment.copy(raw.generalWords()[layer], 0, segment, ValueLayout.JAVA_INT,
+                        (long) quadCursor * GeneralQuad.BYTE_SIZE, count * GeneralQuad.WORD_COUNT);
+                return;
+            }
+            float[] positions = raw.generalPositions()[layer];
+            int[] meta = raw.generalMeta()[layer];
+            for (int i = 0; i < count; i++) {
+                long offset = (long) (quadCursor + i) * GeneralQuad.BYTE_SIZE;
+                MemorySegment.copy(positions, i * 12, segment, ValueLayout.JAVA_FLOAT,
+                        offset, 12);
+                MemorySegment.copy(meta, i * 9, segment, ValueLayout.JAVA_INT,
+                        offset + 48L, 9);
+            }
+        }
+
+        @Override
+        public TranslucentMeta translucentMeta() {
+            if (raw.preparedTranslucent() != null) {
+                return raw.preparedTranslucent();
+            }
+            return TerrainSectionStore.translucentMeta(
+                    raw.axisWords()[LAYER_TRANSLUCENT],
+                    raw.axisCounts()[LAYER_TRANSLUCENT],
+                    raw.generalPositions()[LAYER_TRANSLUCENT],
+                    raw.generalCounts()[LAYER_TRANSLUCENT]);
+        }
     }
 
     /**
@@ -797,21 +855,33 @@ public final class TerrainSectionStore {
 
     /** The legacy byte path: segment writes through the slab spaces, as before Step 5. */
     private final class LegacyUploadIO implements UploadIO {
-        private final LightWriter lightWriter;
-        private final LayerWriter writer;
-        private final int[] precomputedClusterBounds;
+        private LightWriter lightWriter;
+        private LayerWriter writer;
+        private int[] precomputedClusterBounds;
         private MemorySegment axisSegment;
         private MemorySegment generalSegment;
         private MemorySegment lightSegment;
 
-        LegacyUploadIO(LightWriter lightWriter, LayerWriter writer) {
-            this(lightWriter, null, writer);
+        void configure(LightWriter lightWriter, LayerWriter writer) {
+            configure(lightWriter, null, writer);
         }
 
-        LegacyUploadIO(LightWriter lightWriter, int[] precomputedClusterBounds, LayerWriter writer) {
+        void configure(LightWriter lightWriter, int[] precomputedClusterBounds, LayerWriter writer) {
             this.lightWriter = lightWriter;
             this.writer = writer;
             this.precomputedClusterBounds = precomputedClusterBounds;
+            this.axisSegment = null;
+            this.generalSegment = null;
+            this.lightSegment = null;
+        }
+
+        void clear() {
+            this.lightWriter = null;
+            this.writer = null;
+            this.precomputedClusterBounds = null;
+            this.axisSegment = null;
+            this.generalSegment = null;
+            this.lightSegment = null;
         }
 
         @Override
@@ -915,16 +985,16 @@ public final class TerrainSectionStore {
      * submit sequence once this upload returns (contract UO-2).
      */
     private final class StagedUploadIO implements UploadIO {
-        private final VulkanContext context;
-        private final StagedSectionUpload staged;
-        private final DeviceLocalSlabSpace axisDeviceSpace;
-        private final DeviceLocalSlabSpace generalDeviceSpace;
-        private final DeviceLocalSlabSpace auxDeviceSpace;
+        private VulkanContext context;
+        private StagedSectionUpload staged;
+        private DeviceLocalSlabSpace axisDeviceSpace;
+        private DeviceLocalSlabSpace generalDeviceSpace;
+        private DeviceLocalSlabSpace auxDeviceSpace;
         private long axisOffset;
         private long generalOffset;
         private long lightOffset;
 
-        StagedUploadIO(VulkanContext context, StagedSectionUpload staged,
+        void configure(VulkanContext context, StagedSectionUpload staged,
                        DeviceLocalSlabSpace axisDeviceSpace, DeviceLocalSlabSpace generalDeviceSpace,
                        DeviceLocalSlabSpace auxDeviceSpace) {
             this.context = context;
@@ -932,6 +1002,20 @@ public final class TerrainSectionStore {
             this.axisDeviceSpace = axisDeviceSpace;
             this.generalDeviceSpace = generalDeviceSpace;
             this.auxDeviceSpace = auxDeviceSpace;
+            this.axisOffset = 0L;
+            this.generalOffset = 0L;
+            this.lightOffset = 0L;
+        }
+
+        void clear() {
+            this.context = null;
+            this.staged = null;
+            this.axisDeviceSpace = null;
+            this.generalDeviceSpace = null;
+            this.auxDeviceSpace = null;
+            this.axisOffset = 0L;
+            this.generalOffset = 0L;
+            this.lightOffset = 0L;
         }
 
         @Override
@@ -2333,6 +2417,8 @@ public final class TerrainSectionStore {
     private short[] bucketTmpEntity = new short[0];
     private float[] bucketTmpMid = new float[0];
     private int[] bucketTmpMidBlock = new int[0];
+    private final int[] bucketFaceCounts = new int[6];
+    private final int[] bucketFaceOffsets = new int[6];
 
     /**
      * Stable O(N) 6-bucket counting sort of axis quads in {@code [quadStart, quadStart + count)}
@@ -2344,7 +2430,10 @@ public final class TerrainSectionStore {
                                        int[] outFaceCounts, short[] mcEntityIds,
                                        float[] midTexCoords, int[] midBlock) {
         int baseIdx = layer * 6;
-        int[] counts = new int[6];
+        int[] counts = bucketFaceCounts;
+        int[] offsets = bucketFaceOffsets;
+        Arrays.fill(counts, 0);
+        Arrays.fill(offsets, 0);
         if (bucketFaces.length < count) {
             bucketFaces = new byte[count];
             bucketDstOf = new int[count];
@@ -2365,7 +2454,6 @@ public final class TerrainSectionStore {
         if (distinct <= 1) {
             return;
         }
-        int[] offsets = new int[6];
         int sum = 0;
         for (int f = 0; f < 6; f++) {
             offsets[f] = sum;
