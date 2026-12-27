@@ -40,6 +40,21 @@ public final class GlsmStringState {
      * buffer's native address - the pointer {@code glGetString} hands back.
      */
     public long intern(String ascii) {
+        // Refuse an answer that cannot be handed back as written, before
+        // the shared buffer is touched: string concatenation turned a null
+        // answer into the literal text "null", so the game read that as
+        // its vendor/version/extensions string instead of the missing
+        // answer failing where it was produced, and an embedded NUL
+        // silently truncated the answer at the guest's read. The sole
+        // producer (the getString/getStringi dispatch) always answers a
+        // real string, "" for an unknown pname, never either shape.
+        if (ascii == null) {
+            throw new NullPointerException("GlsmStringState.intern needs a string answer, not null");
+        }
+        if (ascii.indexOf('\0') >= 0) {
+            throw new IllegalArgumentException(
+                    "GlsmStringState.intern answer must not contain a NUL terminator: " + ascii);
+        }
         // One buffer is enough: the game compares/prints, it does not keep the pointer. Grow it only when the
         // string is larger than what is already interned.
         byte[] bytes = (ascii + "\0").getBytes(StandardCharsets.US_ASCII);
