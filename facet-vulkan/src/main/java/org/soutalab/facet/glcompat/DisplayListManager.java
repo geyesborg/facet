@@ -290,6 +290,18 @@ public final class DisplayListManager {
         currentRecorder.recordDisable(cap);
     }
 
+    public static void recordEnablei(int cap, int index) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordEnablei(cap, index);
+    }
+
+    public static void recordDisablei(int cap, int index) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordDisablei(cap, index);
+    }
+
     // Clear commands sit between draws in list order: they clear the buffer (or set the value a
     // later clear uses), so a merged draw range must not move across them and replay either before
     // or after the clear in the wrong order.
@@ -345,6 +357,12 @@ public final class DisplayListManager {
         currentRecorder.recordColorMask(r, g, b, a);
     }
 
+    public static void recordColorMaski(int index, boolean r, boolean g, boolean b, boolean a) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordColorMaski(index, r, g, b, a);
+    }
+
     public static void recordDepthMask(boolean flag) {
         if (currentRecorder == null) return;
         drawBarrier();
@@ -367,6 +385,12 @@ public final class DisplayListManager {
         if (currentRecorder == null) return;
         drawBarrier();
         currentRecorder.recordBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+    }
+
+    public static void recordBlendFuncSeparatei(int buf, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordBlendFuncSeparatei(buf, srcRgb, dstRgb, srcAlpha, dstAlpha);
     }
 
     public static void recordBlendEquation(int modeRgb, int modeAlpha) {

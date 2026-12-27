@@ -162,7 +162,8 @@ public final class GLSMBlend {
     private static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha,
                                     boolean bufferZeroOnly) {
         ctx().exitCapture.writeDepthColor(ExitStateCapture.COLOR_MASK);
-        if (compileOnly(() -> DisplayListManager.recordColorMask(red, green, blue, alpha))) {
+        // The indexed caller records COLOR_MASK_I itself; only the unindexed form owns this record.
+        if (!bufferZeroOnly && compileOnly(() -> DisplayListManager.recordColorMask(red, green, blue, alpha))) {
             return;
         }
         final DeferredDepthColorHandler dch = GLSMHooks.depthColorHandler;
@@ -194,6 +195,9 @@ public final class GLSMBlend {
     /** Indexed colour mask: index 0 takes the unindexed path for the cache/deferred
      * seats but must not broadcast over the other buffers' recorded masks (q-1224). */
     public static void glColorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
+        if (compileOnly(() -> DisplayListManager.recordColorMaski(index, red, green, blue, alpha))) {
+            return;
+        }
         if (index == 0) {
             glColorMask(red, green, blue, alpha, true);
         } else {
@@ -285,11 +289,15 @@ public final class GLSMBlend {
 
     public static void glBlendFuncSeparatei(int buf, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
         rejectExitCapture();
+        if (compileOnly(() -> DisplayListManager.recordBlendFuncSeparatei(buf, srcRGB, dstRGB, srcAlpha, dstAlpha))) {
+            return;
+        }
         // Buffer 0 takes the unindexed path for the cache/deferred seats but must not
         // broadcast over the other buffers' recorded factors (as glColorMaski(0, ...) does):
         // the cache and glGet answer for buffer 0, and the unknown marking stays so the
-        // next unindexed set still broadcasts over buffers above 0. While recording, keep
-        // the direct executor write the indexed form has always taken.
+        // next unindexed set still broadcasts over buffers above 0. While still recording
+        // (COMPILE_AND_EXECUTE), keep the direct executor write the indexed form has always
+        // taken.
         if (buf == 0 && !DisplayListManager.isRecording()) {
             tryBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha, true);
             return;
