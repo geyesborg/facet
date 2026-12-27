@@ -12,8 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Contract tests for the absent-literal guards in
  * {@link FacetTerrainFetch#detectUsage}: each scan pattern requires its
  * literal, so skipping the scan when the literal is absent must not change
- * the detected usage. When the literal is present the original word-boundary
- * pattern still decides, so longer names stay unmatched and uses inside the
+ * the detected usage. The whole-word token scan still decides, so longer names stay unmatched and uses inside the
  * stripped init function / light declaration stay invisible.
  */
 class FacetTerrainFetchDetectUsageGuardContractTest {
