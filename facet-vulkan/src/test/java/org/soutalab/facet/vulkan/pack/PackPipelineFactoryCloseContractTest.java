@@ -335,7 +335,7 @@ class PackPipelineFactoryCloseContractTest {
     }
 
     @Test
-    void deferredTeardownIsSkippedOnceDeviceTeardownHasStarted() throws Exception {
+    void deviceTeardownWaitsForBlockedPrewarmCreationBeforeDestroying() throws Exception {
         VulkanContext context = deviceContext();
         CountDownLatch compileEntered = new CountDownLatch(1);
         CountDownLatch releaseCompile = new CountDownLatch(1);
@@ -351,8 +351,11 @@ class PackPipelineFactoryCloseContractTest {
                     return CACHED_PIPELINE;
                 },
                 words -> MODULE_HANDLE,
-                destroyed::add,
-                destroyed::add,
+                handle -> {
+                    destroyed.add(handle);
+                    events.add("pipeline-destroyed:" + handle);
+                },
+                words -> { },
                 0L);
 
         assertEquals(CACHED_PIPELINE, factory.graphicsPipeline(request("cached")));
@@ -366,12 +369,61 @@ class PackPipelineFactoryCloseContractTest {
             drained.countDown();
         });
 
-        assertTrue(context.facet$destroyDevice(device -> events.add("device-destroyed")));
-        releaseCompile.countDown();
-        assertTrue(drained.await(5, TimeUnit.SECONDS));
+        CountDownLatch teardownStarted = new CountDownLatch(1);
+        CountDownLatch deviceDestroyed = new CountDownLatch(1);
+        Thread deviceTeardown = new Thread(() -> {
+            teardownStarted.countDown();
+            assertTrue(context.facet$destroyDevice(device -> {
+                events.add("device-destroyed");
+                deviceDestroyed.countDown();
+            }));
+        }, "pack-device-teardown-test");
+        deviceTeardown.start();
+        assertTrue(teardownStarted.await(5, TimeUnit.SECONDS));
+        assertFalse(deviceDestroyed.await(100, TimeUnit.MILLISECONDS),
+                "device teardown must wait for the blocked prewarm creation before vkDestroyDevice");
         assertTrue(destroyed.isEmpty(),
-                "deferred handle destruction must not run against a destroyed device: " + destroyed);
-        assertEquals(List.of("device-destroyed", "descriptors-skipped"), events);
+                "device teardown must not proceed while a prewarm creation is active: " + destroyed);
+        assertTrue(events.isEmpty(),
+                "no deferred teardown may run while a prewarm creation is active: " + events);
+
+        long refusalDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        boolean refused = false;
+        while (System.nanoTime() < refusalDeadline) {
+            if (!context.facet$acquireDeviceUse()) {
+                refused = true;
+                break;
+            }
+            context.facet$releaseDeviceUse();
+            Thread.onSpinWait();
+        }
+        assertTrue(refused,
+                "teardown must refuse new device-use leases while waiting for the active creation");
+
+        releaseCompile.countDown();
+        deviceTeardown.join(5_000L);
+        assertFalse(deviceTeardown.isAlive());
+        assertTrue(deviceDestroyed.await(5, TimeUnit.SECONDS));
+        assertTrue(drained.await(5, TimeUnit.SECONDS));
+        assertEquals(2, destroyed.size(),
+                "cached and late handles must be retired before device destruction: " + destroyed);
+        assertTrue(destroyed.contains(CACHED_PIPELINE));
+        assertTrue(destroyed.contains(LATE_PIPELINE));
+        assertFalse(factory.isGraphicsPipelineCached("blocked"),
+                "a handle created after close must not be inserted into the cache");
+        int cachedIndex = events.indexOf("pipeline-destroyed:" + CACHED_PIPELINE);
+        int lateIndex = events.indexOf("pipeline-destroyed:" + LATE_PIPELINE);
+        int descriptorsIndex = events.indexOf("descriptors-live");
+        int deviceIndex = events.indexOf("device-destroyed");
+        assertTrue(cachedIndex >= 0 && lateIndex >= 0 && descriptorsIndex >= 0 && deviceIndex >= 0,
+                "retired handles and deferred descriptors must run while the device is live: " + events);
+        assertTrue(cachedIndex < deviceIndex && lateIndex < deviceIndex,
+                "retired handles must be destroyed before device destruction: " + events);
+        assertTrue(events.contains("descriptors-closed"), "deferred descriptors must close: " + events);
+        assertTrue(descriptorsIndex < deviceIndex,
+                "descriptor layouts must drain before device destruction: " + events);
+        assertFalse(context.facet$runWhileDeviceLive(() -> events.add("late-device-use")),
+                "late device work must be refused once teardown has completed");
     }
 
     @Test
@@ -381,6 +433,8 @@ class PackPipelineFactoryCloseContractTest {
         context.facet$registerDeviceTeardownDrain(() -> events.add("factory-drain"));
         assertTrue(context.facet$destroyDevice(device -> events.add("device-destroyed")));
         assertFalse(context.facet$runWhileDeviceLive(() -> events.add("late-device-use")));
+        assertFalse(context.facet$acquireDeviceUse(),
+                "a device-use lease must be refused once the device is gone");
         assertEquals(List.of("factory-drain", "device-destroyed"), events);
     }
 }

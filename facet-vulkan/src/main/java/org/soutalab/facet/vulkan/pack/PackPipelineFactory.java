@@ -289,7 +289,7 @@ final class PackPipelineFactory implements AutoCloseable {
         void destroy(long handle);
     }
 
-    /** Thrown when a creation is attempted (or finishes) after {@link #close()} began. */
+    /** Thrown when a creation is attempted (or finishes) after close or device teardown began. */
     private static final class FactoryClosedException extends IllegalStateException {
         FactoryClosedException(String message) {
             super(message);
@@ -329,12 +329,14 @@ final class PackPipelineFactory implements AutoCloseable {
     /**
      * Lifecycle guard. {@link #close()} sets {@code closed} and snapshots the
      * caches under this lock; every creation counts itself as active while it
-     * may still touch a cached handle, pipeline layout or shader module. Cached
-     * and late-created handles are destroyed only once {@code activeCreations}
-     * reaches zero, so a worker blocked inside a non-interruptible driver
-     * compile never has its layout or module destroyed underneath it. When
-     * close's bounded wait expires, the last active creation performs the
-     * deferred destruction instead of blocking the render thread indefinitely.
+     * may still touch a cached handle, pipeline layout or shader module, and holds
+     * a device-use lease from the context for the same span so device teardown
+     * waits for active creations before vkDestroyDevice. Cached and late-created
+     * handles are destroyed only once {@code activeCreations} reaches zero, so a
+     * worker blocked inside a non-interruptible driver compile never has its
+     * layout or module destroyed underneath it. When close's bounded wait expires,
+     * the last active creation performs the deferred destruction instead of
+     * blocking the render thread indefinitely.
      */
     private final Object lifecycleLock = new Object();
     private volatile boolean closed;
@@ -786,11 +788,25 @@ final class PackPipelineFactory implements AutoCloseable {
     }
 
     private void beginCreation() {
+        boolean leased = context != null && context.facet$acquireDeviceUse();
+        if (context != null && !leased) {
+            // Device teardown has started (or the device is gone): refuse the
+            // creation the same way close does so a prewarm worker exits cleanly
+            // and a synchronous caller surfaces a closed-factory failure.
+            throw new FactoryClosedException("Vulkan device teardown has started");
+        }
+        boolean admitted;
         synchronized (lifecycleLock) {
-            if (closed) {
-                throw factoryClosed();
+            admitted = !closed;
+            if (admitted) {
+                activeCreations++;
             }
-            activeCreations++;
+        }
+        if (!admitted) {
+            if (leased) {
+                context.facet$releaseDeviceUse();
+            }
+            throw factoryClosed();
         }
     }
 
@@ -799,8 +815,18 @@ final class PackPipelineFactory implements AutoCloseable {
             activeCreations--;
             lifecycleLock.notifyAll();
         }
-        if (closed) {
-            drainPendingDestruction();
+        try {
+            // Drain retired handles and deferred descriptor teardown before the
+            // device-use lease is released: a device teardown waiting on that
+            // lease must not pass vkDestroyDevice while a retired handle or the
+            // executor's descriptor layouts are still pending.
+            if (closed) {
+                drainPendingDestruction();
+            }
+        } finally {
+            if (context != null) {
+                context.facet$releaseDeviceUse();
+            }
         }
     }
 
@@ -899,12 +925,13 @@ final class PackPipelineFactory implements AutoCloseable {
     }
 
     /**
-     * Runs at the head of device destruction (via the drain registered with the
-     * context): drains anything retired whose creations have already finished, so
+     * Runs from the context's device teardown drain after new device uses are
+     * refused and active creations have released their device-use leases: releases
+     * anything retired whose worker's {@link #endCreation()} could not finish, so
      * handles and the executor's descriptor layouts are released while the device
-     * is still alive. A creation still running cannot be waited for here; the
-     * context's device-use guard serialises its eventual deferred teardown with
-     * device destruction instead.
+     * is still alive. Destruction still goes through {@link #destroyRetired}'s
+     * device-live guard, so anything queued after final device destruction begins
+     * is skipped rather than run against a dead device.
      */
     private void drainBeforeDeviceTeardown() {
         drainPendingDestruction();
@@ -971,8 +998,9 @@ final class PackPipelineFactory implements AutoCloseable {
                         graphicsPipeline(request);
                         prewarmCompleted.incrementAndGet();
                     } catch (FactoryClosedException closedDuringPrewarm) {
-                        // Close won the race; any handle the worker created was
-                        // retired by the creation path, never cached.
+                        // Close or device teardown won the race; any handle the
+                        // worker created was retired by the creation path, never
+                        // cached.
                     } catch (RuntimeException | Error failure) {
                         prewarmFailed.incrementAndGet();
                         System.out.println("[Facet] FACET_PACK_PREWARM_FAILED key=" + cacheKey
@@ -1484,7 +1512,10 @@ final class PackPipelineFactory implements AutoCloseable {
      * wait; blocking the render thread indefinitely on it is not acceptable).
      * Callers that own resources the still-running compile may reference -
      * the executor's descriptor pipeline layouts - must wait for
-     * {@link #whenCreationsDrained(Runnable)} when this returns false.
+     * {@link #whenCreationsDrained(Runnable)} when this returns false. The
+     * created factory holds a context device-use lease across the compile, so
+     * device teardown waits for that lease (and for the drain before it is
+     * released) rather than destroying the device underneath the worker.
      */
     boolean closeAndReportDrained() {
         java.util.concurrent.ExecutorService pool;
