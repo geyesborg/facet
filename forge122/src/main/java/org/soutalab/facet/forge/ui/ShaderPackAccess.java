@@ -363,6 +363,20 @@ public final class ShaderPackAccess {
                 clearTerrainPackSeats();
             }
         }
+        if (applied || rt.activationMachine().state() != PackActivationMachine.State.COMPILE_FAILED) {
+            failedSelectionFingerprint = null;
+        } else {
+            // A failed explicit Apply deactivated the pack and left it
+            // COMPILE_FAILED without a failed dimension, so the world-pass head
+            // has no dimension failure to record the fingerprint on. Record the
+            // failed selection here so the T1-5g file-change retry can release
+            // the state once the pack's files are fixed on disk; the name comes
+            // from the machine's retained selection because the failed compile
+            // already cleared activePackName.
+            String failedPack = rt.activationMachine().selectedName();
+            failedSelectionFingerprint = failedPack == null || failedPack.isEmpty()
+                    ? null : packFingerprint(failedPack);
+        }
         if (applied) {
             // Persist the pending values under the pack they were made for, and
             // only that pack's entry: writing them into a pack-independent map
@@ -408,6 +422,33 @@ public final class ShaderPackAccess {
     private static void clearTerrainPackSeats() {
         FacetTerrainDriver.setPackBlockSettings(null);
         FacetTerrainDriver.setPackVertexRequirements(null);
+    }
+
+    /**
+     * Failed-dimension recovery (#6881), the non-polling seat of the world pass
+     * head: when the last dimension recompile left the runtime COMPILE_FAILED,
+     * the pack is reactivated for a dimension different from the one that
+     * failed. The same failing dimension returns false without compiling - the
+     * file-change fingerprint retry in {@link #syncSelection()} and explicit
+     * re-selection own that case - and an active pack is left untouched.
+     * Package-private so CPU tests can drive the production recovery seat
+     * without a Minecraft client.
+     *
+     * @return true when this call reactivated the pack for the new dimension
+     */
+    static synchronized boolean recoverFailedDimension(ShaderPackRuntime rt, String dimensionName) {
+        if (rt.packActive() || !rt.retryFailedDimension(dimensionName)) {
+            return false;
+        }
+        if (rt.compiledPack() != null) {
+            FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
+            FacetTerrainDriver.setPackVertexRequirements(
+                    rt.compiledPack().terrainPrograms().vertexRequirements());
+        } else {
+            clearTerrainPackSeats();
+        }
+        failedSelectionFingerprint = null;
+        return true;
     }
 
     /** Brings the runtime's activation in line with the persisted selection. */
@@ -644,17 +685,25 @@ public final class ShaderPackAccess {
         synchronized (ShaderPackAccess.class) {
             syncSelection();
             rt = runtime();
-            if (!rt.packActive()) {
-                return;
-            }
-            // Dimension supply (R-203): the pack follows the world's dimension.
+            String dimensionName = ShaderFrameStateFeeder.dimensionNameOf(mc.world);
+            String failedDimensionBefore = rt.failedDimensionName();
+            // Dimension supply (R-203) and failed-dimension recovery (#6881):
+            // an active pack follows the world's dimension, and a pack left
+            // COMPILE_FAILED by a failed dimension recompile is retried when
+            // the world is in a different dimension. This runs before the
+            // !packActive return: returning to the previously working dimension
+            // must reactivate the pack instead of leaving it wedged. The
+            // runtime never retries the same failing dimension, preserving the
+            // COMPILE_FAILED/file-change-fingerprint contract for that case.
+            recoverFailedDimension(rt, dimensionName);
+            boolean dimensionRecompiled = rt.noteDimension(dimensionName);
             // A recompile swaps the compiled pack, so its terrain seats are
             // re-supplied exactly as an activation through syncSelection does.
-            if (rt.noteDimension(ShaderFrameStateFeeder.dimensionNameOf(mc.world))
-                    && rt.compiledPack() != null) {
+            if (dimensionRecompiled && rt.compiledPack() != null) {
                 FacetTerrainDriver.setPackBlockSettings(rt.compiledPack().blockSettings());
                 FacetTerrainDriver.setPackVertexRequirements(
                         rt.compiledPack().terrainPrograms().vertexRequirements());
+                failedSelectionFingerprint = null;
             }
             if (!rt.packActive()) {
                 // The dimension recompile failed: activate() deactivated the
@@ -664,11 +713,20 @@ public final class ShaderPackAccess {
                 // this was the one deactivation path that did not come through
                 // the clear), and the failure's fingerprint is recorded so the
                 // T1-5g retry can release it when the pack's files change on
-                // disk, again exactly as syncSelection records it there.
+                // disk, again exactly as syncSelection records it there. The
+                // fingerprint is recomputed only on the failure/retry frame,
+                // not on every frame of an unchanged failing dimension.
                 clearTerrainPackSeats();
-                failedSelectionFingerprint =
-                        rt.activationMachine().state() == PackActivationMachine.State.COMPILE_FAILED
-                                ? packFingerprint(syncedSelection) : null;
+                boolean dimensionFailureOrRetry =
+                        (failedDimensionBefore == null && rt.failedDimensionName() != null)
+                                || (failedDimensionBefore != null
+                                        && !ShaderPackRuntime.sameDimensionName(
+                                                failedDimensionBefore, dimensionName));
+                if (dimensionFailureOrRetry) {
+                    failedSelectionFingerprint =
+                            rt.activationMachine().state() == PackActivationMachine.State.COMPILE_FAILED
+                                    ? packFingerprint(syncedSelection) : null;
+                }
                 return;
             }
         }
