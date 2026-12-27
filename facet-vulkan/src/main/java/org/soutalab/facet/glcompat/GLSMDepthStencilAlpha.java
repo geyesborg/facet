@@ -21,6 +21,7 @@ import org.soutalab.facet.glcompat.hooks.DeferredDepthColorHandler;
 import org.soutalab.facet.glcompat.hooks.GLSMConfig;
 import org.soutalab.facet.glcompat.hooks.GLSMHooks;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL14;
 
 import static org.soutalab.facet.glcompat.GLStateManager.BYPASS_CACHE;
 import static org.soutalab.facet.glcompat.GLStateManager.beforeUncapturedStateChange;
@@ -39,6 +40,25 @@ public final class GLSMDepthStencilAlpha {
     // recorded function (and, for stencil/alpha, its ref/mask/reference) unchanged.
     private static boolean isComparisonFunc(int func) {
         return func >= GL11.GL_NEVER && func <= GL11.GL_ALWAYS;
+    }
+
+    // GL defines eight stencil actions for glStencilOp/glStencilOpSeparate;
+    // anything else is GL_INVALID_ENUM and leaves every recorded action
+    // unchanged. The DirectGl tracker already refuses these, but this seat
+    // recorded them first, so the GL_STENCIL_FAIL / pass queries answered a
+    // refused action back and the Lane 2 ledger carried it (mapped to
+    // GL_KEEP at capture) while the executor kept the old actions.
+    private static boolean isStencilOp(int op) {
+        return switch (op) {
+            case GL11.GL_ZERO, GL11.GL_KEEP, GL11.GL_REPLACE, GL11.GL_INCR,
+                    GL14.GL_INCR_WRAP, GL11.GL_DECR, GL14.GL_DECR_WRAP,
+                    GL11.GL_INVERT -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean areStencilOps(int fail, int zfail, int zpass) {
+        return isStencilOp(fail) && isStencilOp(zfail) && isStencilOp(zpass);
     }
 
     public static void glDepthFunc(int func) {
@@ -191,6 +211,11 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        // Recorded display-list calls re-enter here on replay, so a refused
+        // action stays refused there too.
+        if (!areStencilOps(fail, zfail, zpass)) {
+            return;
+        }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
         org.soutalab.facet.vulkan.NativeRasterState.current().stencilOp(GL11.GL_FRONT_AND_BACK, fail, zfail, zpass);
         final boolean caching = isCachingEnabled();
@@ -306,6 +331,9 @@ public final class GLSMDepthStencilAlpha {
             if (mode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!areStencilOps(sfail, dpfail, dppass)) {
+            return;
         }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
         org.soutalab.facet.vulkan.NativeRasterState.current().stencilOp(face, sfail, dpfail, dppass);
