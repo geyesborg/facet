@@ -38,19 +38,28 @@ public final class GLSMFog {
 
     public static void glFog(int pname, FloatBuffer param) {
         rejectExitCapture();
-        // A non-finite fog colour is refused before recording, the shared
-        // ImmediateFogState.validColor rule the other two fog stores apply
-        // (#3491): this cache store kept the NaN/Infinity tuple, answered
-        // it back to GL_FOG_COLOR readers and bumped the fragment
-        // generation while those stores kept the previous colour. A short
-        // buffer keeps the existing path (recorded, read only when
-        // executing).
-        if (pname == GL11.GL_FOG_COLOR && param.remaining() >= 4) {
+        // Refused before recording, so a compiling display list never
+        // replays the call: a non-finite fog colour (the shared
+        // ImmediateFogState.validColor rule the other two fog stores
+        // apply, #3491), a colour buffer short of the four components
+        // the executing read takes, an empty scalar buffer, and an
+        // undefined pname or invalid scalar value (the validScalar rule
+        // glFogf applies, but only after this form had already recorded
+        // the call). The short/empty forms also threw
+        // IndexOutOfBoundsException from the executing read instead of
+        // being the GL_INVALID_ENUM / GL_INVALID_VALUE no-op GL makes
+        // them.
+        if (pname == GL11.GL_FOG_COLOR) {
+            if (param.remaining() < 4) {
+                return;
+            }
             final int base = param.position();
             if (!ImmediateFogState.validColor(
                     param.get(base), param.get(base + 1), param.get(base + 2), param.get(base + 3))) {
                 return;
             }
+        } else if (param.remaining() < 1 || !validScalar(pname, param.get(param.position()))) {
+            return;
         }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
@@ -83,6 +92,11 @@ public final class GLSMFog {
     }
 
     public static void glFog(int pname, IntBuffer param) {
+        // An empty buffer has no scalar to hand glFogi; the colour form
+        // is refused by the float form when short of four components.
+        if (param.remaining() < 1) {
+            return;
+        }
         if (HAS_MULTIPLE_SET.contains(pname)) {
             final FloatBuffer floats = BufferUtils.createFloatBuffer(param.remaining());
             for (int i = param.position(); i < param.limit(); i++) {
