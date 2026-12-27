@@ -317,8 +317,52 @@ public class CompatibilityTransformer {
         }
         String declaration = ShaderPrinter.getFormattedShader(inputDecl.fully_specified_type())
             + " " + name + ";";
-        previousTree.injectVariable(declaration.replaceFirst("\\bin\\b", "out"));
+        previousTree.injectVariable(inQualifierToOut(declaration));
         initializeIfUnassigned(previousTree, inputDecl, name);
+    }
+
+    /**
+     * The synthesized declaration with its first standalone {@code in}
+     * qualifier rewritten to {@code out}, exactly as
+     * {@code replaceFirst("\\bin\\b", "out")} ruled, without recompiling
+     * that regex for every synthesized output. A candidate {@code in}
+     * flanked by ASCII word characters ({@code [A-Za-z0-9_]}) is not
+     * standalone and the scan moves on; a non-ASCII neighbour hands the
+     * whole declaration back to the regex, whose word-boundary ruling
+     * for combining marks is not the ASCII one. Pure, so the contract
+     * test judges it without a shader tree.
+     */
+    static String inQualifierToOut(String declaration) {
+        for (int i = declaration.indexOf("in"); i >= 0; i = declaration.indexOf("in", i + 1)) {
+            boolean beforeOk;
+            if (i == 0) {
+                beforeOk = true;
+            } else {
+                char before = declaration.charAt(i - 1);
+                if (before >= 128) {
+                    return declaration.replaceFirst("\\bin\\b", "out");
+                }
+                beforeOk = !isAsciiWord(before);
+            }
+            boolean afterOk;
+            if (i + 2 == declaration.length()) {
+                afterOk = true;
+            } else {
+                char after = declaration.charAt(i + 2);
+                if (after >= 128) {
+                    return declaration.replaceFirst("\\bin\\b", "out");
+                }
+                afterOk = !isAsciiWord(after);
+            }
+            if (beforeOk && afterOk) {
+                return declaration.substring(0, i) + "out" + declaration.substring(i + 2);
+            }
+        }
+        return declaration;
+    }
+
+    private static boolean isAsciiWord(char c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
     }
 
     private static void initializeIfUnassigned(Transformer tree,
