@@ -6797,6 +6797,26 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
+     * Whether an attachment bound for a pack sampler takes the nearest form: the plan's
+     * explicit {@code *Nearest} directive wins, and a shadow-map target sampled through a
+     * shadow sampler additionally takes nearest unless it opted into hardware filtering
+     * (in which case the comparison filters in hardware). A missing target (null spec) is
+     * neither.
+     */
+    static boolean samplerNearestFilter(
+            PackExecutionPlan.RenderTargetSpec targetSpec, boolean shadowSampler) {
+        if (targetSpec == null) {
+            return false;
+        }
+        if (targetSpec.nearestFilter()) {
+            return true;
+        }
+        return shadowSampler
+                && targetSpec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_MAP
+                && !targetSpec.hardwareFiltering();
+    }
+
+    /**
      * Resolves one image binding to a descriptor write OF THE BINDING'S OWN
      * KIND. The resolution is kind-first: a STORAGE_IMAGE binding is answered
      * by a storage image (a render target, a custom image, or the storage
@@ -6959,17 +6979,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         if (name != null && attachments.has(name)) {
-            var targetSpec = pack.executionPlan().targetNamed(name);
-            boolean nearest = targetSpec
-                    .map(org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec::nearestFilter)
-                    .orElse(false);
-            if (shadowSampler && !nearest && targetSpec
-                    .map(spec -> spec.kind()
-                                    == org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_MAP
-                            && !spec.hardwareFiltering())
-                    .orElse(false)) {
-                nearest = true;
-            }
+            var targetSpec = pack.executionPlan().targetNamedOrNull(name);
+            boolean nearest = samplerNearestFilter(targetSpec, shadowSampler);
             long sampler = textures.sampler(
                     !nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name)),
                     true,

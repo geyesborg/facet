@@ -51,6 +51,41 @@ class PackWeatherFeedTest {
     }
 
     @Test
+    void writesOnlyPresentWeatherFieldsAtTheirOffsets() {
+        PackExecutionPlan.PackUniformLayout partial = new PackExecutionPlan.PackUniformLayout(List.of(
+                new PackExecutionPlan.PackUniformLayout.UniformField(
+                        "iris_WeatherParams1", PackExecutionPlan.PackUniformLayout.UniformType.VEC4, 16, 16),
+                new PackExecutionPlan.PackUniformLayout.UniformField(
+                        "iris_WeatherParams3", PackExecutionPlan.PackUniformLayout.UniformType.VEC4, 80, 16)),
+                112);
+        PackWeatherFeed.WeatherState state = new PackWeatherFeed.WeatherState(
+                -0.25f, -64.0f, 0.5f, 0.1f,
+                0.25f, 0.75f, 0.5f, 123.5f,
+                2050.0f, -1.0f, 0.8f, 55.25f,
+                0.05f);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment slot = arena.allocate(112);
+            for (long offset = 0; offset < 112; offset += 4L) {
+                slot.set(ValueLayout.JAVA_FLOAT, offset, -999.0f);
+            }
+            PackWeatherFeed.writeInto(partial, slot, state);
+
+            // params0 and params2 are absent: neither range is touched.
+            for (long offset = 0; offset < 16; offset += 4L) {
+                assertEquals(-999.0f, slot.get(ValueLayout.JAVA_FLOAT, offset), 0f);
+            }
+            assertVec4(slot, 16, 0.25f, 0.75f, 0.5f, 123.5f);
+            for (long offset = 32; offset < 80; offset += 4L) {
+                assertEquals(-999.0f, slot.get(ValueLayout.JAVA_FLOAT, offset), 0f);
+            }
+            assertVec4(slot, 80, 0.05f, 0.0f, 0.0f, 0.0f);
+            for (long offset = 96; offset < 112; offset += 4L) {
+                assertEquals(-999.0f, slot.get(ValueLayout.JAVA_FLOAT, offset), 0f);
+            }
+        }
+    }
+
+    @Test
     void leavesLayoutsWithoutWeatherFieldsUntouched() {
         PackExecutionPlan.PackUniformLayout bare = new PackExecutionPlan.PackUniformLayout(List.of(
                 new PackExecutionPlan.PackUniformLayout.UniformField(
