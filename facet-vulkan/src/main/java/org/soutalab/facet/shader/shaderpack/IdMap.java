@@ -835,8 +835,12 @@ public class IdMap {
                 return;
             }
 
-            String keyWithoutPrefix = key.substring(keyPrefix.length());
-            BlockRenderType renderType = BlockRenderType.fromString(keyWithoutPrefix.toLowerCase(Locale.ROOT)).orElse(null);
+            // Recognise the type name in place in the key: cutting it
+            // out with substring and lower-casing that copy paid two
+            // copies per layer entry for a name BlockRenderType
+            // already recognises stripped any-case by bounds.
+            BlockRenderType renderType = BlockRenderType
+                    .fromString(key, keyPrefix.length(), key.length()).orElse(null);
             if (renderType == null) {
                 ShaderLogger.LOGGER.warn("Failed to parse line in " + fileName + ": invalid block render type: " + key);
                 return;

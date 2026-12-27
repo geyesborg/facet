@@ -63,8 +63,22 @@ public enum BlockRenderType {
 			default:
 				break;
 		}
-		int start = 0;
-		int end = name.length();
+		return fromString(name, 0, name.length());
+	}
+
+	/**
+	 * The render type named by {@code name[start..end)}, recognised
+	 * stripped any-case exactly as {@link #fromString(String)} rules
+	 * the same text, without cutting it out of the string holding it:
+	 * the {@code layer.<type>} key in block.properties used to pay a
+	 * substring copy of the type name and then a lower-cased copy of
+	 * that before this recognition ran, per layer entry at pack load.
+	 * The bounds must lie inside {@code name}.
+	 */
+	public static Optional<BlockRenderType> fromString(String name, int start, int end) {
+		if (name == null) {
+			return Optional.empty();
+		}
 		while (start < end && isAsciiWhitespace(name.charAt(start))) {
 			start++;
 		}
