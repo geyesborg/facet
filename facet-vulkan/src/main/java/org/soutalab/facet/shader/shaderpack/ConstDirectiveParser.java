@@ -305,24 +305,38 @@ public class ConstDirectiveParser {
 	 * {@link NumberFormatException}.
 	 */
 	public static int parseGlslInt(String text) {
-		String digits = trimAscii(text);
+		// Read the literal from bounds in the caller's string: the
+		// trim, the sign and the 0x prefix each used to cut a fresh
+		// substring copy of the remaining digits, so a padded,
+		// signed hex value was copied three times before parsing,
+		// on every const/compute directive value at pack load.
+		int start = 0;
+		int end = text.length();
+		while (start < end && isAsciiWhitespace(text.charAt(start))) {
+			start++;
+		}
+		while (end > start && isAsciiWhitespace(text.charAt(end - 1))) {
+			end--;
+		}
+
 		boolean negative = false;
 
-		if (digits.startsWith("+") || digits.startsWith("-")) {
-			negative = digits.charAt(0) == '-';
-			digits = digits.substring(1);
+		if (start < end && (text.charAt(start) == '+' || text.charAt(start) == '-')) {
+			negative = text.charAt(start) == '-';
+			start++;
 		}
 
 		int radix = 10;
 
-		if (digits.startsWith("0x") || digits.startsWith("0X")) {
+		if (end - start >= 2 && text.charAt(start) == '0'
+				&& (text.charAt(start + 1) == 'x' || text.charAt(start + 1) == 'X')) {
 			radix = 16;
-			digits = digits.substring(2);
-		} else if (digits.length() > 1 && digits.charAt(0) == '0') {
+			start += 2;
+		} else if (end - start > 1 && text.charAt(start) == '0') {
 			radix = 8;
 		}
 
-		if (digits.isEmpty()) {
+		if (start >= end) {
 			throw new NumberFormatException("empty integer literal: " + text);
 		}
 
@@ -331,8 +345,8 @@ public class ConstDirectiveParser {
 		// landed as genuine values instead of refusing like the
 		// other non-GLSL spellings (08, 12u). Only ASCII digits for
 		// the radix may remain after the one sign and prefix above.
-		for (int i = 0; i < digits.length(); i++) {
-			char character = digits.charAt(i);
+		for (int i = start; i < end; i++) {
+			char character = text.charAt(i);
 			int digit = character >= '0' && character <= '9' ? character - '0'
 					: character >= 'a' && character <= 'f' ? character - 'a' + 10
 					: character >= 'A' && character <= 'F' ? character - 'A' + 10
@@ -342,7 +356,7 @@ public class ConstDirectiveParser {
 			}
 		}
 
-		long magnitude = Long.parseLong(digits, radix);
+		long magnitude = Long.parseLong(text, start, end, radix);
 		long value = negative ? -magnitude : magnitude;
 
 		if (value < Integer.MIN_VALUE || value > Integer.MAX_VALUE) {
