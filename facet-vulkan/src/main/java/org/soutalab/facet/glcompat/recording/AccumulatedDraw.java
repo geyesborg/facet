@@ -35,8 +35,8 @@ public final class AccumulatedDraw {
     public final List<Integer> drawModes;
     /** The first buffer's draw mode, {@code drawModes.get(0)}. */
     public final int drawMode;
-    public final int commandIndex; // Position in command list for state tracking
-    public final int stateGeneration; // Position in command list for state tracking
+    public final int commandIndex; // Next raw-command slot at record time; the draw replays before that slot
+    public final int stateGeneration; // State generation at record time; a change closes the draw merge
     public RestoreData restoreData;
 
     public AccumulatedDraw(DirectTessellator tessellator, int commandIndex, int stateGeneration, boolean copyLast) {

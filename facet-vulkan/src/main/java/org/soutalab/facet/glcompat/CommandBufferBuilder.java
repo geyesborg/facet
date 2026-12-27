@@ -25,8 +25,8 @@ public final class CommandBufferBuilder {
 
     /**
      * Copies every raw command to the final buffer, emitting each accumulated draw range
-     * immediately after the raw command it was recorded against. Draws recorded past the
-     * last raw command are emitted at the end, in list order.
+     * immediately before the raw command at its recorded command index. Draws recorded past
+     * the last raw command are emitted at the end, in list order.
      */
     public static void buildFromRawBuffer(
             CommandBuffer rawBuffer,
@@ -41,12 +41,15 @@ public final class CommandBufferBuilder {
         // count rather than by one per accumulated draw.
         int vboIndex = 0;
         for (int cmdIndex = 0; rawBuffer.hasRemaining(); cmdIndex++) {
-            CommandBufferProcessor.copyCommand(rawBuffer, finalBuffer);
+            // The draw's command index names the raw-command slot it precedes: a draw recorded
+            // before the next raw command must replay before that command, while a draw whose
+            // matrix barrier wrote a raw command at its prior slot was indexed after it.
             while (rangeIndex < accumulatedDraws.size()
                     && accumulatedDraws.get(rangeIndex).commandIndex == cmdIndex) {
                 vboIndex += appendDrawRange(accumulatedDraws.get(rangeIndex), finalBuffer, vboIndex);
                 rangeIndex++;
             }
+            CommandBufferProcessor.copyCommand(rawBuffer, finalBuffer);
         }
         while (rangeIndex < accumulatedDraws.size()) {
             vboIndex += appendDrawRange(accumulatedDraws.get(rangeIndex), finalBuffer, vboIndex);
