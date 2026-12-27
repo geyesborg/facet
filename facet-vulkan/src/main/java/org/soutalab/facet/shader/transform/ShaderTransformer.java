@@ -257,9 +257,8 @@ public class ShaderTransformer {
         SamplerAliasDeduplicator.transformGrouped(
                 java.util.Map.of(PatchShaderType.COMPUTE, transformer), parameters);
 
-        String extensions = VERSION_PATTERN
-                .matcher(GlslTransformHelpers.getFormattedShader(parsedShader.pre(), ""))
-                .replaceFirst("").trim();
+        String extensions = extensionsWithoutVersion(
+                GlslTransformHelpers.getFormattedShader(parsedShader.pre(), ""));
         String finalHeader = profileString + (extensions.isEmpty() ? "" : "\n" + extensions);
         StringBuilder formattedShaderBuilder = new StringBuilder();
 
@@ -340,9 +339,8 @@ public class ShaderTransformer {
 
             doTransform(transformer, patchType, parameters, versionInt);
 
-            String extensions = VERSION_PATTERN
-                    .matcher(GlslTransformHelpers.getFormattedShader(parsedShader.pre(), ""))
-                    .replaceFirst("").trim();
+            String extensions = extensionsWithoutVersion(
+                    GlslTransformHelpers.getFormattedShader(parsedShader.pre(), ""));
 
             types.put(type, transformer);
             prepatched.put(type, profileString + (extensions.isEmpty() ? "" : "\n" + extensions));
@@ -399,6 +397,112 @@ public class ShaderTransformer {
         watch.stop();
         ShaderLogger.LOGGER.debug("Transformed shader for {} in {}", patchType.name(), watch);
         return result;
+    }
+
+    /**
+     * The formatted pre-tree with its first {@code #version} directive
+     * removed and the remainder trimmed, judged in place instead of a
+     * regex {@code replaceFirst} copy feeding a {@code trim} copy on
+     * every stage of every program. The scan keeps the pattern's
+     * rulings exactly: {@code #version}, regex whitespace
+     * ({@code [ \t\n\x0B\f\r]}), ASCII digits, and an optional
+     * whitespace-plus-word profile - a profile group whose word never
+     * starts is not consumed, a non-ASCII space or digit never matches,
+     * and only the first matching directive is removed. Trimming keeps
+     * {@link String#trim()}'s ruling (characters {@code <= ' '} at both
+     * ends of the joined remainder), so a Unicode space pad survives.
+     */
+    // Package-private pure seat so the contract test judges the scan
+    // against the pre-change regex-plus-trim ruling without a pack.
+    static String extensionsWithoutVersion(String formatted) {
+        int matchStart = -1;
+        int matchEnd = -1;
+        int from = 0;
+        while (matchStart < 0) {
+            int at = formatted.indexOf("#version", from);
+            if (at < 0) {
+                break;
+            }
+            int i = at + "#version".length();
+            if (i < formatted.length() && isRegexWhitespace(formatted.charAt(i))) {
+                while (i < formatted.length() && isRegexWhitespace(formatted.charAt(i))) {
+                    i++;
+                }
+                int digitStart = i;
+                while (i < formatted.length()
+                        && formatted.charAt(i) >= '0' && formatted.charAt(i) <= '9') {
+                    i++;
+                }
+                if (i > digitStart) {
+                    matchStart = at;
+                    matchEnd = i;
+                    int j = i;
+                    if (j < formatted.length() && isRegexWhitespace(formatted.charAt(j))) {
+                        while (j < formatted.length() && isRegexWhitespace(formatted.charAt(j))) {
+                            j++;
+                        }
+                        int wordStart = j;
+                        while (j < formatted.length() && isRegexWord(formatted.charAt(j))) {
+                            j++;
+                        }
+                        if (j > wordStart) {
+                            matchEnd = j;
+                        }
+                    }
+                }
+            }
+            from = at + 1;
+        }
+        if (matchStart < 0) {
+            return trimBounds(formatted, 0, formatted.length());
+        }
+        // Trim bounds over the joined remainder (before-match plus
+        // after-match) without building it first.
+        int left = 0;
+        while (left < matchStart && formatted.charAt(left) <= ' ') {
+            left++;
+        }
+        int rightStart = matchEnd;
+        if (left == matchStart) {
+            while (rightStart < formatted.length() && formatted.charAt(rightStart) <= ' ') {
+                rightStart++;
+            }
+        }
+        int right = formatted.length();
+        while (right > matchEnd && formatted.charAt(right - 1) <= ' ') {
+            right--;
+        }
+        int leftEnd = matchStart;
+        if (right == matchEnd) {
+            while (leftEnd > left && formatted.charAt(leftEnd - 1) <= ' ') {
+                leftEnd--;
+            }
+        }
+        if (left == matchStart) {
+            return rightStart >= right ? "" : formatted.substring(rightStart, right);
+        }
+        if (right == matchEnd) {
+            return left >= leftEnd ? "" : formatted.substring(left, leftEnd);
+        }
+        return formatted.substring(left, leftEnd) + formatted.substring(rightStart, right);
+    }
+
+    private static String trimBounds(String text, int start, int end) {
+        while (start < end && text.charAt(start) <= ' ') {
+            start++;
+        }
+        while (end > start && text.charAt(end - 1) <= ' ') {
+            end--;
+        }
+        return start >= end ? "" : text.substring(start, end);
+    }
+
+    private static boolean isRegexWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == 0x0B || c == '\f' || c == '\r';
+    }
+
+    private static boolean isRegexWord(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
     }
 
     private static String hoistTransformedVersion(String source, ShaderType stage) {
