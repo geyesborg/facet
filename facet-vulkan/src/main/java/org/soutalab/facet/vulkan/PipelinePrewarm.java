@@ -37,7 +37,9 @@ public final class PipelinePrewarm {
     private final ConcurrentHashMap<Long, State> states = new ConcurrentHashMap<Long, State>();
     private final LinkedBlockingQueue<Long> queue = new LinkedBlockingQueue<Long>();
     private final AtomicLong fallbackDraws = new AtomicLong();
-    private volatile boolean running;
+    /** All three fields are guarded by this object's monitor. */
+    private boolean running;
+    private boolean closed;
     private Thread worker;
 
     public PipelinePrewarm(Compiler compiler) {
@@ -83,20 +85,28 @@ public final class PipelinePrewarm {
      * Asks for a key to be compiled in the background. Until {@link #isReady(long)} the caller
      * must use the fallback pipeline for this key.
      */
-    public void request(long pipelineKey) {
+    public synchronized void request(long pipelineKey) {
+        if (this.closed) {
+            return;
+        }
         State previous = this.states.putIfAbsent(pipelineKey, State.QUEUED);
         if (previous != null) {
             return;
         }
-        ensureWorker();
+        ensureWorkerLocked();
         this.queue.offer(pipelineKey);
+        this.notifyAll();
     }
 
-    /** Requeues a key whose compile failed. No-op for keys in any other state. */
-    public void retry(long pipelineKey) {
+    /** Requeues a key whose compile failed. No-op for keys in any other state or once closed. */
+    public synchronized void retry(long pipelineKey) {
+        if (this.closed) {
+            return;
+        }
         if (this.states.replace(pipelineKey, State.FAILED, State.QUEUED)) {
-            ensureWorker();
+            ensureWorkerLocked();
             this.queue.offer(pipelineKey);
+            this.notifyAll();
         }
     }
 
@@ -148,7 +158,13 @@ public final class PipelinePrewarm {
     public boolean awaitIdle(long timeoutMillis) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         while (System.nanoTime() < deadline) {
-            if (this.queue.isEmpty() && count(State.COMPILING) == 0 && count(State.QUEUED) == 0) {
+            boolean idle;
+            synchronized (this) {
+                idle = this.queue.isEmpty()
+                        && count(State.COMPILING) == 0
+                        && count(State.QUEUED) == 0;
+            }
+            if (idle) {
                 return true;
             }
             Thread.sleep(2);
@@ -157,16 +173,23 @@ public final class PipelinePrewarm {
     }
 
     /**
-     * Waits until no compile is in flight. Queued keys may remain: after {@link #close()} the
-     * worker is stopped, so a queued key will never run and cannot touch the device - only a
-     * compile already executing can. This is therefore the wait teardown needs before the
-     * device is destroyed, where {@link #awaitIdle} would additionally wait for a queue that
-     * nothing will ever drain.
+     * Waits until no compile is in flight and, once closed, the background worker has stopped.
+     * Queued keys may remain: after {@link #close()} the worker is stopped, so a queued key will
+     * never run and cannot touch the device - only a compile already executing can. Dequeue and
+     * the QUEUED-to-COMPILING transition happen under the same monitor as {@link #close()}, so
+     * this wait cannot miss a key the worker has taken from the queue but not marked yet. This
+     * is therefore the wait teardown needs before the device is destroyed, where
+     * {@link #awaitIdle} would additionally wait for a queue that nothing will ever drain.
      */
     public boolean awaitCompilesIdle(long timeoutMillis) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         while (System.nanoTime() < deadline) {
-            if (count(State.COMPILING) == 0) {
+            boolean idle;
+            synchronized (this) {
+                idle = count(State.COMPILING) == 0
+                        && (!this.closed || this.worker == null);
+            }
+            if (idle) {
                 return true;
             }
             Thread.sleep(2);
@@ -174,13 +197,18 @@ public final class PipelinePrewarm {
         return false;
     }
 
-    /** Stops the background thread. Ready keys stay ready; queued keys stay queued. */
+    /**
+     * Stops the background thread. Ready keys stay ready; queued keys stay queued. Closing is
+     * persistent: later {@link #request(long)} and {@link #retry(long)} calls are no-ops and no
+     * new worker is started.
+     */
     public synchronized void close() {
+        this.closed = true;
         this.running = false;
         if (this.worker != null) {
             this.worker.interrupt();
-            this.worker = null;
         }
+        this.notifyAll();
     }
 
     private synchronized Long[] startupSnapshot() {
@@ -198,7 +226,16 @@ public final class PipelinePrewarm {
     }
 
     private void compileNow(long pipelineKey) {
-        this.states.put(pipelineKey, State.COMPILING);
+        synchronized (this) {
+            if (this.closed) {
+                return;
+            }
+            this.states.put(pipelineKey, State.COMPILING);
+        }
+        runCompile(pipelineKey);
+    }
+
+    private void runCompile(long pipelineKey) {
         boolean ok;
         try {
             ok = this.compiler.compile(pipelineKey);
@@ -208,37 +245,56 @@ public final class PipelinePrewarm {
         this.states.put(pipelineKey, ok ? State.READY : State.FAILED);
     }
 
-    private synchronized void ensureWorker() {
-        if (this.worker != null) {
+    /** Starts the background worker; the caller holds this object's monitor. */
+    private void ensureWorkerLocked() {
+        if (this.closed || this.worker != null) {
             return;
         }
         this.running = true;
-        this.worker = new Thread(new Runnable() {
+        Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
                 drainLoop();
             }
         }, "facet-pipeline-prewarm");
-        this.worker.setDaemon(true);
-        this.worker.start();
+        this.worker = thread;
+        thread.setDaemon(true);
+        thread.start();
     }
 
     private void drainLoop() {
-        while (this.running) {
-            Long key;
-            try {
-                key = this.queue.poll(100, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException interrupted) {
-                if (!this.running) {
-                    return;
+        try {
+            while (true) {
+                Long key = null;
+                synchronized (this) {
+                    while (!this.closed && this.running && this.queue.isEmpty()) {
+                        try {
+                            this.wait(100L);
+                        } catch (InterruptedException interrupted) {
+                            if (this.closed || !this.running) {
+                                return;
+                            }
+                        }
+                    }
+                    if (this.closed || !this.running) {
+                        return;
+                    }
+                    Long dequeued = this.queue.poll();
+                    if (dequeued != null
+                            && this.states.replace(dequeued, State.QUEUED, State.COMPILING)) {
+                        key = dequeued;
+                    }
                 }
-                continue;
+                if (key != null) {
+                    runCompile(key);
+                }
             }
-            if (key == null) {
-                continue;
-            }
-            if (this.states.get(key) == State.QUEUED) {
-                compileNow(key);
+        } finally {
+            synchronized (this) {
+                if (this.worker == Thread.currentThread()) {
+                    this.worker = null;
+                }
+                this.notifyAll();
             }
         }
     }
