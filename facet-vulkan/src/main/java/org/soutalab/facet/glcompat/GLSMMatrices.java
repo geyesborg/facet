@@ -371,22 +371,37 @@ public final class GLSMMatrices {
     public static void glRotatef(Quaternionf quaternion) {
         if (!Float.isFinite(quaternion.x) || !Float.isFinite(quaternion.y)
                 || !Float.isFinite(quaternion.z) || !Float.isFinite(quaternion.w)) return;
-        FloatBuffer buffer = BufferUtils.createFloatBuffer(16);
         float x = quaternion.x;
         float y = quaternion.y;
         float z = quaternion.z;
         float w = quaternion.w;
-        buffer.put(1.0F - 2.0F * y * y - 2.0F * z * z);
-        buffer.put(2.0F * x * y + 2.0F * w * z);
-        buffer.put(2.0F * x * z - 2.0F * w * y);
+        // Finite components can still overflow the constructed entries (products
+        // past Float.MAX_VALUE, or Infinity - Infinity); glMultMatrix does not
+        // validate them, so refuse before any state moves if one is non-finite.
+        float m00 = 1.0F - 2.0F * y * y - 2.0F * z * z;
+        float m01 = 2.0F * x * y + 2.0F * w * z;
+        float m02 = 2.0F * x * z - 2.0F * w * y;
+        float m10 = 2.0F * x * y - 2.0F * w * z;
+        float m11 = 1.0F - 2.0F * x * x - 2.0F * z * z;
+        float m12 = 2.0F * y * z + 2.0F * w * x;
+        float m20 = 2.0F * x * z + 2.0F * w * y;
+        float m21 = 2.0F * y * z - 2.0F * w * x;
+        float m22 = 1.0F - 2.0F * x * x - 2.0F * y * y;
+        if (!Float.isFinite(m00) || !Float.isFinite(m01) || !Float.isFinite(m02)
+                || !Float.isFinite(m10) || !Float.isFinite(m11) || !Float.isFinite(m12)
+                || !Float.isFinite(m20) || !Float.isFinite(m21) || !Float.isFinite(m22)) return;
+        FloatBuffer buffer = BufferUtils.createFloatBuffer(16);
+        buffer.put(m00);
+        buffer.put(m01);
+        buffer.put(m02);
         buffer.put(0.0F);
-        buffer.put(2.0F * x * y - 2.0F * w * z);
-        buffer.put(1.0F - 2.0F * x * x - 2.0F * z * z);
-        buffer.put(2.0F * y * z + 2.0F * w * x);
+        buffer.put(m10);
+        buffer.put(m11);
+        buffer.put(m12);
         buffer.put(0.0F);
-        buffer.put(2.0F * x * z + 2.0F * w * y);
-        buffer.put(2.0F * y * z - 2.0F * w * x);
-        buffer.put(1.0F - 2.0F * x * x - 2.0F * y * y);
+        buffer.put(m20);
+        buffer.put(m21);
+        buffer.put(m22);
         buffer.put(0.0F);
         buffer.put(0.0F);
         buffer.put(0.0F);

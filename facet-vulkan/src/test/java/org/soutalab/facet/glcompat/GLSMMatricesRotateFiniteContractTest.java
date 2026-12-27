@@ -68,7 +68,9 @@ class GLSMMatricesRotateFiniteContractTest {
         // Finite doubles that cast to float infinity / a zero axis.
         GLSMMatrices.glRotated(1.0e308, 0.0, 1.0, 0.0);
         GLSMMatrices.glRotated(90.0, 1.0e308, 0.0, 0.0);
-        GLSMMatrices.glRotated(90.0, 1.0e-200, 0.0, 0.0);
+        // 1.0e-160: double lenSq (1.0e-320) is nonzero, so only the float-cast
+        // zero-axis guard refuses it; a smaller axis would underflow baseline too.
+        GLSMMatrices.glRotated(90.0, 1.0e-160, 0.0, 0.0);
         assertIdentity("non-finite glRotated leaves the stack top alone");
         assertEquals(generation, GLSMMatrices.getMvGeneration(),
                 "a refused rotate does not bump the matrix generation");
@@ -80,6 +82,19 @@ class GLSMMatricesRotateFiniteContractTest {
         GLSMMatrices.glRotatef(new Quaternionf(Float.NaN, 0.0f, 0.0f, 1.0f));
         GLSMMatrices.glRotatef(new Quaternionf(0.0f, 0.0f, 0.0f, Float.POSITIVE_INFINITY));
         assertIdentity("non-finite quaternion rotate leaves the stack top alone");
+        assertEquals(generation, GLSMMatrices.getMvGeneration(),
+                "a refused rotate does not bump the matrix generation");
+    }
+
+    @Test
+    void finiteQuaternionOverflowingTheMatrixIsRefused() {
+        int generation = GLSMMatrices.getMvGeneration();
+        // Finite components, but products overflow: entries become Infinity and
+        // Infinity - Infinity (NaN) before glMultMatrix, which does not validate.
+        GLSMMatrices.glRotatef(new Quaternionf(1.0e20f, 1.0e20f, 1.0e20f, 1.0e20f));
+        // A single huge component overflows the diagonal entries alone.
+        GLSMMatrices.glRotatef(new Quaternionf(1.0e20f, 0.0f, 0.0f, 0.0f));
+        assertIdentity("overflowing quaternion rotate leaves the stack top alone");
         assertEquals(generation, GLSMMatrices.getMvGeneration(),
                 "a refused rotate does not bump the matrix generation");
     }
