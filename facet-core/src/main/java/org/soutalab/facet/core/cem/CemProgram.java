@@ -321,42 +321,84 @@ public final class CemProgram {
     public Set<Integer> smoothIds() { return smoothIds; }
 
     /**
-     * Whether {@code part}'s custom boxes/sprites are drawn additively under
-     * {@code entry} (issue #2767, Souta's option-1 ruling): only on an
-     * {@code attach=true} entry, and only when the part's effective sheet is
-     * the root sheet the renderer binds for the whole entity. A part whose
-     * effective sheet differs from the root (its own {@code texture}, or one
-     * inherited from a parent part) is never drawn with the root sheet, and
-     * an {@code attach=false} entry's geometry is never drawn additively on
-     * top of the vanilla part: replacement semantics and per-part texture
-     * binding stay named unsupported until phase 2. Both {@code null} sheets
-     * (no root texture, none inherited) match: the vanilla entity sheet is
-     * the bound root sheet then. This one ruling feeds both
-     * {@link #unsupportedFeatures()} and the render seat, so the diagnostic
-     * and the draw can never disagree about a part.
+     * Whether {@code entry} replaces its vanilla part (issue #2767 phase 2): an
+     * {@code attach=false} entry takes the part's own cubes away and the custom tree
+     * stands in for them. Two entries keep the vanilla part instead. One whose tree
+     * needs a sheet other than the root sheet cannot be drawn whole until per-part
+     * binding lands, so the vanilla part stays and the entry stays named unsupported.
+     * One that carries animations but no geometry anywhere is an animation-only entry:
+     * {@code attach} is false by default, and such an entry poses the part it names
+     * rather than erasing it. An entry with neither geometry nor animations replaces
+     * the part with nothing, which is how a pack hides one.
      */
-    public boolean drawsAdditiveGeometry(CemModelEntry entry, CemPart part) {
-        return entry.attach()
-                && Objects.equals(resolveTexturePath(part.texture()), resolvedTexturePath());
+    public boolean replacesVanillaPart(CemModelEntry entry) {
+        return !entry.attach()
+                && onRootSheet(entry.customPart())
+                && (hasGeometry(entry.customPart()) || entry.animations().isEmpty());
     }
 
-    /** Whether any entry in this program draws additive custom geometry. */
-    public boolean hasAdditiveGeometry() {
-        for (CemModelEntry entry : models) {
-            if (entry.attach() && hasAdditiveGeometry(entry, entry.customPart())) {
+    private static boolean hasGeometry(CemPart part) {
+        if (!part.boxes().isEmpty() || !part.sprites().isEmpty()) {
+            return true;
+        }
+        for (CemPart child : part.submodels()) {
+            if (hasGeometry(child)) {
                 return true;
             }
         }
         return false;
     }
 
-    private boolean hasAdditiveGeometry(CemModelEntry entry, CemPart part) {
-        if (drawsAdditiveGeometry(entry, part)
+    private boolean onRootSheet(CemPart part) {
+        if ((!part.boxes().isEmpty() || !part.sprites().isEmpty()) && !usesRootSheet(part)) {
+            return false;
+        }
+        for (CemPart child : part.submodels()) {
+            if (!onRootSheet(child)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean usesRootSheet(CemPart part) {
+        return Objects.equals(resolveTexturePath(part.texture()), resolvedTexturePath());
+    }
+
+    /**
+     * Whether {@code part}'s custom boxes/sprites are drawn under {@code entry} (issue
+     * #2767): on an {@code attach=true} entry on top of the vanilla part, and on an
+     * entry that {@link #replacesVanillaPart replaces} it in its place. Either way only
+     * when the part's effective sheet is the root sheet the renderer binds for the whole
+     * entity: a part whose effective sheet differs (its own {@code texture}, or one
+     * inherited from a parent part) is never drawn with the root sheet, and per-part
+     * binding stays named unsupported. Both {@code null} sheets (no root texture, none
+     * inherited) match: the vanilla entity sheet is the bound root sheet then. This one
+     * ruling feeds both {@link #unsupportedFeatures()} and the render seat, so the
+     * diagnostic and the draw can never disagree about a part.
+     */
+    public boolean drawsCustomGeometry(CemModelEntry entry, CemPart part) {
+        return usesRootSheet(part) && (entry.attach() || replacesVanillaPart(entry));
+    }
+
+    /** Whether any entry in this program draws custom geometry or replaces a vanilla part. */
+    public boolean changesGeometry() {
+        for (CemModelEntry entry : models) {
+            if (replacesVanillaPart(entry) || drawsAnyGeometry(entry, entry.customPart())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether {@code part} or any submodel below it draws custom geometry under {@code entry}. */
+    public boolean drawsAnyGeometry(CemModelEntry entry, CemPart part) {
+        if (drawsCustomGeometry(entry, part)
                 && (!part.boxes().isEmpty() || !part.sprites().isEmpty())) {
             return true;
         }
         for (CemPart child : part.submodels()) {
-            if (hasAdditiveGeometry(entry, child)) {
+            if (drawsAnyGeometry(entry, child)) {
                 return true;
             }
         }
@@ -365,11 +407,12 @@ public final class CemProgram {
 
     /**
      * What this program asks for that the renderer never does, or an empty list. The live
-     * seat copies translate, offset and rotate onto vanilla parts and draws the additive
-     * custom geometry {@link #drawsAdditiveGeometry} admits, so geometry is reported only
-     * where it is not drawn: on an {@code attach=false} entry (replacement semantics are
-     * phase 2) or on a part whose effective sheet differs from the root sheet (per-part
-     * binding is phase 2, and such a part is also reported for its sheet). A custom part
+     * seat copies animated translate, offset and rotate onto vanilla parts and draws the
+     * custom geometry {@link #drawsCustomGeometry} admits, so geometry is reported only
+     * where it is not drawn: on a part whose effective sheet differs from the root sheet
+     * (per-part binding is not drawn yet, and such a part is also reported for its sheet),
+     * and on every part of an {@code attach=false} entry holding such a part, because the
+     * vanilla part is then kept instead of being half replaced. A custom part
      * scale or an animation of {@code sx}/{@code sy}/{@code sz} is never applied, and a
      * root {@code shadowSize} other than 1 is never applied (no shadow consumer seat yet).
      * {@code attach} itself is not reported: it is false by default and animation-only
@@ -413,7 +456,7 @@ public final class CemProgram {
             List<String> scaled, List<String> partTextures, String rootSheet) {
         String id = part.id() == null ? "?" : part.id();
         if ((!part.boxes().isEmpty() || !part.sprites().isEmpty())
-                && !drawsAdditiveGeometry(entry, part)) {
+                && !drawsCustomGeometry(entry, part)) {
             geometry.add(id);
         }
         if (part.scale() != 1.0f && !scaled.contains(id)) {

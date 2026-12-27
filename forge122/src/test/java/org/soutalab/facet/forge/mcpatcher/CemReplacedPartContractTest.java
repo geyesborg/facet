@@ -1,0 +1,199 @@
+package org.soutalab.facet.forge.mcpatcher;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import net.minecraft.client.model.ModelBase;
+import net.minecraft.client.model.ModelBox;
+import net.minecraft.client.model.ModelRenderer;
+import net.minecraft.client.model.ModelVillager;
+import net.minecraft.client.model.ModelWitch;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.cem.CemModelParser;
+
+/**
+ * Replaced vanilla parts (issue #2767 phase 2): an {@code attach=false} entry takes the
+ * part's own cubes away and its tree stands in for them, everything the entry does not name
+ * stays, and detaching gives the vanilla model back exactly.
+ */
+class CemReplacedPartContractTest {
+
+    /** The shape of a villager pack: head with a brim, joined arms, no sheet of its own. */
+    private static final String VILLAGER = """
+            { "textureSize": [64, 64],
+              "models": [
+                { "part": "head", "id": "new_head",
+                  "boxes": [ { "coordinates": [-4, -8, -4, 8, 8, 8],
+                               "uvNorth": [8, 8, 16, 16], "uvEast": [0, 8, 8, 16],
+                               "uvSouth": [24, 8, 32, 16], "uvWest": [16, 8, 24, 16],
+                               "uvUp": [16, 8, 8, 0], "uvDown": [24, 0, 16, 8] } ],
+                  "submodels": [ { "id": "brim", "rotate": [90, 0, 0],
+                      "boxes": [ { "coordinates": [-8, -8, 5, 16, 16, 0],
+                                   "uvNorth": [31, 48, 47, 64] } ] } ] },
+                { "part": "arms", "id": "new_arms",
+                  "boxes": [ { "coordinates": [-4.2, 2, -1.2, 8.4, 4, 3.6],
+                               "uvNorth": [47, 40, 57, 46] } ] } ] }
+            """;
+
+    @AfterEach
+    void detachAll() {
+        CemAdditiveGeometry.invalidateAll();
+    }
+
+    private static Map<String, WeakReference<ModelRenderer>> parts(ModelBase model, String kind) {
+        Map<String, WeakReference<ModelRenderer>> parts = new LinkedHashMap<>();
+        CemAdapterRegistry.resolveParts(model, CemAdapterRegistry.adapterForModel(kind))
+                .forEach((name, part) -> parts.put(name, new WeakReference<>(part)));
+        return parts;
+    }
+
+    private static ModelRenderer part(Map<String, WeakReference<ModelRenderer>> parts,
+            String name) {
+        ModelRenderer part = parts.get(name).get();
+        assertNotNull(part, name);
+        return part;
+    }
+
+    private static void attach(ModelBase model, String kind, String jem) {
+        CemAdditiveGeometry.ensureAttached(model, CemModelParser.parse(kind, jem),
+                parts(model, kind));
+    }
+
+    private static boolean drawsNothing(ModelRenderer part) {
+        return part.cubeList.stream().allMatch(CemAdditiveGeometry.HiddenBox.class::isInstance);
+    }
+
+    @Test
+    void replacedPartsLoseTheirCubesAndNothingElseDoes() {
+        ModelVillager model = new ModelVillager(0.0f);
+        Map<String, WeakReference<ModelRenderer>> parts = parts(model, "villager");
+        ModelRenderer head = part(parts, "head");
+        ModelRenderer nose = part(parts, "nose");
+        ModelRenderer arms = part(parts, "arms");
+        ModelRenderer body = part(parts, "body");
+        List<ModelBox> armCubes = new ArrayList<>(arms.cubeList);
+
+        attach(model, "villager", VILLAGER);
+
+        assertTrue(drawsNothing(head));
+        assertTrue(drawsNothing(arms));
+        assertFalse(drawsNothing(body), "the pack names no body, so it stays");
+        assertFalse(nose.isHidden, "the nose is a part of its own under the head");
+        assertFalse(drawsNothing(nose));
+        assertSame(nose, head.childModels.get(0));
+        assertEquals("new_head", head.childModels.get(1).boxName);
+        assertEquals("new_arms", arms.childModels.get(0).boxName,
+                "the custom arms hang on the vanilla arms, so the game still poses them");
+
+        // LayerArrow reads a random cube's extents: a hidden cube keeps them.
+        assertEquals(armCubes.size(), arms.cubeList.size());
+        for (int i = 0; i < armCubes.size(); i++) {
+            assertEquals(armCubes.get(i).posX1, arms.cubeList.get(i).posX1);
+            assertEquals(armCubes.get(i).posY2, arms.cubeList.get(i).posY2);
+        }
+        for (ModelRenderer registered : model.boxList) {
+            assertFalse(registered.cubeList.isEmpty(), "a random part always has a cube");
+        }
+    }
+
+    @Test
+    void detachingGivesTheVanillaModelBack() {
+        ModelVillager model = new ModelVillager(0.0f);
+        List<ModelRenderer> registered = new ArrayList<>(model.boxList);
+        List<List<ModelBox>> cubes = new ArrayList<>();
+        List<List<ModelRenderer>> children = new ArrayList<>();
+        for (ModelRenderer part : registered) {
+            cubes.add(new ArrayList<>(part.cubeList));
+            children.add(part.childModels == null ? List.of() : new ArrayList<>(part.childModels));
+        }
+
+        attach(model, "villager", VILLAGER);
+        CemAdditiveGeometry.invalidateAll();
+
+        assertEquals(registered, model.boxList);
+        for (int i = 0; i < registered.size(); i++) {
+            ModelRenderer part = registered.get(i);
+            assertEquals(cubes.get(i), part.cubeList);
+            assertEquals(children.get(i),
+                    part.childModels == null ? List.of() : part.childModels);
+            assertFalse(part.isHidden);
+        }
+    }
+
+    @Test
+    void aPartDrawnBeforeThePackCompilesAgainBothWays() throws Exception {
+        ModelVillager model = new ModelVillager(0.0f);
+        ModelRenderer arms = part(parts(model, "villager"), "arms");
+        Field compiled = compiledField();
+        compiled.setBoolean(arms, true);
+
+        attach(model, "villager", VILLAGER);
+        assertFalse(compiled.getBoolean(arms), "the old cubes are not replayed");
+
+        compiled.setBoolean(arms, true);
+        CemAdditiveGeometry.invalidateAll();
+        assertFalse(compiled.getBoolean(arms), "the vanilla cubes come back");
+    }
+
+    @Test
+    void childrenTheAdapterDoesNotKnowGoWithTheirPart() {
+        ModelWitch model = new ModelWitch(0.0f);
+        ModelRenderer nose = part(parts(model, "witch"), "nose");
+        ModelRenderer mole = nose.childModels.get(0);
+
+        attach(model, "witch", """
+                { "models": [ { "part": "nose", "id": "none" } ] }
+                """);
+        assertTrue(drawsNothing(nose));
+        assertTrue(mole.isHidden, "the mole sits on the nose the pack removed");
+        assertEquals(1, nose.childModels.size(), "an empty entry adds nothing");
+
+        CemAdditiveGeometry.invalidateAll();
+        assertFalse(mole.isHidden);
+        assertFalse(drawsNothing(nose));
+    }
+
+    @Test
+    void aLaterReplacementDropsEarlierTreesUnderEveryNameOfThePart() {
+        ModelVillager model = new ModelVillager(0.0f);
+        ModelRenderer leg = part(parts(model, "villager"), "right_leg");
+        attach(model, "villager", """
+                { "models": [
+                    { "part": "right_leg", "id": "first", "attach": true, %1$s },
+                    { "part": "leg_right", "id": "second", %1$s },
+                    { "part": "right_leg", "id": "third", "attach": true, %1$s } ] }
+                """.formatted("\"boxes\": [ { \"coordinates\": [0, 0, 0, 2, 2, 2],"
+                        + " \"textureOffset\": [0, 0] } ]"));
+        assertTrue(drawsNothing(leg));
+        assertEquals(List.of("second", "third"),
+                leg.childModels.stream().map(child -> child.boxName).toList());
+    }
+
+    private static Field compiledField() throws NoSuchFieldException {
+        return field(ModelRenderer.class, "compiled", "field_78812_q");
+    }
+
+    private static Field field(Class<?> owner, String... names) throws NoSuchFieldException {
+        for (String name : names) {
+            try {
+                Field field = owner.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            } catch (NoSuchFieldException ignored) {
+                // Try the next name form.
+            }
+        }
+        throw new NoSuchFieldException(owner + " " + String.join("/", names));
+    }
+}

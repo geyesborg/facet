@@ -12,6 +12,8 @@ import net.minecraft.client.model.ModelBox;
 import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.client.model.PositionTextureVertex;
 import net.minecraft.client.model.TexturedQuad;
+import net.minecraft.client.renderer.BufferBuilder;
+import net.minecraft.client.renderer.GLAllocation;
 import net.minecraft.util.math.Vec3d;
 import org.soutalab.facet.core.cem.CemBox;
 import org.soutalab.facet.core.cem.CemModelEntry;
@@ -22,16 +24,22 @@ import org.soutalab.facet.core.cem.CemState;
 import org.soutalab.facet.core.cem.CemVariableType;
 
 /**
- * Additive custom-geometry seat for CEM (issue #2767, Souta's option-1 ruling):
- * custom boxes and sprites on {@code attach=true} parts are drawn with the root
- * sheet the entity texture seat already binds for the whole model, so the draw
- * batches by that one sheet with no extra bind. Which parts draw is
- * {@link CemProgram#drawsAdditiveGeometry}'s ruling, shared with the
- * unsupported-features diagnostic: an {@code attach=false} entry is never drawn
- * additively on top of the vanilla part, and a part whose effective sheet
- * differs from the root is never drawn with the root sheet. Both stay named
- * unsupported until phase 2 (replacement semantics, per-part binding), and the
- * vanilla model renders as before for them.
+ * Custom-geometry seat for CEM (issue #2767): custom boxes and sprites are drawn
+ * with the root sheet the entity texture seat already binds for the whole model,
+ * so the draw batches by that one sheet with no extra bind. Which parts draw is
+ * {@link CemProgram#drawsCustomGeometry}'s ruling, shared with the
+ * unsupported-features diagnostic: a part whose effective sheet differs from the
+ * root is never drawn with the root sheet and stays named unsupported.
+ *
+ * <p>An {@code attach=true} entry adds its tree to the vanilla part. An entry that
+ * {@link CemProgram#replacesVanillaPart replaces} the part also takes the part's own
+ * cubes away, along with children the adapter does not know and custom trees earlier
+ * entries put on the same part; children that are adapter parts themselves (a
+ * villager's nose under its head) stay. The vanilla {@link ModelRenderer} remains in
+ * the tree either way, so the game still poses it and the custom tree follows. Each
+ * taken cube is swapped for a {@link HiddenBox} of the same extents: it draws nothing,
+ * while consumers that pick a cube to read its position, such as LayerArrow, still
+ * find one.</p>
  *
  * <p>Geometry rides the vanilla model tree: each drawn entry's custom part tree
  * becomes {@link ModelRenderer} children of the vanilla part renderer, built
@@ -78,7 +86,38 @@ public final class CemAdditiveGeometry {
             List<WeakReference<ModelRenderer>> parents,
             List<WeakReference<ModelRenderer>> roots,
             int[] slots,
-            List<WeakReference<ModelRenderer>> renderers) {}
+            List<WeakReference<ModelRenderer>> renderers,
+            List<Replaced> replaced) {}
+
+    /**
+     * What a replaced vanilla part gave up: its own cubes, and the children that were
+     * hidden with them. A {@link ModelBox} does not refer back to its model, so holding
+     * the cubes strongly pins nothing; the children do, so they stay weak (they never
+     * leave the part's {@code childModels}, which keeps them alive).
+     */
+    record Replaced(
+            WeakReference<ModelRenderer> part,
+            List<ModelBox> cubes,
+            List<WeakReference<ModelRenderer>> hiddenChildren) {}
+
+    private static final Field COMPILED =
+            resolveField(ModelRenderer.class, "compiled", "field_78812_q");
+    private static final Field DISPLAY_LIST =
+            resolveField(ModelRenderer.class, "displayList", "field_78811_r");
+
+    /** Holds a replaced cube's place and extents, and draws nothing. */
+    static final class HiddenBox extends ModelBox {
+        HiddenBox(ModelRenderer renderer, ModelBox taken) {
+            super(renderer, 0, 0, taken.posX1, taken.posY1, taken.posZ1,
+                    Math.round(taken.posX2 - taken.posX1),
+                    Math.round(taken.posY2 - taken.posY1),
+                    Math.round(taken.posZ2 - taken.posZ1), 0.0f);
+        }
+
+        @Override
+        public void render(BufferBuilder renderer, float scale) {
+        }
+    }
 
     private static final Map<ModelBase, Attachment> ATTACHED = new WeakHashMap<>();
 
@@ -93,7 +132,7 @@ public final class CemAdditiveGeometry {
     }
 
     /**
-     * Builds and attaches {@code program}'s additive geometry to {@code model}
+     * Builds and attaches {@code program}'s custom geometry to {@code model}
      * when it is not already attached for this exact program instance, removing
      * any tree built for a previous program first. {@code vanillaParts} is the
      * render seat's resolved part table for the model; an entry whose vanilla
@@ -110,20 +149,27 @@ public final class CemAdditiveGeometry {
             detach(existing);
             ATTACHED.remove(model);
         }
-        if (!program.hasAdditiveGeometry()) {
+        if (!program.changesGeometry()) {
             return;
         }
         List<WeakReference<ModelRenderer>> parents = new ArrayList<>();
         List<WeakReference<ModelRenderer>> roots = new ArrayList<>();
         List<Integer> slots = new ArrayList<>();
         List<WeakReference<ModelRenderer>> renderers = new ArrayList<>();
-        for (CemModelEntry entry : program.models()) {
-            if (!entry.attach() || !subtreeDraws(program, entry, entry.customPart())) {
+        List<Replaced> replaced = new ArrayList<>();
+        List<CemModelEntry> entries = program.models();
+        for (int i = 0; i < entries.size(); i++) {
+            CemModelEntry entry = entries.get(i);
+            ModelRenderer vanilla = vanillaPart(entry, vanillaParts);
+            if (vanilla == null) {
                 continue;
             }
-            WeakReference<ModelRenderer> ref = vanillaParts.get(entry.vanillaPart());
-            ModelRenderer vanilla = ref == null ? null : ref.get();
-            if (vanilla == null) {
+            if (program.replacesVanillaPart(entry)) {
+                takeAway(vanilla, vanillaParts, replaced);
+            }
+            // A later replacement of the same part drops what this entry would add.
+            if (!program.drawsAnyGeometry(entry, entry.customPart())
+                    || replacedLater(program, entries, i, vanilla, vanillaParts)) {
                 continue;
             }
             ModelRenderer root = buildPart(model, program, entry, entry.customPart(),
@@ -139,7 +185,7 @@ public final class CemAdditiveGeometry {
         // Stored even when no entry resolved, so a missing vanilla part is not
         // rebuilt (and re-skipped) on every entity every frame.
         ATTACHED.put(model, new Attachment(new WeakReference<>(model), program, parents, roots,
-                slotTable, renderers));
+                slotTable, renderers, replaced));
     }
 
     /**
@@ -201,19 +247,102 @@ public final class CemAdditiveGeometry {
                 parent.childModels.remove(root);
             }
         }
+        // After the custom roots are gone, so the part's own children are what remains.
+        for (Replaced replaced : attachment.replaced()) {
+            giveBack(replaced);
+        }
     }
 
-    private static boolean subtreeDraws(CemProgram program, CemModelEntry entry, CemPart part) {
-        if (program.drawsAdditiveGeometry(entry, part)
-                && (!part.boxes().isEmpty() || !part.sprites().isEmpty())) {
-            return true;
-        }
-        for (CemPart child : part.submodels()) {
-            if (subtreeDraws(program, entry, child)) {
+    private static ModelRenderer vanillaPart(CemModelEntry entry,
+            Map<String, WeakReference<ModelRenderer>> vanillaParts) {
+        WeakReference<ModelRenderer> ref = vanillaParts.get(entry.vanillaPart());
+        return ref == null ? null : ref.get();
+    }
+
+    /**
+     * Whether an entry after {@code index} replaces {@code vanilla}. Compared by renderer,
+     * not by name: adapters give one part several names ({@code leg_right},
+     * {@code right_leg}).
+     */
+    private static boolean replacedLater(CemProgram program, List<CemModelEntry> entries,
+            int index, ModelRenderer vanilla,
+            Map<String, WeakReference<ModelRenderer>> vanillaParts) {
+        for (int i = index + 1; i < entries.size(); i++) {
+            if (program.replacesVanillaPart(entries.get(i))
+                    && vanillaPart(entries.get(i), vanillaParts) == vanilla) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static void takeAway(ModelRenderer part,
+            Map<String, WeakReference<ModelRenderer>> vanillaParts, List<Replaced> replaced) {
+        for (Replaced earlier : replaced) {
+            if (earlier.part().get() == part) {
+                return;
+            }
+        }
+        List<ModelBox> cubes = new ArrayList<>(part.cubeList);
+        for (int i = 0; i < cubes.size(); i++) {
+            part.cubeList.set(i, new HiddenBox(part, cubes.get(i)));
+        }
+        List<WeakReference<ModelRenderer>> hiddenChildren = new ArrayList<>();
+        if (part.childModels != null) {
+            for (ModelRenderer child : part.childModels) {
+                if (!child.isHidden && !isAdapterPart(child, vanillaParts)) {
+                    child.isHidden = true;
+                    hiddenChildren.add(new WeakReference<>(child));
+                }
+            }
+        }
+        replaced.add(new Replaced(new WeakReference<>(part), cubes, hiddenChildren));
+        recompile(part);
+    }
+
+    private static void giveBack(Replaced replaced) {
+        for (WeakReference<ModelRenderer> ref : replaced.hiddenChildren()) {
+            ModelRenderer child = ref.get();
+            if (child != null) {
+                child.isHidden = false;
+            }
+        }
+        ModelRenderer part = replaced.part().get();
+        if (part != null) {
+            // A cube something else added while the part was replaced stays.
+            part.cubeList.removeIf(HiddenBox.class::isInstance);
+            part.cubeList.addAll(0, replaced.cubes());
+            recompile(part);
+        }
+    }
+
+    private static boolean isAdapterPart(ModelRenderer renderer,
+            Map<String, WeakReference<ModelRenderer>> vanillaParts) {
+        for (WeakReference<ModelRenderer> ref : vanillaParts.values()) {
+            if (ref.get() == renderer) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Makes {@code part} compile its cubes again on its next render. A part compiles its
+     * display list once, on its first render, so changed cubes would otherwise never show
+     * on a model that was drawn before the pack was switched on or off.
+     */
+    private static void recompile(ModelRenderer part) {
+        try {
+            if (COMPILED.getBoolean(part)) {
+                int list = DISPLAY_LIST.getInt(part);
+                if (list != 0) {
+                    GLAllocation.deleteDisplayLists(list);
+                }
+                COMPILED.setBoolean(part, false);
+            }
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException("ModelRenderer display list reset failed", e);
+        }
     }
 
     private static ModelRenderer buildPart(ModelBase model, CemProgram program,
@@ -224,13 +353,18 @@ public final class CemAdditiveGeometry {
         renderer.textureHeight = part.textureHeight();
         slots.add(part.index());
         renderers.add(new WeakReference<>(renderer));
-        if (program.drawsAdditiveGeometry(entry, part)) {
+        if (program.drawsCustomGeometry(entry, part)) {
             for (CemBox box : part.boxes()) {
                 renderer.cubeList.add(boxCube(renderer, part, box));
             }
             for (CemSprite sprite : part.sprites()) {
                 renderer.cubeList.add(spriteCube(renderer, part, sprite));
             }
+        }
+        if (renderer.cubeList.isEmpty()) {
+            // The constructor registers every part in boxList, which LayerArrow draws from
+            // at random and then picks a cube: a cubeless transform node must not be there.
+            model.boxList.remove(renderer);
         }
         for (CemPart child : part.submodels()) {
             renderer.addChild(buildPart(model, program, entry, child, slots, renderers));
@@ -553,9 +687,13 @@ public final class CemAdditiveGeometry {
     }
 
     private static Field resolveField(String... names) {
+        return resolveField(ModelBox.class, names);
+    }
+
+    private static Field resolveField(Class<?> owner, String... names) {
         for (String name : names) {
             try {
-                Field field = ModelBox.class.getDeclaredField(name);
+                Field field = owner.getDeclaredField(name);
                 field.setAccessible(true);
                 return field;
             } catch (NoSuchFieldException ignored) {
@@ -564,6 +702,6 @@ public final class CemAdditiveGeometry {
             }
         }
         throw new IllegalStateException(
-                "ModelBox." + names[0] + " not found under any known name");
+                owner.getSimpleName() + "." + names[0] + " not found under any known name");
     }
 }
