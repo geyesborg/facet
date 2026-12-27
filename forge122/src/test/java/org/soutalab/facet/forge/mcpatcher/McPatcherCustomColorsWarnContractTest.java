@@ -33,8 +33,10 @@ class McPatcherCustomColorsWarnContractTest {
                 "particle.water=112233\nlilypad=445566\npotion.water=778899\n"
                         + "fog.nether=AABBCC\nsky.end=DDEEFF\npalette.format=grid\n"
                         + "colormap/grass.png=whatever\n"));
+        // palette.format=grid is honoured since #2742, so it no
+        // longer joins the warn summary.
         assertEquals(List.of("particle.water", "potion.water",
-                "fog.nether", "sky.end", "palette.format", "colormap/grass.png"),
+                "fog.nether", "sky.end", "colormap/grass.png"),
                 McPatcherRuntime.ignoredCustomColorKeys(colors));
         // lilypad= is honoured content since round 23 F39, so this file is
         // not "empty" any more; the unsupported keys above are still
