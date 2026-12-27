@@ -703,8 +703,10 @@ public final class McPatcherPackScanner {
      * config the pack asked for that Facet did not apply. Fixed-name channel
      * colormaps are consumed as default palettes and never reported;
      * any other {@code colormap/*.png} the pack did not declare via
-     * {@code <channel>.palette=} counts, so it is warned about once
-     * per reload instead of silently ignored.
+     * {@code <channel>.palette=} counts, and per-block colormap
+     * {@code colormap/blocks/*.properties} files (#5816) count too, so
+     * they are warned about once per reload instead of silently
+     * ignored.
      */
     static List<String> unsupportedFeatures(List<String> paths) {
         return unsupportedFeatures(paths, null, List.of(), Set.of());
@@ -758,6 +760,23 @@ public final class McPatcherPackScanner {
                     && !honouredEmissive.contains(path)) {
                 counts.merge("emissive texture config (" + root + "/emissive.properties)",
                         1, Integer::sum);
+            } else if (seg.length == 6
+                    && asciiEqualsIgnoreCase(seg[3], "colormap")
+                    && asciiEqualsIgnoreCase(seg[4], "blocks")
+                    && seg[5].length() > ".properties".length()
+                    && hasPropertiesExtension(seg[5])) {
+                // Per-block colormaps (#5816) have no consumer yet: a
+                // colormap/blocks/*.properties file (format=fixed needs
+                // no PNG at all) fell through every branch and was
+                // silently ignored, so name it in the warn-once list
+                // instead. Honouring it (block-list matching seat,
+                // palette.block.* keys, sampling) is the later slice.
+                // A lone colormap/blocks/*.png already counts as an
+                // unreferenced colormap PNG above and is unchanged.
+                // The label keeps the pack's actual segment spelling,
+                // as the CIT potion label below does.
+                counts.merge("per-block colormaps ("
+                        + root + "/" + seg[3] + "/" + seg[4] + "/)", 1, Integer::sum);
             } else if (seg.length == 7
                     && asciiEqualsIgnoreCase(seg[3], "cit")
                     && asciiEqualsIgnoreCase(seg[4], "potion")
