@@ -13988,6 +13988,69 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.currentGroupDepthRangeFar = this.rasterState.depthRangeFar();
     }
 
+    /**
+     * The raw light-coordinate diagnostic for a particle batch, split out of
+     * {@link #submitImmediateBatchBody} to keep that method under HotSpot's HugeMethodLimit: the
+     * logging block pushed it to 8031 bytes of bytecode, 31 over the 8000-byte limit (PR #6721).
+     * <p>
+     * Runs at most four times a session (the first one logs both vertices and its caller stack):
+     * the shader's conversion is right and the layout is right, so what is left is whether the
+     * input matches what GL would use - the lightmap is at offset 24 in this layout. Values near
+     * 0 would mean the batch is unlit rather than lit differently.
+     */
+    private void facet$logLightCoordSample(long vertexAddress, int vertexStride, int vertexCount) {
+        this.lightCoordLogged++;
+        try {
+            long at = vertexAddress + 24;
+            int first = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(at));
+            int second = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(at + vertexStride));
+            int last = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(
+                    vertexAddress + 24 + (long) (vertexCount - 1) * vertexStride));
+            float vx = org.lwjgl.system.MemoryUtil.memGetFloat(at - 24);
+            float vy = org.lwjgl.system.MemoryUtil.memGetFloat(at - 24 + 4);
+            float vz = org.lwjgl.system.MemoryUtil.memGetFloat(at - 24 + 8);
+            System.out.println("[Facet] FACET_FMT5_POS first=(" + round3(vx) + "," + round3(vy) + "," + round3(vz)
+                    + ") camera=(" + round3(this.glModelView[12]) + "," + round3(this.glModelView[13]) + ","
+                    + round3(this.glModelView[14]) + ")");
+            System.out.println("[Facet] FACET_LIGHTCOORD fmt=5 stride=" + vertexStride + " count=" + vertexCount
+                    + " first=0x" + Integer.toHexString(first) + "(" + first + ")"
+                    + " second=0x" + Integer.toHexString(second) + "(" + second + ")"
+                    + " last=0x" + Integer.toHexString(last) + "(" + last + ")"
+                    + " u_first=" + round3((first & 0xFF) / 16.0f) + " v_first=" + round3(((first >> 8) & 0xFF) / 16.0f)
+                    + " uraw_first=" + round3(first / 256.0f));
+            // Every vertex field of the first two vertices, once: whether the zero lights travel with a colour that
+            // is also zero (padding never written) or a real particle that happened to be unlit.
+            if (this.lightCoordLogged == 1) {
+                float tu0 = org.lwjgl.system.MemoryUtil.memGetFloat(vertexAddress + 12);
+                float tv0 = org.lwjgl.system.MemoryUtil.memGetFloat(vertexAddress + 16);
+                int c0 = org.lwjgl.system.MemoryUtil.memGetInt(vertexAddress + 20);
+                int lu0 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(vertexAddress + 24));
+                int lv0 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(vertexAddress + 26));
+                long v1 = vertexAddress + vertexStride;
+                float tu1 = org.lwjgl.system.MemoryUtil.memGetFloat(v1 + 12);
+                float tv1 = org.lwjgl.system.MemoryUtil.memGetFloat(v1 + 16);
+                int c1 = org.lwjgl.system.MemoryUtil.memGetInt(v1 + 20);
+                int lu1 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(v1 + 24));
+                int lv1 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(v1 + 26));
+                System.out.println("[Facet] FACET_FMT5_VERTEX"
+                        + " v0 uv=(" + round3(tu0) + "," + round3(tv0) + ") color=0x"
+                        + Integer.toHexString(c0) + " lmap=(" + lu0 + "," + lv0 + ")"
+                        + " v1 uv=(" + round3(tu1) + "," + round3(tv1) + ") color=0x"
+                        + Integer.toHexString(c1) + " lmap=(" + lu1 + "," + lv1 + ")");
+                StackTraceElement[] stack = new Throwable().getStackTrace();
+                StringBuilder frames = new StringBuilder();
+                // Skip this helper's own frame so the report names the same caller frames as before.
+                for (int i = 2; i < Math.min(stack.length, 15); i++) {
+                    frames.append(" <- ").append(stack[i].getClassName()).append('.')
+                            .append(stack[i].getMethodName()).append(':').append(stack[i].getLineNumber());
+                }
+                System.out.println("[Facet] FACET_FMT5_SITE" + frames);
+            }
+        } catch (RuntimeException | LinkageError error) {
+            this.lightCoordLogged = 4;
+        }
+    }
+
     boolean submitImmediateBatchBody(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
                                              int vertexCount, int drawMode, NativeGeometryBuffer retained) {
         if (!this.pendingRawWrites.isEmpty() && !this.immediateWindowBusy) {
@@ -14093,58 +14156,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return false;
         }
         if (formatId == 5 && this.lightCoordLogged < 4 && vertexAddress != 0 && vertexCount > 0) {
-            // The raw light coordinates of a particle batch, a few times. The shader's conversion is right and the layout is
-            // right, so what is left is whether the input matches what GL would use - the lightmap is at offset 24 in this
-            // layout. Values near 0 would mean the batch is unlit rather than lit differently.
-            this.lightCoordLogged++;
-            try {
-                long at = vertexAddress + 24;
-                int first = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(at));
-                int second = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(at + vertexStride));
-                int last = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(
-                        vertexAddress + 24 + (long) (vertexCount - 1) * vertexStride));
-                float vx = org.lwjgl.system.MemoryUtil.memGetFloat(at - 24);
-                float vy = org.lwjgl.system.MemoryUtil.memGetFloat(at - 24 + 4);
-                float vz = org.lwjgl.system.MemoryUtil.memGetFloat(at - 24 + 8);
-                System.out.println("[Facet] FACET_FMT5_POS first=(" + round3(vx) + "," + round3(vy) + "," + round3(vz)
-                        + ") camera=(" + round3(this.glModelView[12]) + "," + round3(this.glModelView[13]) + ","
-                        + round3(this.glModelView[14]) + ")");
-                System.out.println("[Facet] FACET_LIGHTCOORD fmt=5 stride=" + vertexStride + " count=" + vertexCount
-                        + " first=0x" + Integer.toHexString(first) + "(" + first + ")"
-                        + " second=0x" + Integer.toHexString(second) + "(" + second + ")"
-                        + " last=0x" + Integer.toHexString(last) + "(" + last + ")"
-                        + " u_first=" + round3((first & 0xFF) / 16.0f) + " v_first=" + round3(((first >> 8) & 0xFF) / 16.0f)
-                        + " uraw_first=" + round3(first / 256.0f));
-                // Every vertex field of the first two vertices, once: whether the zero lights travel with a colour that
-                // is also zero (padding never written) or a real particle that happened to be unlit.
-                if (this.lightCoordLogged == 1) {
-                    float tu0 = org.lwjgl.system.MemoryUtil.memGetFloat(vertexAddress + 12);
-                    float tv0 = org.lwjgl.system.MemoryUtil.memGetFloat(vertexAddress + 16);
-                    int c0 = org.lwjgl.system.MemoryUtil.memGetInt(vertexAddress + 20);
-                    int lu0 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(vertexAddress + 24));
-                    int lv0 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(vertexAddress + 26));
-                    long v1 = vertexAddress + vertexStride;
-                    float tu1 = org.lwjgl.system.MemoryUtil.memGetFloat(v1 + 12);
-                    float tv1 = org.lwjgl.system.MemoryUtil.memGetFloat(v1 + 16);
-                    int c1 = org.lwjgl.system.MemoryUtil.memGetInt(v1 + 20);
-                    int lu1 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(v1 + 24));
-                    int lv1 = Short.toUnsignedInt(org.lwjgl.system.MemoryUtil.memGetShort(v1 + 26));
-                    System.out.println("[Facet] FACET_FMT5_VERTEX"
-                            + " v0 uv=(" + round3(tu0) + "," + round3(tv0) + ") color=0x"
-                            + Integer.toHexString(c0) + " lmap=(" + lu0 + "," + lv0 + ")"
-                            + " v1 uv=(" + round3(tu1) + "," + round3(tv1) + ") color=0x"
-                            + Integer.toHexString(c1) + " lmap=(" + lu1 + "," + lv1 + ")");
-                    StackTraceElement[] stack = new Throwable().getStackTrace();
-                    StringBuilder frames = new StringBuilder();
-                    for (int i = 1; i < Math.min(stack.length, 14); i++) {
-                        frames.append(" <- ").append(stack[i].getClassName()).append('.')
-                                .append(stack[i].getMethodName()).append(':').append(stack[i].getLineNumber());
-                    }
-                    System.out.println("[Facet] FACET_FMT5_SITE" + frames);
-                }
-            } catch (RuntimeException | LinkageError error) {
-                this.lightCoordLogged = 4;
-            }
+            // The raw light coordinates of a particle batch, a few times; the detail and its
+            // logging live in the helper split out to keep this method under HugeMethodLimit.
+            facet$logLightCoordSample(vertexAddress, vertexStride, vertexCount);
         }
         int expectedStride = facet$expectedStride(formatId);
         // The property name says "present from composite", and that is what it is for - but with the check below it
