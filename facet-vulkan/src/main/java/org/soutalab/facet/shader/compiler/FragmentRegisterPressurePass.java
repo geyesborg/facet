@@ -1,6 +1,7 @@
 package org.soutalab.facet.shader.compiler;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -115,7 +116,7 @@ public final class FragmentRegisterPressurePass {
         if (fragmentGlsl == null || fragmentGlsl.isEmpty()) {
             return fragmentGlsl;
         }
-        String[] lines = fragmentGlsl.split("\n", -1);
+        String[] lines = splitLines(fragmentGlsl);
         String[] codeLines = stripCommentsPerLine(lines);
 
         // 1. Discover top-level mutable globals and out/inout function parameters.
@@ -241,8 +242,9 @@ public final class FragmentRegisterPressurePass {
         }
 
         // 5. Annotate branch-nested texture-fetching loops with [[dont_unroll]].
-        String afterSink = String.join("\n", rewrittenLines);
-        return annotateBranchTextureLoops(afterSink);
+        // Hand the rewritten lines straight over: joining them only for
+        // annotate to re-split the same text was a full extra pass.
+        return annotateBranchTextureLoops(rewrittenLines);
     }
 
     /**
@@ -251,7 +253,14 @@ public final class FragmentRegisterPressurePass {
      * lines and performs a texture fetch.
      */
     static String annotateBranchTextureLoops(String glsl) {
-        String[] lines = glsl.split("\n", -1);
+        return annotateBranchTextureLoops(splitLines(glsl), glsl);
+    }
+
+    static String annotateBranchTextureLoops(String[] lines) {
+        return annotateBranchTextureLoops(lines, null);
+    }
+
+    private static String annotateBranchTextureLoops(String[] lines, String original) {
         String[] codeLines = stripCommentsPerLine(lines);
         List<Integer> markedIndices = new ArrayList<>();
 
@@ -285,7 +294,9 @@ public final class FragmentRegisterPressurePass {
         }
 
         if (markedIndices.isEmpty()) {
-            return glsl;
+            // The String form keeps returning its input identity; the array
+            // form (from apply) has no input string, so it joins once here.
+            return original != null ? original : String.join("\n", lines);
         }
 
         for (int idx : markedIndices) {
@@ -590,6 +601,35 @@ public final class FragmentRegisterPressurePass {
         }
         parts.add(s.substring(start));
         return parts;
+    }
+
+    /**
+     * Splits on {@code '\n'} exactly as {@code split("\n", -1)} did, trailing
+     * empty lines included. Batch benchmarking (seats 376-425) showed a
+     * count-then-cut charAt scan slower than the old split, whose single-char
+     * form takes a JDK fast path; this single indexOf pass rides the same
+     * vectorized search, presizing from an estimated line length and growing
+     * by doubling, so it beats the old split on normal shaders and on many
+     * tiny lines. Every other character, {@code '\r'} included, stays in its
+     * line exactly as before.
+     */
+    static String[] splitLines(String s) {
+        String[] lines = new String[Math.max(1, s.length() / 32)];
+        int count = 0;
+        int start = 0;
+        while (true) {
+            int at = s.indexOf('\n', start);
+            if (count == lines.length) {
+                lines = Arrays.copyOf(lines, lines.length * 2);
+            }
+            if (at < 0) {
+                lines[count++] = s.substring(start);
+                break;
+            }
+            lines[count++] = s.substring(start, at);
+            start = at + 1;
+        }
+        return count == lines.length ? lines : Arrays.copyOf(lines, count);
     }
 
     private static String leadingIdentifier(String s) {
