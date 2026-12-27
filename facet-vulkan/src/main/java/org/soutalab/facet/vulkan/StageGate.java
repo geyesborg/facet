@@ -245,8 +245,44 @@ public final class StageGate {
         if (value == null) {
             return false;
         }
-        String lowered = asciiTrim(value).toLowerCase(Locale.ROOT);
-        return "off".equals(lowered) || "false".equals(lowered);
+        int start = 0;
+        int end = value.length();
+        while (start < end && isAsciiWhitespace(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
+            end--;
+        }
+        for (int i = start; i < end; i++) {
+            if (value.charAt(i) > 0x7f) {
+                // A non-ASCII value keeps the original toLowerCase ruling
+                // whole, so any Unicode fold resolves exactly as before;
+                // an all-ASCII value folds letter by letter in place,
+                // which is all toLowerCase does to it, without
+                // materialising the trim substring or a lowered copy.
+                String lowered = asciiTrim(value).toLowerCase(Locale.ROOT);
+                return "off".equals(lowered) || "false".equals(lowered);
+            }
+        }
+        return equalsAsciiIgnoreCase(value, start, end, "off")
+                || equalsAsciiIgnoreCase(value, start, end, "false");
+    }
+
+    /** Whether the bounds spell the lower-case ASCII target, ASCII case ignored. */
+    private static boolean equalsAsciiIgnoreCase(String value, int start, int end, String target) {
+        if (end - start != target.length()) {
+            return false;
+        }
+        for (int i = 0; i < target.length(); i++) {
+            char c = value.charAt(start + i);
+            if (c >= 'A' && c <= 'Z') {
+                c = (char) (c + ('a' - 'A'));
+            }
+            if (c != target.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Trims ASCII whitespace only: a control or Unicode pad is not switch whitespace. */
