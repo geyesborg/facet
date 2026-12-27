@@ -171,6 +171,27 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final long[] barrierMaskScratch = new long[4];
 
     private final VulkanContext context;
+
+    /**
+     * Resolves a Vulkan blend factor against the device's dual-source capability.
+     * SRC1 factors are only legal in a pipeline when the device was created with
+     * {@code dualSrcBlend}; on any other device they degrade to ONE (the same
+     * fallback {@code DirectGlStateTracker.blendFactor}'s unknown arm uses) rather
+     * than tripping the feature VUIDs at pipeline creation.
+     */
+    static int blendFactorForDevice(int factor, boolean dualSrcBlendEnabled) {
+        if (dualSrcBlendEnabled) {
+            return factor;
+        }
+        return switch (factor) {
+            case org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC1_COLOR,
+                  org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR,
+                  org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC1_ALPHA,
+                  org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA ->
+                    org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE;
+            default -> factor;
+        };
+    }
     private final VkDevice device;
     private final VulkanTextureRegistry textures;
     private final TransientAttachmentSlab attachmentSlab;
@@ -2648,15 +2669,24 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     ExtendedFixedState.AttachmentBlend maskSource =
                             i < ext.perAttachmentBlend().size()
                                     ? ext.perAttachmentBlend().get(i) : null;
+                    boolean dualSource = this.context.dualSrcBlendEnabled();
+                    int srcRgb = blendFactorForDevice(
+                            perBuffer != null ? perBuffer.srcRgb() : ext.srcRgb(), dualSource);
+                    int dstRgb = blendFactorForDevice(
+                            perBuffer != null ? perBuffer.dstRgb() : ext.dstRgb(), dualSource);
+                    int srcAlpha = blendFactorForDevice(
+                            perBuffer != null ? perBuffer.srcAlpha() : ext.srcAlpha(), dualSource);
+                    int dstAlpha = blendFactorForDevice(
+                            perBuffer != null ? perBuffer.dstAlpha() : ext.dstAlpha(), dualSource);
                     attachment.get(i)
                             .blendEnable(perBuffer != null
                                     ? perBuffer.blendEnable() : key.blendEnabled())
-                            .srcColorBlendFactor(perBuffer != null ? perBuffer.srcRgb() : ext.srcRgb())
-                            .dstColorBlendFactor(perBuffer != null ? perBuffer.dstRgb() : ext.dstRgb())
+                            .srcColorBlendFactor(srcRgb)
+                            .dstColorBlendFactor(dstRgb)
                             .colorBlendOp(perBuffer != null
                                     ? perBuffer.equationRgb() : ext.blendEquationRgb())
-                            .srcAlphaBlendFactor(perBuffer != null ? perBuffer.srcAlpha() : ext.srcAlpha())
-                            .dstAlphaBlendFactor(perBuffer != null ? perBuffer.dstAlpha() : ext.dstAlpha())
+                            .srcAlphaBlendFactor(srcAlpha)
+                            .dstAlphaBlendFactor(dstAlpha)
                             .alphaBlendOp(perBuffer != null
                                     ? perBuffer.equationAlpha() : ext.blendEquationAlpha())
                             .colorWriteMask(maskSource != null
