@@ -18,17 +18,15 @@ import org.junit.jupiter.api.Test;
 // empties, limit -1 keeps them (so variable.float.foo. still refuses
 // by arity instead of aliasing foo), and Unicode whitespace stays
 // content on these sites, unlike asciiSplit's refusal.
+// Perf seat 411 (#1822): both helpers now scan in place instead
+// of running the compiled patterns' Matcher/list/regex split per
+// directive; the rows below pin the same rulings unchanged, and
+// the pattern-text pin is gone with the patterns.
 // Perf seat 396 (#1822): the texture. sampler name kept only the
 // first dot segment but split the whole name to read element 0;
 // firstDotSegment scans in place and must keep that ruling exactly,
 // including the all-dots name whose split is empty and threw.
 class ShaderPropertiesSplitPatternContractTest {
-
-    @Test
-    void patternsKeepTheInlineTexts() {
-        assertEquals("\\s+", ShaderProperties.WHITESPACE_SPLIT_PATTERN.pattern());
-        assertEquals("\\.", ShaderProperties.DOT_SPLIT_PATTERN.pattern());
-    }
 
     @Test
     void whitespaceSplitKeepsLimitZeroRuling() {
