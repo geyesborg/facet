@@ -48,8 +48,37 @@ public final class GLSMFramebuffer {
         firstClearPending = true;
     }
 
+    /**
+     * Whether {@code mode} names a buffer glDrawBuffer/glReadBuffer can
+     * select: GL_NONE, the default-framebuffer buffers, an auxiliary
+     * buffer, or one of the colour attachments Facet's framebuffer table
+     * holds (32 slots). The read seat's set is the draw seat's minus
+     * GL_LEFT/GL_RIGHT/GL_FRONT_AND_BACK, which name a pair and so cannot
+     * be read from. Anything else is GL_INVALID_ENUM.
+     */
+    private static boolean validBufferMode(int mode, boolean read) {
+        if (mode == GL11.GL_NONE
+                || (mode >= GL30.GL_COLOR_ATTACHMENT0 && mode < GL30.GL_COLOR_ATTACHMENT0 + 32)
+                || (mode >= 0x0409 && mode <= 0x040C)) { // GL_AUX0..GL_AUX3
+            return true;
+        }
+        if (mode < 0x0400 || mode > GL11.GL_FRONT_AND_BACK) {
+            return false;
+        }
+        return !read || (mode != 0x0406 && mode != 0x0407
+                && mode != GL11.GL_FRONT_AND_BACK);
+    }
+
     public static void glDrawBuffer(int mode) {
         rejectExitCapture();
+        // An undefined mode is GL_INVALID_ENUM with state unchanged.
+        // Recording it installed a value GL_DRAW_BUFFER then answered
+        // back, routed the bound framebuffer's draws to a buffer that
+        // does not exist, and replayed from any display list that
+        // recorded it.
+        if (!validBufferMode(mode, false)) {
+            return;
+        }
         final RecordMode recordMode = DisplayListManager.getRecordMode();
         if (recordMode != RecordMode.NONE) {
             DisplayListManager.recordDrawBuffer(mode);
@@ -100,6 +129,11 @@ public final class GLSMFramebuffer {
 
     public static void glReadBuffer(int mode) {
         rejectExitCapture();
+        // Same undefined-mode refusal as glDrawBuffer, with the read
+        // seat's narrower set (see validBufferMode).
+        if (!validBufferMode(mode, true)) {
+            return;
+        }
         final RecordMode recordMode = DisplayListManager.getRecordMode();
         if (recordMode != RecordMode.NONE) {
             DisplayListManager.recordReadBuffer(mode);
