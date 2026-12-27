@@ -22,8 +22,9 @@ import org.junit.jupiter.api.Test;
  * Every prepare resolved its record-reading pipeline through a boxed
  * {@code ConcurrentHashMap<Long, ?>} get in {@code ImmediateRecordsPipelines.facet$cachedPipeline},
  * allocating a {@code Long} per lookup for branch keys outside the cache. The twelve
- * branch-keyed family caches now key primitively through a small monitor-guarded fastutil
- * table (the prewarm compiler thread puts while the render thread gets). These tests pin the
+ * branch-keyed family caches now key primitively through an immutable snapshot table probed
+ * lock-free (the prewarm compiler thread puts while the render thread gets; writers rebuild
+ * the snapshot on the cold creation path). These tests pin the
  * exact meaning the boxed concurrent map gave: a miss answers null, a null pipeline is
  * refused, a racing second creation for one key replaces the first, extreme branch keys stay
  * distinct, census snapshots do not drain, teardown drain empties exactly once, and
@@ -93,8 +94,10 @@ class ImmediateRecordsPipelinesBranchCacheContractTest {
         }
         assertEquals(12, branchCaches);
         assertEquals(4, arrayTwinCaches);
-        Field table = branchCacheType().getDeclaredField("byBranchKey");
-        assertEquals("Long2ObjectOpenHashMap", table.getType().getSimpleName());
+        Field table = branchCacheType().getDeclaredField("snapshot");
+        assertEquals("Snapshot", table.getType().getSimpleName());
+        assertTrue(java.lang.reflect.Modifier.isVolatile(table.getModifiers()),
+                "the snapshot generation is published through a volatile field");
     }
 
     @Test
@@ -137,6 +140,22 @@ class ImmediateRecordsPipelinesBranchCacheContractTest {
         assertEquals(held, new HashSet<>(drain(cache)));
         assertTrue(drain(cache).isEmpty());
         assertNull(get(cache, 0L));
+    }
+
+    @Test
+    void snapshotGenerationIsWholeAndPutAfterDrainLands() throws Exception {
+        Object cache = newCache();
+        Object first = new Object();
+        Object second = new Object();
+        put(cache, 7L, first);
+        List<Object> generation = valuesSnapshot(cache);
+        put(cache, 7L, second);
+        assertEquals(List.of(first), generation, "an earlier census keeps its generation");
+        assertSame(second, get(cache, 7L));
+        assertEquals(List.of(second), drain(cache));
+        assertNull(get(cache, 7L));
+        put(cache, 7L, first);
+        assertSame(first, get(cache, 7L), "a put after teardown drain lands in the fresh cache");
     }
 
     @Test
