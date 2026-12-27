@@ -176,7 +176,11 @@ public final class GLSMLighting {
     }
 
     public static void glMaterial(int face, int pname, FloatBuffer params) {
-        if (!validMaterialFace(face)) {
+        // An undefined pname is GL_INVALID_ENUM with state unchanged, the
+        // same answer an invalid face gets: recording it made display-list
+        // replay re-run the dead call, and mod()/generation below moved on
+        // a call that changed nothing.
+        if (!validMaterialFace(face) || materialParamComponents(pname) == 0) {
             return;
         }
         // Consumers below read params relatively and more than one may run
@@ -213,7 +217,7 @@ public final class GLSMLighting {
     }
 
     public static void glMaterial(int face, int pname, IntBuffer params) {
-        if (!validMaterialFace(face)) {
+        if (!validMaterialFace(face) || materialParamComponents(pname) == 0) {
             return;
         }
         // Consumers below read params relatively and more than one may run
@@ -253,7 +257,10 @@ public final class GLSMLighting {
 
     public static void glMaterialf(int face, int pname, float val) {
         rejectExitCapture();
-        if (!validMaterialFace(face)) {
+        // It is only valid to call glMaterialf for the GL_SHININESS
+        // parameter; any other pname is GL_INVALID_ENUM, refused before
+        // recording so a display list never replays the dead call.
+        if (!validMaterialFace(face) || pname != GL11.GL_SHININESS) {
             return;
         }
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -262,10 +269,6 @@ public final class GLSMLighting {
             if (mode == RecordMode.COMPILE) {
                 return;
             }
-        }
-        if (pname != GL11.GL_SHININESS) {
-            // it is only valid to call glMaterialf for the GL_SHININESS parameter
-            return;
         }
 
         if (face == GL11.GL_FRONT) {
@@ -283,7 +286,7 @@ public final class GLSMLighting {
 
     public static void glLight(int light, int pname, FloatBuffer params) {
         rejectExitCapture();
-        if (!validLight(light)) {
+        if (!validLight(light) || lightParamComponents(pname) == 0) {
             return;
         }
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -313,7 +316,7 @@ public final class GLSMLighting {
 
     public static void glLight(int light, int pname, IntBuffer params) {
         rejectExitCapture();
-        if (!validLight(light)) {
+        if (!validLight(light) || lightParamComponents(pname) == 0) {
             return;
         }
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -344,7 +347,9 @@ public final class GLSMLighting {
 
     public static void glLightf(int light, int pname, float param) {
         rejectExitCapture();
-        if (!validLight(light)) {
+        // The scalar form only carries the 1-component pnames; a vector or
+        // undefined pname is GL_INVALID_ENUM, refused before recording.
+        if (!validLight(light) || lightParamComponents(pname) != 1) {
             return;
         }
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -369,7 +374,7 @@ public final class GLSMLighting {
 
     public static void glLighti(int light, int pname, int param) {
         rejectExitCapture();
-        if (!validLight(light)) {
+        if (!validLight(light) || lightParamComponents(pname) != 1) {
             return;
         }
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -395,6 +400,9 @@ public final class GLSMLighting {
 
     public static void glLightModel(int pname, FloatBuffer params) {
         rejectExitCapture();
+        if (lightModelParamComponents(pname) == 0) {
+            return;
+        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordLightModel(pname, params);
@@ -416,6 +424,9 @@ public final class GLSMLighting {
 
     public static void glLightModel(int pname, IntBuffer params) {
         rejectExitCapture();
+        if (lightModelParamComponents(pname) == 0) {
+            return;
+        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             final float[] floatParams = intParamsToFloats(params, pname == GL11.GL_LIGHT_MODEL_AMBIENT);
@@ -438,6 +449,9 @@ public final class GLSMLighting {
 
     public static void glLightModelf(int pname, float param) {
         rejectExitCapture();
+        if (lightModelParamComponents(pname) != 1) {
+            return;
+        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordLightModelf(pname, param);
@@ -461,6 +475,9 @@ public final class GLSMLighting {
 
     public static void glLightModeli(int pname, int param) {
         rejectExitCapture();
+        if (lightModelParamComponents(pname) != 1) {
+            return;
+        }
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordLightModeli(pname, param);
