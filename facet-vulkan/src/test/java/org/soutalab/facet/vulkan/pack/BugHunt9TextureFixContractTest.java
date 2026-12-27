@@ -166,10 +166,12 @@ class BugHunt9TextureFixContractTest {
                         PackTextures.rawShape(shortContent)),
                 "content shorter than the declared shape is refused");
 
-        CustomTextureData.RawData2D zeroWidth = raw2d(0, 64, 0,
-                InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE);
-        assertNull(PackTextures.rawUploadBytes(zeroWidth, PackTextures.rawShape(zeroWidth)),
-                "a non-positive dimension is refused");
+        // A non-positive dimension is now refused by name where the
+        // entry freezes, before it can reach the upload gates.
+        IllegalArgumentException zeroWidth = assertThrows(IllegalArgumentException.class,
+                () -> raw2d(0, 64, 0,
+                        InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE));
+        assertTrue(zeroWidth.getMessage().contains("sizeX"), zeroWidth.getMessage());
     }
 
     @Test
@@ -291,12 +293,13 @@ class BugHunt9TextureFixContractTest {
         assertTrue(swappedReason.contains("BGRA") && swappedReason.contains("RGBA"),
                 "component-order refusal names both formats: " + swappedReason);
 
-        CustomTextureData.RawData2D zeroWidth = raw2d(0, 64, 0,
-                InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE);
-        String zeroReason = (String) reason.invoke(null, zeroWidth,
-                PackTextures.rawShape(zeroWidth));
-        assertTrue(zeroReason.contains("positive") && zeroReason.contains("0x64x1"),
-                "dimension refusal names the shape: " + zeroReason);
+        // The dimension gate is unreachable through construction now:
+        // a zero width is refused by name where the entry freezes.
+        IllegalArgumentException zeroWidth = assertThrows(IllegalArgumentException.class,
+                () -> raw2d(0, 64, 0,
+                        InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE));
+        assertTrue(zeroWidth.getMessage().contains("sizeX must be positive: 0"),
+                zeroWidth.getMessage());
 
         CustomTextureData.RawData2D shortContent = raw2d(64, 64, 100,
                 InternalTextureFormat.RGBA8, PixelFormat.RGBA, PixelType.UNSIGNED_BYTE);
