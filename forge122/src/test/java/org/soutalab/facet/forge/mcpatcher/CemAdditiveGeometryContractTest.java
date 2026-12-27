@@ -401,7 +401,7 @@ class CemAdditiveGeometryContractTest {
     }
 
     @Test
-    void negativeFractionalBoxesWithSizeAddKeepSpatialSides() throws Exception {
+    void negativeFractionalBoxesWithSizeAddExpandOutward() throws Exception {
         String jem = """
                 { "textureSize": [64, 64],
                   "models": [ { "part": "head", "id": "hat", "attach": true,
@@ -413,6 +413,14 @@ class CemAdditiveGeometryContractTest {
                         { "coordinates": [0, 0, 0, -0.5, 1, 1], "sizeAdd": 0.5,
                           "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
                           "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] },
+                        { "coordinates": [0, 0, 0, -0.5, 1, 1], "sizeAdd": 0.25,
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] },
+                        { "coordinates": [0, 0, 0, -0.5, 1, 1], "sizeAdd": -0.125,
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
                           "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] }
                       ] } ] }
                 """;
@@ -422,32 +430,197 @@ class CemAdditiveGeometryContractTest {
         CemAdditiveGeometry.ensureAttached(model, program, parts(model));
         ModelRenderer hat = model.bipedHead.childModels.get(before);
 
-        // sizeAdd matches vanilla ModelBox: each side moves by sizeAdd
-        // (x - sizeAdd and x + width + sizeAdd), so a negative span crosses
-        // to the positive side once 2*sizeAdd exceeds |width|, and the
-        // spatial face sides stay put (east is always -x).
+        // sizeAdd expands the sorted authored interval outward
+        // (min - sizeAdd, max + sizeAdd), so a negative X dimension grows
+        // outward in both directions instead of folding inward.
         ModelBox crossed = hat.cubeList.get(0);
         assertBoxBounds(crossed, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0);
         TexturedQuad[] crossedQuads = quadsOf(crossed);
-        assertFaceBounds(crossedQuads, 0, -0.375, -0.375, -0.375,
+        assertFaceBounds(crossedQuads, 0, -0.875, -0.875, -0.875,
                 -0.375, 1.375, -0.375, 1.375);
-        assertFaceBounds(crossedQuads, 0, -0.125, -0.125, -0.125,
+        assertFaceBounds(crossedQuads, 0, 0.375, 0.375, 0.375,
                 -0.375, 1.375, -0.375, 1.375);
-        assertEquals(8.0f / 64.0f, minU(faceQuad(crossedQuads, 0, -0.375)), 1e-6f,
+        assertFaceBounds(crossedQuads, 2, -0.375, -0.875, 0.375,
+                -0.375, 1.375, -0.375, -0.375);
+        assertFaceBounds(crossedQuads, 2, 1.375, -0.875, 0.375,
+                -0.375, 1.375, 1.375, 1.375);
+        assertFaceBounds(crossedQuads, 1, -0.375, -0.875, 0.375,
+                -0.375, -0.375, -0.375, 1.375);
+        assertFaceBounds(crossedQuads, 1, 1.375, -0.875, 0.375,
+                1.375, 1.375, -0.375, 1.375);
+        assertEquals(8.0f / 64.0f, minU(faceQuad(crossedQuads, 0, -0.875)), 1e-6f,
                 "uvEast stays on the spatial -x face through a sizeAdd sign cross");
+        assertEquals(12.0f / 64.0f, minU(faceQuad(crossedQuads, 0, 0.375)), 1e-6f,
+                "uvWest stays on the spatial +x face");
+        assertEquals(0.0f, minU(faceQuad(crossedQuads, 2, -0.375)), 1e-6f,
+                "uvNorth stays on the spatial -z face");
+        assertEquals(4.0f / 64.0f, minU(faceQuad(crossedQuads, 2, 1.375)), 1e-6f,
+                "uvSouth stays on the spatial +z face");
+        assertEquals(16.0f / 64.0f, minU(faceQuad(crossedQuads, 1, -0.375)), 1e-6f,
+                "uvUp stays on the spatial -y face");
+        assertEquals(20.0f / 64.0f, minU(faceQuad(crossedQuads, 1, 1.375)), 1e-6f,
+                "uvDown stays on the spatial +y face");
+        assertLayerArrowSamplesStayInside(crossed);
 
-        // sizeAdd exactly canceling the base integer span must not degenerate
-        // the remap: the drawn box still spans [x + width, x].
+        // Larger sizeAdd keeps expanding symmetrically around the same
+        // midpoint: [-0.5, 0] becomes [-1.0, 0.5], not [x + width + s, x - s].
         ModelBox mirrored = hat.cubeList.get(1);
         assertBoxBounds(mirrored, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0);
         TexturedQuad[] mirroredQuads = quadsOf(mirrored);
-        assertFaceBounds(mirroredQuads, 0, -0.5, -0.5, -0.5, -0.5, 1.5, -0.5, 1.5);
-        assertFaceBounds(mirroredQuads, 0, 0.0, 0.0, 0.0, -0.5, 1.5, -0.5, 1.5);
-        assertEquals(8.0f / 64.0f, minU(faceQuad(mirroredQuads, 0, -0.5)), 1e-6f,
+        assertFaceBounds(mirroredQuads, 0, -1.0, -1.0, -1.0, -0.5, 1.5, -0.5, 1.5);
+        assertFaceBounds(mirroredQuads, 0, 0.5, 0.5, 0.5, -0.5, 1.5, -0.5, 1.5);
+        assertEquals(8.0f / 64.0f, minU(faceQuad(mirroredQuads, 0, -1.0)), 1e-6f,
                 "uvEast stays on the spatial -x face");
-        assertEquals(12.0f / 64.0f, minU(faceQuad(mirroredQuads, 0, 0.0)), 1e-6f,
+        assertEquals(12.0f / 64.0f, minU(faceQuad(mirroredQuads, 0, 0.5)), 1e-6f,
                 "uvWest stays on the spatial +x face");
         assertLayerArrowSamplesStayInside(mirrored);
+
+        // width -0.5 with sizeAdd 0.25 canceled to a zero span under the
+        // per-signed-side formula; the sorted interval now expands to
+        // [-0.75, 0.25] and all three axes stay non-degenerate.
+        ModelBox previouslyCanceled = hat.cubeList.get(2);
+        assertBoxBounds(previouslyCanceled, 0.0, -0.5, 0.0, 1.0, 0.0, 1.0);
+        TexturedQuad[] canceledQuads = quadsOf(previouslyCanceled);
+        assertFaceBounds(canceledQuads, 0, -0.75, -0.75, -0.75,
+                -0.25, 1.25, -0.25, 1.25);
+        assertFaceBounds(canceledQuads, 0, 0.25, 0.25, 0.25,
+                -0.25, 1.25, -0.25, 1.25);
+        assertFaceBounds(canceledQuads, 2, -0.25, -0.75, 0.25,
+                -0.25, 1.25, -0.25, -0.25);
+        assertFaceBounds(canceledQuads, 2, 1.25, -0.75, 0.25,
+                -0.25, 1.25, 1.25, 1.25);
+        assertLayerArrowSamplesStayInside(previouslyCanceled);
+
+        // Negative sizeAdd contracts the negative-dimension interval too;
+        // metadata falls back to the drawn bounds so LayerArrow samples stay
+        // inside the quads.
+        ModelBox contracted = hat.cubeList.get(3);
+        assertBoxBounds(contracted, -0.375, -0.125, 0.125, 0.875, 0.125, 0.875);
+        TexturedQuad[] contractedQuads = quadsOf(contracted);
+        assertFaceBounds(contractedQuads, 0, -0.375, -0.375, -0.375,
+                0.125, 0.875, 0.125, 0.875);
+        assertFaceBounds(contractedQuads, 0, -0.125, -0.125, -0.125,
+                0.125, 0.875, 0.125, 0.875);
+        assertFaceBounds(contractedQuads, 2, 0.125, -0.375, -0.125,
+                0.125, 0.875, 0.125, 0.125);
+        assertFaceBounds(contractedQuads, 2, 0.875, -0.375, -0.125,
+                0.125, 0.875, 0.875, 0.875);
+        assertEquals(8.0f / 64.0f, minU(faceQuad(contractedQuads, 0, -0.375)), 1e-6f,
+                "uvEast stays on the spatial -x face while contracting");
+        assertLayerArrowSamplesStayInside(contracted);
+    }
+
+    @Test
+    void negativeSizeAddContractsPositiveDimensionsAndMetadata() throws Exception {
+        String jem = """
+                { "textureSize": [64, 64],
+                  "models": [ { "part": "head", "id": "hat", "attach": true,
+                      "boxes": [
+                        { "coordinates": [0, 0, 0, 1, 1, 1], "sizeAdd": -0.25,
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] },
+                        { "coordinates": [0, 0, 0, 1, 1, 1], "sizeAdd": -0.5,
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] },
+                        { "coordinates": [0, 0, 0, 0.5, 0.5, 0.5], "sizeAdd": -0.25,
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] }
+                      ] } ] }
+                """;
+        CemProgram program = CemModelParser.parse("zombie", jem);
+        ModelZombie model = new ModelZombie();
+        int before = childCount(model.bipedHead);
+        CemAdditiveGeometry.ensureAttached(model, program, parts(model));
+        ModelRenderer hat = model.bipedHead.childModels.get(before);
+
+        // A negative sizeAdd shrinks every axis symmetrically around its
+        // midpoint; metadata follows the contracted quads, not the authored
+        // [0, 1] hull the quads no longer cover.
+        ModelBox contracted = hat.cubeList.get(0);
+        assertBoxBounds(contracted, 0.25, 0.75, 0.25, 0.75, 0.25, 0.75);
+        TexturedQuad[] contractedQuads = quadsOf(contracted);
+        assertFaceBounds(contractedQuads, 0, 0.25, 0.25, 0.25, 0.25, 0.75, 0.25, 0.75);
+        assertFaceBounds(contractedQuads, 0, 0.75, 0.75, 0.75, 0.25, 0.75, 0.25, 0.75);
+        assertFaceBounds(contractedQuads, 2, 0.25, 0.25, 0.75, 0.25, 0.75, 0.25, 0.25);
+        assertFaceBounds(contractedQuads, 2, 0.75, 0.25, 0.75, 0.25, 0.75, 0.75, 0.75);
+        assertFaceBounds(contractedQuads, 1, 0.25, 0.25, 0.75, 0.25, 0.25, 0.25, 0.75);
+        assertFaceBounds(contractedQuads, 1, 0.75, 0.25, 0.75, 0.75, 0.75, 0.25, 0.75);
+        assertEquals(8.0f / 64.0f, minU(faceQuad(contractedQuads, 0, 0.25)), 1e-6f,
+                "uvEast stays on the spatial -x face");
+        assertEquals(12.0f / 64.0f, minU(faceQuad(contractedQuads, 0, 0.75)), 1e-6f,
+                "uvWest stays on the spatial +x face");
+        assertEquals(0.0f, minU(faceQuad(contractedQuads, 2, 0.25)), 1e-6f,
+                "uvNorth stays on the spatial -z face");
+        assertEquals(4.0f / 64.0f, minU(faceQuad(contractedQuads, 2, 0.75)), 1e-6f,
+                "uvSouth stays on the spatial +z face");
+        assertEquals(16.0f / 64.0f, minU(faceQuad(contractedQuads, 1, 0.25)), 1e-6f,
+                "uvUp stays on the spatial -y face");
+        assertEquals(20.0f / 64.0f, minU(faceQuad(contractedQuads, 1, 0.75)), 1e-6f,
+                "uvDown stays on the spatial +y face");
+        assertLayerArrowSamplesStayInside(contracted);
+
+        // True zero-span cancellation: sizeAdd -0.5 cancels the unit authored
+        // span and sizeAdd -0.25 cancels the 0.5 span; every corner lies on
+        // the midpoint plane and metadata collapses onto that point.
+        ModelBox zeroSpan = hat.cubeList.get(1);
+        assertBoxBounds(zeroSpan, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5);
+        assertQuadsCollapseTo(zeroSpan, 0.5, 0.5, 0.5);
+        assertLayerArrowSamplesStayInside(zeroSpan);
+
+        ModelBox subUnitZeroSpan = hat.cubeList.get(2);
+        assertBoxBounds(subUnitZeroSpan, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25);
+        assertQuadsCollapseTo(subUnitZeroSpan, 0.25, 0.25, 0.25);
+        assertLayerArrowSamplesStayInside(subUnitZeroSpan);
+    }
+
+    @Test
+    void hugeFiniteSizeAddKeepsAuthoredExtent() throws Exception {
+        String jem = """
+                { "textureSize": [64, 64],
+                  "models": [ { "part": "head", "id": "hat", "attach": true,
+                      "boxes": [
+                        { "coordinates": [0, 0, 0, 0.5, 1, 1], "sizeAdd": 1e17,
+                          "uvNorth": [0, 0, 2, 2], "uvSouth": [4, 0, 6, 2],
+                          "uvEast": [8, 0, 10, 2], "uvWest": [12, 0, 14, 2],
+                          "uvUp": [16, 0, 18, 2], "uvDown": [20, 0, 22, 2] }
+                      ] } ] }
+                """;
+        CemProgram program = CemModelParser.parse("zombie", jem);
+        ModelZombie model = new ModelZombie();
+        int before = childCount(model.bipedHead);
+        CemAdditiveGeometry.ensureAttached(model, program, parts(model));
+        ModelRenderer hat = model.bipedHead.childModels.get(before);
+
+        // 1e17 in float is the exact double below; the expanded high side
+        // rounds back onto that value, but the box must still span the full
+        // [-side, side] on every axis instead of collapsing to a point or
+        // saturating the vanilla integer base span.
+        double side = 1e17f;
+        ModelBox huge = hat.cubeList.get(0);
+        assertBoxBounds(huge, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0);
+        TexturedQuad[] quads = quadsOf(huge);
+        assertFaceBounds(quads, 0, -side, -side, -side, -side, side, -side, side);
+        assertFaceBounds(quads, 0, side, side, side, -side, side, -side, side);
+        assertFaceBounds(quads, 2, -side, -side, side, -side, side, -side, -side);
+        assertFaceBounds(quads, 2, side, -side, side, -side, side, side, side);
+        assertFaceBounds(quads, 1, -side, -side, side, -side, -side, -side, side);
+        assertFaceBounds(quads, 1, side, -side, side, side, side, -side, side);
+        assertEquals(8.0f / 64.0f, minU(faceQuad(quads, 0, -side)), 1e-6f,
+                "uvEast stays on the spatial -x face");
+        assertEquals(12.0f / 64.0f, minU(faceQuad(quads, 0, side)), 1e-6f,
+                "uvWest stays on the spatial +x face");
+        assertEquals(0.0f, minU(faceQuad(quads, 2, -side)), 1e-6f,
+                "uvNorth stays on the spatial -z face");
+        assertEquals(4.0f / 64.0f, minU(faceQuad(quads, 2, side)), 1e-6f,
+                "uvSouth stays on the spatial +z face");
+        assertEquals(16.0f / 64.0f, minU(faceQuad(quads, 1, -side)), 1e-6f,
+                "uvUp stays on the spatial -y face");
+        assertEquals(20.0f / 64.0f, minU(faceQuad(quads, 1, side)), 1e-6f,
+                "uvDown stays on the spatial +y face");
+        assertLayerArrowSamplesStayInside(huge);
     }
 
     @Test
@@ -474,6 +647,17 @@ class CemAdditiveGeometryContractTest {
         assertFaceBounds(quads, 0, 4.0, 4.0, 4.0, 2.0, 4.0, 3.0, 4.0);
         assertFaceBounds(quads, 1, 2.0, 1.0, 4.0, 2.0, 2.0, 3.0, 4.0);
         assertFaceBounds(quads, 1, 4.0, 1.0, 4.0, 4.0, 4.0, 3.0, 4.0);
+    }
+
+    private static void assertQuadsCollapseTo(ModelBox box,
+            double x, double y, double z) throws Exception {
+        for (TexturedQuad quad : quadsOf(box)) {
+            for (PositionTextureVertex vertex : quad.vertexPositions) {
+                assertEquals(x, vertex.vector3D.x, 1e-9, "collapsed quad x");
+                assertEquals(y, vertex.vector3D.y, 1e-9, "collapsed quad y");
+                assertEquals(z, vertex.vector3D.z, 1e-9, "collapsed quad z");
+            }
+        }
     }
 
     /**
