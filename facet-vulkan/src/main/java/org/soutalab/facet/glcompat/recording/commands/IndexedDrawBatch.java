@@ -15,6 +15,8 @@ import org.soutalab.facet.glcompat.GLSMVertexInput;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.lwjgl.opengl.GL15;
 
+import java.util.Objects;
+
 /**
  * Shared GPU triple (VAO + VBO + EBO) backing every baked indexed draw of one
  * attrib-layout group in a compiled display list. Owned by the list; freed on delete.
@@ -32,7 +34,20 @@ public final class IndexedDrawBatch {
     private boolean deleted;
 
     public IndexedDrawBatch(AttribLayoutKey layout, int sharedVBO, int sharedEBO) {
-        this.layout = layout;
+        // bind() dereferences the layout only after generating and binding a
+        // VAO and binding the VBO, so a null layout died mid-bind with the
+        // fresh VAO left bound and unnamed; a zero or negative buffer name
+        // is the reserved no-buffer name (or no name at all), so bind()
+        // would point the attrib arrays at no buffer and delete() would
+        // silently skip freeing it. Refuse both where the triple is frozen.
+        // The sole production producer (IndexedDrawBatchBuilder) passes the
+        // group's layout key and fresh glGenBuffers names, so no real batch
+        // changes.
+        this.layout = Objects.requireNonNull(layout, "layout");
+        if (sharedVBO <= 0 || sharedEBO <= 0) {
+            throw new IllegalArgumentException("shared buffer names must be positive: vbo="
+                    + sharedVBO + " ebo=" + sharedEBO);
+        }
         this.sharedVBO = sharedVBO;
         this.sharedEBO = sharedEBO;
     }
