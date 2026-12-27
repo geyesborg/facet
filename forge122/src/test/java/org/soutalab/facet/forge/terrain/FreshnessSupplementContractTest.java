@@ -3,6 +3,7 @@ package org.soutalab.facet.forge.terrain;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.lang.foreign.Arena;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -15,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -256,6 +258,138 @@ class FreshnessSupplementContractTest {
             assertSame(pooled, again,
                     "the running build's buffers came back when its completion was refused");
             scheduler.releaseBuffers(again);
+        }
+    }
+
+    @Test
+    void staleBuildDoesNotStageIntoNewBackendAfterBackendChange() throws Exception {
+        try (Arena arena = Arena.ofConfined()) {
+            org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool poolA = stagingPool(arena, 0xA1L);
+            org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool poolB = stagingPool(arena, 0xB2L);
+            org.soutalab.facet.vulkan.FacetBackend backendA = new StagingBackend(poolA);
+            org.soutalab.facet.vulkan.FacetBackend backendB = new StagingBackend(poolB);
+            org.soutalab.facet.vulkan.FacetBackend previous =
+                    org.soutalab.facet.vulkan.FacetBackends.current();
+            org.soutalab.facet.vulkan.FacetBackends.install(backendA);
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            FacetTerrainDriver driver = new FacetTerrainDriver();
+            try (TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2)) {
+                java.util.function.Consumer<MeshBuffers> stager =
+                        driver.stagingConsumerForIssue(backendA, 0, 0);
+                CompletableFuture<MeshBuffers> build = scheduler.build(
+                        stoneSnapshot(), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                        () -> {
+                            entered.countDown();
+                            try {
+                                release.await(30, TimeUnit.SECONDS);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        },
+                        null, stager);
+                assertTrue(entered.await(30, TimeUnit.SECONDS));
+                org.soutalab.facet.vulkan.FacetBackends.install(backendB);
+                release.countDown();
+                MeshBuffers out = build.get(30, TimeUnit.SECONDS);
+                assertNull(out.stagedUpload(),
+                        "a build issued for backend A must not stage into backend B");
+                assertEquals(0L, poolA.acquireCount(), "backend A's pool is untouched after the switch");
+                assertEquals(0L, poolB.acquireCount(), "backend B's pool never sees the stale build");
+                scheduler.releaseBuffers(out);
+            } finally {
+                release.countDown();
+                org.soutalab.facet.vulkan.FacetBackends.install(previous);
+                poolA.close();
+                poolB.close();
+            }
+        }
+    }
+
+    @Test
+    void staleBuildDoesNotStageAfterGeometryEpochAdvancesOnSameBackend() throws Exception {
+        try (Arena arena = Arena.ofConfined()) {
+            org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool pool = stagingPool(arena, 0xC3L);
+            org.soutalab.facet.vulkan.FacetBackend backend = new StagingBackend(pool);
+            org.soutalab.facet.vulkan.FacetBackend previous =
+                    org.soutalab.facet.vulkan.FacetBackends.current();
+            org.soutalab.facet.vulkan.FacetBackends.install(backend);
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            FacetTerrainDriver driver = new FacetTerrainDriver();
+            try (TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2)) {
+                java.util.function.Consumer<MeshBuffers> stager =
+                        driver.stagingConsumerForIssue(backend, 0, 0);
+                CompletableFuture<MeshBuffers> build = scheduler.build(
+                        stoneSnapshot(), new SectionMesherTest.Stub(), MesherOptions.PACK_OFF,
+                        () -> {
+                            entered.countDown();
+                            try {
+                                release.await(30, TimeUnit.SECONDS);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        },
+                        null, stager);
+                assertTrue(entered.await(30, TimeUnit.SECONDS));
+                driver.reload();
+                release.countDown();
+                MeshBuffers out = build.get(30, TimeUnit.SECONDS);
+                assertNull(out.stagedUpload(),
+                        "a build issued before reload must not stage after the geometry epoch moves");
+                assertEquals(0L, pool.acquireCount(), "the reloaded epoch rejects the stale build");
+                scheduler.releaseBuffers(out);
+            } finally {
+                release.countDown();
+                org.soutalab.facet.vulkan.FacetBackends.install(previous);
+                pool.close();
+            }
+        }
+    }
+
+    private static org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool stagingPool(
+            Arena arena, long bufferHandle) {
+        return org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool.overMemory(
+                bufferHandle, arena.allocate(2L * 65536L, 8L), 65536L, 2, () -> {
+                });
+    }
+
+    private static WorldSectionSnapshot stoneSnapshot() {
+        WorldSectionSnapshot snap = new WorldSectionSnapshot();
+        snap.fill(0, 0, 0);
+        java.util.Arrays.fill(snap.skyLight(), (byte) 15);
+        snap.states()[WorldSectionSnapshot.index(8, 8, 8)] = 1;
+        return snap;
+    }
+
+    private static final class StagingBackend implements org.soutalab.facet.vulkan.FacetBackend {
+        private final org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool pool;
+
+        StagingBackend(org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool pool) {
+            this.pool = pool;
+        }
+
+        @Override
+        public String getName() {
+            return "staging-contract-test";
+        }
+
+        @Override
+        public void updateTimings() {
+        }
+
+        @Override
+        public String getTransferQueueDebugString() {
+            return "";
+        }
+
+        @Override
+        public void delete() {
+        }
+
+        @Override
+        public org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool facet$lane1StagingPool() {
+            return pool;
         }
     }
 

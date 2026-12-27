@@ -60,7 +60,9 @@ public final class StagingChunkPool implements AutoCloseable {
     private final long chunkBytes;
     private final StagingChunk[] chunks;
     private final Runnable closeAction;
-    private boolean closed;
+    private volatile boolean closed;
+    private boolean closeCompleted;
+    private int activeWriters;
     private long completedWatermark = Long.MIN_VALUE;
     private long acquireCount;
     private long exhaustionCount;
@@ -178,6 +180,11 @@ public final class StagingChunkPool implements AutoCloseable {
         return bufferHandle;
     }
 
+    /** Whether close has closed the pool to new acquisitions and writers. */
+    public boolean isClosed() {
+        return closed;
+    }
+
     /** Bytes in one chunk. */
     public long chunkBytes() {
         return chunkBytes;
@@ -212,11 +219,63 @@ public final class StagingChunkPool implements AutoCloseable {
     }
 
     /**
+     * Marks the start of a producer's write into a checked-out chunk. Close waits
+     * for every begun write to end before freeing the mapped backing buffer, so a
+     * worker's serializer never writes into an unmapped segment.
+     *
+     * @return false when the pool is already closing; the caller must not touch the chunk
+     */
+    public synchronized boolean beginWrite(StagingChunk chunk) {
+        if (chunk == null || chunk.pool() != this) {
+            throw new IllegalArgumentException("chunk does not belong to this pool");
+        }
+        if (closed) {
+            return false;
+        }
+        if (chunk.state != StagingChunk.State.CHECKED_OUT) {
+            throw new IllegalStateException("chunk " + chunk.index() + " write begun while "
+                    + chunk.state + "; only a checked-out chunk can be written");
+        }
+        activeWriters++;
+        return true;
+    }
+
+    /**
+     * Marks the end of a producer's write into a chunk. {@return whether the pool is
+     * still open; false means the close is waiting for this writer and will free the
+     * backing buffer as soon as it returns}
+     */
+    public synchronized boolean endWrite(StagingChunk chunk) {
+        if (chunk == null || chunk.pool() != this) {
+            throw new IllegalArgumentException("chunk does not belong to this pool");
+        }
+        if (activeWriters <= 0) {
+            throw new IllegalStateException("no active staging write to end");
+        }
+        activeWriters--;
+        if (activeWriters == 0) {
+            notifyAll();
+        }
+        return !closed;
+    }
+
+    /**
      * Returns a checked-out chunk whose copies were never recorded (a dropped build,
-     * a refused upload): immediately reusable, because nothing has read it.
+     * a refused upload): immediately reusable, because nothing has read it. After close
+     * the backing mapping is already gone, so a late drop from an abandoned build is a
+     * bookkeeping no-op instead of touching freed memory.
      */
     public synchronized void releaseUnused(StagingChunk chunk) {
-        requireOwned(chunk);
+        if (chunk == null || chunk.pool() != this) {
+            throw new IllegalArgumentException("chunk does not belong to this pool");
+        }
+        if (closed) {
+            if (chunk.state == StagingChunk.State.CHECKED_OUT) {
+                chunk.state = StagingChunk.State.FREE;
+                releaseUnusedCount++;
+            }
+            return;
+        }
         if (chunk.state != StagingChunk.State.CHECKED_OUT) {
             throw new IllegalStateException("chunk " + chunk.index() + " released unused while "
                     + chunk.state + "; only a checked-out chunk can come back this way");
@@ -232,7 +291,14 @@ public final class StagingChunkPool implements AutoCloseable {
      * overwrite bytes the GPU is still copying out of).
      */
     public synchronized void retire(StagingChunk chunk, long stamp) {
-        requireOwned(chunk);
+        if (chunk == null || chunk.pool() != this) {
+            throw new IllegalArgumentException("chunk does not belong to this pool");
+        }
+        if (closed) {
+            // The pool has been torn down and its mapping freed; a late GPU retirement
+            // has nothing left to protect and must not fail the teardown callback.
+            return;
+        }
         if (chunk.state != StagingChunk.State.CHECKED_OUT) {
             throw new IllegalStateException("chunk " + chunk.index() + " retired while "
                     + chunk.state + "; only a checked-out chunk can retire");
@@ -259,15 +325,6 @@ public final class StagingChunkPool implements AutoCloseable {
             if (chunk.state == StagingChunk.State.RETIRED && chunk.retireStamp <= completedWatermark) {
                 chunk.state = StagingChunk.State.FREE;
             }
-        }
-    }
-
-    private void requireOwned(StagingChunk chunk) {
-        if (chunk == null || chunk.pool() != this) {
-            throw new IllegalArgumentException("chunk does not belong to this pool");
-        }
-        if (closed) {
-            throw new IllegalStateException("staging chunk pool is closed");
         }
     }
 
@@ -316,13 +373,43 @@ public final class StagingChunkPool implements AutoCloseable {
      * closes the slab spaces this pool feeds).
      */
     @Override
-    public synchronized void close() {
-        if (closed) {
-            return;
+    public void close() {
+        boolean interrupted = false;
+        synchronized (this) {
+            if (closed) {
+                while (!closeCompleted) {
+                    try {
+                        wait();
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                return;
+            }
+            closed = true;
+            while (activeWriters > 0) {
+                try {
+                    wait();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
         }
-        closed = true;
-        if (closeAction != null) {
-            closeAction.run();
+        try {
+            if (closeAction != null) {
+                closeAction.run();
+            }
+        } finally {
+            synchronized (this) {
+                closeCompleted = true;
+                notifyAll();
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 }

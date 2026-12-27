@@ -114,80 +114,100 @@ final class ZeroCopyStaging {
             OVERSIZED.incrementAndGet();
             return false;
         }
-
-        MemorySegment segment = chunk.segment();
-        long[] axisRunOffsets = new long[TerrainSectionStore.LAYER_COUNT];
-        long[] generalRunOffsets = new long[TerrainSectionStore.LAYER_COUNT];
-        long[] lightRunOffsets = new long[TerrainSectionStore.LAYER_COUNT * 2];
-        // Writes address the chunk's own segment (local, from 0); the descriptor
-        // records absolute VkBuffer offsets (the chunk's base plus the local run).
-        long base = chunk.offset();
-        long cursor = 0L;
-        for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
-            axisRunOffsets[layer] = base + cursor;
-            if (axisCounts[layer] > 0) {
-                MemorySegment.copy(buffers.axisWords(layer), 0, segment, ValueLayout.JAVA_INT,
-                        cursor, axisCounts[layer] * 4);
-            }
-            cursor += axisRunLength(layer, axisCounts);
-        }
-        for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
-            generalRunOffsets[layer] = base + cursor;
-            if (generalCounts[layer] > 0) {
-                MemorySegment.copy(buffers.generalWords(layer), 0, segment, ValueLayout.JAVA_INT,
-                        cursor, generalCounts[layer] * GeneralQuad.WORD_COUNT);
-            }
-            cursor += generalRunLength(layer, generalCounts);
-        }
-        for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
-            lightRunOffsets[layer] = base + cursor;
-            if (axisCounts[layer] > 0) {
-                MemorySegment.copy(buffers.axisLightArray(layer), 0, segment, ValueLayout.JAVA_INT,
-                        cursor, axisCounts[layer] * 2);
-            }
-            cursor += axisLightRunLength(layer, axisCounts);
-        }
-        for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
-            int run = TerrainSectionStore.LAYER_COUNT + layer;
-            lightRunOffsets[run] = base + cursor;
-            if (generalCounts[layer] > 0) {
-                MemorySegment.copy(buffers.generalLightArray(layer), 0, segment, ValueLayout.JAVA_INT,
-                        cursor, generalCounts[layer] * 2);
-            }
-            cursor += generalLightRunLength(layer, generalCounts);
-        }
-        long auxRunOffset = -1L;
-        if (auxBytes > 0L) {
-            auxRunOffset = base + cursor;
-            MemorySegment.copy(auxColumn, 0, segment, ValueLayout.JAVA_SHORT, cursor, auxColumn.length);
-            // The store's copies move the padded length; the pad tail is zeroes,
-            // where the legacy path's tail was whatever its staging chunk held.
-            for (long pad = auxBytes; pad < auxPaddedBytes; pad++) {
-                segment.set(ValueLayout.JAVA_BYTE, cursor + pad, (byte) 0);
-            }
-            cursor += auxPaddedBytes;
-        }
-        long midRunOffset = -1L;
-        if (midBytes > 0L) {
-            midRunOffset = base + cursor;
-            MemorySegment.copy(midColumn, 0, segment, ValueLayout.JAVA_FLOAT, cursor, midColumn.length);
-            cursor += midBytes;
-        }
-        long midBlockRunOffset = -1L;
-        if (midBlockBytes > 0L) {
-            midBlockRunOffset = base + cursor;
-            MemorySegment.copy(midBlockColumn, 0, segment, ValueLayout.JAVA_INT, cursor,
-                    midBlockColumn.length);
-            cursor += midBlockBytes;
+        if (!pool.beginWrite(chunk)) {
+            // Close won the race between acquire and the write: leave the closed
+            // mapping alone and let the build take the legacy raw path.
+            pool.releaseUnused(chunk);
+            return false;
         }
 
-        buffers.setStagedUpload(new StagedSectionUpload(chunk, axisCounts, generalCounts,
-                axisRunOffsets, generalRunOffsets, lightRunOffsets,
-                auxRunOffset, auxBytes > 0L ? (int) auxPaddedBytes : 0,
-                midRunOffset, midBlockRunOffset,
-                auxColumn, midColumn, midBlockColumn,
-                buffers.translucentMeta(), buffers.preparedFaceCounts().clone(),
-                buffers.sectionFlags()));
+        StagedSectionUpload staged;
+        try {
+            MemorySegment segment = chunk.segment();
+            long[] axisRunOffsets = new long[TerrainSectionStore.LAYER_COUNT];
+            long[] generalRunOffsets = new long[TerrainSectionStore.LAYER_COUNT];
+            long[] lightRunOffsets = new long[TerrainSectionStore.LAYER_COUNT * 2];
+            // Writes address the chunk's own segment (local, from 0); the descriptor
+            // records absolute VkBuffer offsets (the chunk's base plus the local run).
+            long base = chunk.offset();
+            long cursor = 0L;
+            for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
+                axisRunOffsets[layer] = base + cursor;
+                if (axisCounts[layer] > 0) {
+                    MemorySegment.copy(buffers.axisWords(layer), 0, segment, ValueLayout.JAVA_INT,
+                            cursor, axisCounts[layer] * 4);
+                }
+                cursor += axisRunLength(layer, axisCounts);
+            }
+            for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
+                generalRunOffsets[layer] = base + cursor;
+                if (generalCounts[layer] > 0) {
+                    MemorySegment.copy(buffers.generalWords(layer), 0, segment, ValueLayout.JAVA_INT,
+                            cursor, generalCounts[layer] * GeneralQuad.WORD_COUNT);
+                }
+                cursor += generalRunLength(layer, generalCounts);
+            }
+            for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
+                lightRunOffsets[layer] = base + cursor;
+                if (axisCounts[layer] > 0) {
+                    MemorySegment.copy(buffers.axisLightArray(layer), 0, segment, ValueLayout.JAVA_INT,
+                            cursor, axisCounts[layer] * 2);
+                }
+                cursor += axisLightRunLength(layer, axisCounts);
+            }
+            for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
+                int run = TerrainSectionStore.LAYER_COUNT + layer;
+                lightRunOffsets[run] = base + cursor;
+                if (generalCounts[layer] > 0) {
+                    MemorySegment.copy(buffers.generalLightArray(layer), 0, segment, ValueLayout.JAVA_INT,
+                            cursor, generalCounts[layer] * 2);
+                }
+                cursor += generalLightRunLength(layer, generalCounts);
+            }
+            long auxRunOffset = -1L;
+            if (auxBytes > 0L) {
+                auxRunOffset = base + cursor;
+                MemorySegment.copy(auxColumn, 0, segment, ValueLayout.JAVA_SHORT, cursor, auxColumn.length);
+                // The store's copies move the padded length; the pad tail is zeroes,
+                // where the legacy path's tail was whatever its staging chunk held.
+                for (long pad = auxBytes; pad < auxPaddedBytes; pad++) {
+                    segment.set(ValueLayout.JAVA_BYTE, cursor + pad, (byte) 0);
+                }
+                cursor += auxPaddedBytes;
+            }
+            long midRunOffset = -1L;
+            if (midBytes > 0L) {
+                midRunOffset = base + cursor;
+                MemorySegment.copy(midColumn, 0, segment, ValueLayout.JAVA_FLOAT, cursor, midColumn.length);
+                cursor += midBytes;
+            }
+            long midBlockRunOffset = -1L;
+            if (midBlockBytes > 0L) {
+                midBlockRunOffset = base + cursor;
+                MemorySegment.copy(midBlockColumn, 0, segment, ValueLayout.JAVA_INT, cursor,
+                        midBlockColumn.length);
+                cursor += midBlockBytes;
+            }
+
+            staged = new StagedSectionUpload(chunk, axisCounts, generalCounts,
+                    axisRunOffsets, generalRunOffsets, lightRunOffsets,
+                    auxRunOffset, auxBytes > 0L ? (int) auxPaddedBytes : 0,
+                    midRunOffset, midBlockRunOffset,
+                    auxColumn, midColumn, midBlockColumn,
+                    buffers.translucentMeta(), buffers.preparedFaceCounts().clone(),
+                    buffers.sectionFlags());
+        } catch (RuntimeException | Error failure) {
+            pool.endWrite(chunk);
+            pool.releaseUnused(chunk);
+            throw failure;
+        }
+        if (!pool.endWrite(chunk)) {
+            // The pool closed while this writer was active; its backing buffer is
+            // gone as soon as endWrite returns, so the build stays unstaged.
+            pool.releaseUnused(chunk);
+            return false;
+        }
+        buffers.setStagedUpload(staged);
         STAGED.incrementAndGet();
         return true;
     }

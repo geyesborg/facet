@@ -225,7 +225,13 @@ public final class FacetTerrainDriver {
     private ForgeBlockFaceData faceData;
     private AtlasSpriteIndex spriteIndex;
     /** Face-data build generation (R-125 instruments 1 and 4): 0 until the first build. */
-    private int faceDataGeneration;
+    private volatile int faceDataGeneration;
+    /**
+     * Monotonic world/atlas epoch stamped into each build's issue-time staging
+     * context. A worker that outlives a world switch or reload sees a changed epoch
+     * and leaves its buffers on the raw path instead of staging into a newer pool.
+     */
+    private volatile long geometryEpoch;
     private int pushedTextureCellCount = -1;
     private FluidloggedProbe fluids;
     /** LittleTiles form-A seat: inert (one cached boolean per call site) when LT is absent. */
@@ -991,6 +997,8 @@ public final class FacetTerrainDriver {
         if (this.world == world) {
             return;
         }
+        // Any build issued for the old world must not stage into the new world's pool.
+        geometryEpoch++;
         // Drop caches retaining or deriving from the old world before new-world lookups seed.
         FacetWorldCaches.resetWorldState();
         printWorldSetCensus();
@@ -1070,8 +1078,8 @@ public final class FacetTerrainDriver {
     private void retireSchedulerIfThreadsChanged() {
         if (scheduler != null && scheduler.meshThreads() != resolvedMeshThreads()) {
             // The settings' thread count changed since this scheduler was built: retire
-            // it (in-flight builds finish on the old pools) so the next build recreates
-            // it at the new size in ensureBuildSide.
+            // it (close drains every in-flight build on the old pools before returning)
+            // so no old worker is still running when the next scheduler takes over.
             scheduler.close();
             scheduler = null;
         }
@@ -1089,6 +1097,7 @@ public final class FacetTerrainDriver {
 
     /** Resource reload: the atlas changed, so every resident section is stale. */
     public void reload() {
+        geometryEpoch++;
         if (org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled()) {
             setupStats.noteTerrainUpdateAll();
         }
@@ -1465,25 +1474,6 @@ public final class FacetTerrainDriver {
                     ? new TerrainBuildScheduler(resolvedMeshThreads())
                     : new TerrainBuildScheduler();
             fluids = FluidloggedProbe.resolve();
-            if (ZERO_COPY_STAGING) {
-                // Final-form Step 5: stage each finished build into the backend's
-                // chunk pool on the mesh worker itself. The pool is asked per build
-                // (the backend seat may not exist yet when the first builds run);
-                // no pool, no staging - the build travels the raw path.
-                scheduler.setBuildStager(buffers -> {
-                    if (LittleTilesTerrainAdapter.present()) {
-                        // The drain appends LittleTiles geometry after staging
-                        // would have frozen the bytes; those builds stay raw.
-                        return;
-                    }
-                    FacetBackend backend = FacetBackends.current();
-                    org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool pool =
-                            backend == null ? null : backend.facet$lane1StagingPool();
-                    if (pool != null) {
-                        ZeroCopyStaging.tryStage(buffers, pool);
-                    }
-                });
-            }
         }
         if (faceData != null && faceDataPackSettings != configuredPackBlockSettings) {
             // The pack changed under a built table (diagnosis T1-2f): the mc_Entity
@@ -3014,6 +3004,12 @@ public final class FacetTerrainDriver {
             final WorldSectionSnapshot capturedSnapshot = snapshot;
             final ForgeBlockFaceData capturedFaceData = faceData;
             final TerrainBuildScheduler buildScheduler = scheduler;
+            final FacetBackend issueBackend = FacetBackends.current();
+            final int issueFaceGeneration = faceDataGeneration;
+            final long issueGeometryEpoch = geometryEpoch;
+            final Consumer<MeshBuffers> issueStager = ZERO_COPY_STAGING
+                    ? stagingConsumerForIssue(issueBackend, issueFaceGeneration, issueGeometryEpoch)
+                    : null;
             final Runnable releaseBuildResources = () -> {
                 buildScheduler.releaseSnapshot(capturedSnapshot);
                 if (capturedRaw != null) {
@@ -3032,10 +3028,10 @@ public final class FacetTerrainDriver {
                                 rawFpBox[0] = ForgeSectionScanner.computeRawFingerprint(capturedRaw);
                                 ForgeSectionScanner.unpackRaw(capturedRaw, capturedSnapshot, capturedFaceData);
                             },
-                            releaseBuildResources);
+                            releaseBuildResources, issueStager);
                 } else {
                     future = buildScheduler.build(capturedSnapshot, capturedFaceData, buildOptions(),
-                            null, releaseBuildResources);
+                            null, releaseBuildResources, issueStager);
                 }
             } finally {
                 org.soutalab.facet.vulkan.FramePassTimings.end("stBuildIssue");
@@ -3298,6 +3294,35 @@ public final class FacetTerrainDriver {
             markDirty(k);
         }
         return true;
+    }
+
+    /**
+     * The issue-time staging hook (final-form Step 5): captures the backend and the
+     * geometry generation a build was issued against, and stages only while that
+     * exact backend is still current and neither generation has moved. A stale
+     * build returns without touching any pool, so it travels the raw path (or is
+     * dropped by the drain) instead of writing into a successor backend's pool.
+     */
+    Consumer<MeshBuffers> stagingConsumerForIssue(
+            FacetBackend issuedBackend, int issuedFaceGeneration, long issuedGeometryEpoch) {
+        return buffers -> {
+            if (issuedBackend == null
+                    || FacetBackends.current() != issuedBackend
+                    || faceDataGeneration != issuedFaceGeneration
+                    || geometryEpoch != issuedGeometryEpoch) {
+                return;
+            }
+            if (LittleTilesTerrainAdapter.present()) {
+                // The drain appends LittleTiles geometry after staging would have
+                // frozen the bytes; those builds stay raw.
+                return;
+            }
+            org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool pool =
+                    issuedBackend.facet$lane1StagingPool();
+            if (pool != null && !pool.isClosed()) {
+                ZeroCopyStaging.tryStage(buffers, pool);
+            }
+        };
     }
 
     /**

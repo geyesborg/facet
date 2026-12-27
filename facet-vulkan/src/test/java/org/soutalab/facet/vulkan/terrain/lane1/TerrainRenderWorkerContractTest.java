@@ -5,6 +5,7 @@ import org.soutalab.facet.core.shader.TerrainPassKind;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -141,6 +142,127 @@ final class TerrainRenderWorkerContractTest {
                 }
             }
         }
+    }
+
+    @Test
+    void closeDrainsQueuedTicketsAndWaitsForActiveRecording() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch closeReturned = new CountDownLatch(1);
+        AtomicInteger recorded = new AtomicInteger();
+        AtomicInteger backendClosed = new AtomicInteger();
+        AtomicReference<Throwable> closeFailure = new AtomicReference<>();
+        TerrainRenderWorker.RecorderBackend backend = new TerrainRenderWorker.RecorderBackend() {
+            @Override
+            public long recordSecondary(TerrainWorkerPacket pkt) {
+                recorded.incrementAndGet();
+                if (pkt.frameId == 100L) {
+                    entered.countDown();
+                    try {
+                        release.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return 1000L + pkt.frameId;
+            }
+
+            @Override
+            public void close() {
+                backendClosed.incrementAndGet();
+            }
+        };
+        TerrainRenderWorker worker = new TerrainRenderWorker(backend, "Test-Close-Worker");
+        Thread closer = new Thread(() -> {
+            try {
+                worker.close();
+            } catch (Throwable t) {
+                closeFailure.set(t);
+            } finally {
+                closeReturned.countDown();
+            }
+        }, "Test-Close-Caller");
+        try {
+            TerrainRenderWorker.Ticket first = worker.submit(samplePacket(100L, 0, 1));
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "worker entered the blocking record");
+            TerrainRenderWorker.Ticket second = worker.submit(samplePacket(101L, 1, 1));
+            closer.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!worker.isClosing() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertTrue(worker.isClosing(), "close stopped accepting submissions");
+            assertFalse(closeReturned.await(200, TimeUnit.MILLISECONDS),
+                    "close must not return while the recorder is active");
+            assertEquals(0, backendClosed.get(),
+                    "backend resources stay live while recording");
+            assertFalse(second.isDone(), "the queued ticket is still pending");
+
+            release.countDown();
+            assertTrue(closeReturned.await(30, TimeUnit.SECONDS),
+                    "close returns only after draining the worker");
+            closer.join(30_000L);
+            assertTrue(closeFailure.get() == null, "close failed: " + closeFailure.get());
+            assertTrue(first.isDone(), "active ticket completed");
+            assertTrue(second.isDone(), "queued ticket drained before close returned");
+            assertTrue(second.await().succeeded(), "queued ticket recorded successfully");
+            assertEquals(101L, second.await().frameId());
+            assertEquals(2, recorded.get(), "both tickets were recorded");
+            assertEquals(1, backendClosed.get(), "backend closed once the worker exited");
+        } finally {
+            release.countDown();
+            closer.join(30_000L);
+            if (worker.isClosing()) {
+                worker.close(2000L);
+            } else {
+                worker.close();
+            }
+        }
+    }
+
+    @Test
+    void closeTimesOutAndPoisonsBlockedRecordingWithoutClosingResources() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger backendClosed = new AtomicInteger();
+        TerrainRenderWorker.RecorderBackend backend = new TerrainRenderWorker.RecorderBackend() {
+            @Override
+            public long recordSecondary(TerrainWorkerPacket pkt) {
+                entered.countDown();
+                try {
+                    release.await(30, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return 1000L + pkt.frameId;
+            }
+
+            @Override
+            public void close() {
+                backendClosed.incrementAndGet();
+            }
+        };
+        TerrainRenderWorker worker = new TerrainRenderWorker(backend, "Test-Timeout-Worker");
+        try {
+            TerrainRenderWorker.Ticket active = worker.submit(samplePacket(200L, 0, 1));
+            assertTrue(entered.await(30, TimeUnit.SECONDS), "worker entered the blocking record");
+            TerrainRenderWorker.Ticket queued = worker.submit(samplePacket(201L, 1, 1));
+            assertFalse(worker.close(50L), "blocked worker times out instead of claiming drained");
+            assertTrue(worker.isPoisoned(), "timed-out close poisons the worker");
+            assertEquals(0, backendClosed.get(),
+                    "timed-out close must not let resources be destroyed");
+            TerrainRenderWorker.Completion activeResult = active.await();
+            TerrainRenderWorker.Completion queuedResult = queued.await();
+            assertFalse(activeResult.succeeded(), "active ticket fails on poison");
+            assertFalse(queuedResult.succeeded(), "queued ticket fails on poison");
+            assertNotNull(activeResult.error());
+            assertTrue(activeResult.error() instanceof TerrainRenderWorker.CloseTimeoutException,
+                    "poison carries the close timeout: " + activeResult.error());
+        } finally {
+            release.countDown();
+            assertTrue(worker.close(2000L), "worker exits after the blocked recorder releases");
+        }
+        assertEquals(1, backendClosed.get(), "backend closes when the poisoned worker exits");
     }
 
     @Test

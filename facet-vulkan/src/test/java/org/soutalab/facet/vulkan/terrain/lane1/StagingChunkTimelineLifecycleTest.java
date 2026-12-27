@@ -4,8 +4,11 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -149,6 +152,34 @@ class StagingChunkTimelineLifecycleTest {
             assertEquals(1, pool.inUseCount(), "29 still does not cover the stamp 30");
             pool.collectCompleted(30L);
             assertEquals(0, pool.inUseCount());
+        }
+    }
+
+    @Test
+    void closeWaitsForActiveWriterBeforeFreeingTheMapping() throws Exception {
+        try (Arena arena = Arena.ofConfined()) {
+            CountDownLatch closeRan = new CountDownLatch(1);
+            MemorySegment mapped = arena.allocate(4096L, 8L);
+            StagingChunkPool pool = StagingChunkPool.overMemory(0x5EC1L, mapped, 4096L, 1,
+                    closeRan::countDown);
+            StagingChunk chunk = pool.acquire();
+            assertNotNull(chunk);
+            assertTrue(pool.beginWrite(chunk), "the producer starts a write lease");
+            Thread closer = new Thread(pool::close, "Test-StagingPool-Closer");
+            closer.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!pool.isClosed() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertTrue(pool.isClosed(), "close starts closing the pool");
+            assertFalse(closeRan.await(150, TimeUnit.MILLISECONDS),
+                    "close must not free the mapping while a writer is active");
+            assertFalse(pool.endWrite(chunk), "endWrite reports the pool closed");
+            assertTrue(closeRan.await(30, TimeUnit.SECONDS),
+                    "close frees the mapping once the writer ends");
+            closer.join(30_000L);
+            pool.releaseUnused(chunk);
+            assertNull(pool.acquire(), "a closed pool refuses new acquisitions");
         }
     }
 
