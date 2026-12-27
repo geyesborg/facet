@@ -497,18 +497,41 @@ public final class ProgramBinaryCache {
                 LOGGER.warn("No folder marker for {} in {}; nothing to forget", folder, layer);
                 return;
             }
-            for (String line : body.split("\n")) {
-                if (line.isEmpty()) continue;
+            forEachFolderMarkerLine(body, line -> {
                 final ShaderDiskCache.Key entry;
                 try {
                     entry = ShaderDiskCache.Key.fromHex(layer, line);
                 } catch (IllegalArgumentException e) {
                     LOGGER.warn("Folder marker for {} lists a malformed digest {}", folder, line, e);
-                    continue;
+                    return;
                 }
                 ShaderDiskCache.remove(entry);
-            }
+            });
             ShaderDiskCache.remove(marker);
+        }
+    }
+
+    /**
+     * Hands each non-empty line of a folder-marker body to {@code action},
+     * in order, reading the lines from bounds. This replaces
+     * {@code body.split("\n")} plus an empty-line skip, which compiled the
+     * newline pattern and allocated the segment array and every line up
+     * front on each folder forget. The rulings are the split's exactly:
+     * lines are the text between newlines, empty lines (leading, doubled,
+     * or trailing) are skipped, a carriage return stays attached to its
+     * line, and only the lines handed over are materialised.
+     * Package-visible so the contract test can drive it.
+     */
+    static void forEachFolderMarkerLine(String body,
+                                        java.util.function.Consumer<String> action) {
+        int start = 0;
+        for (int i = 0; i <= body.length(); i++) {
+            if (i == body.length() || body.charAt(i) == '\n') {
+                if (i > start) {
+                    action.accept(body.substring(start, i));
+                }
+                start = i + 1;
+            }
         }
     }
 
