@@ -79,14 +79,23 @@ public final class CemSmoother {
             return entry.valueLast;
         }
         dt = Math.min(dt, MAX_DT_SECONDS);
-        float delta = target - entry.valueLast;
-        float fadeSec = delta >= 0.0f ? upSec : downSec;
+        // Widen before subtracting: both ends are finite (a non-finite
+        // target answered above, and only finite values are stored), but
+        // their float difference can still overflow - a swing from
+        // -3e38 to 3e38 is a 6e38 gap - and the entry then stored
+        // Infinity and answered NaN on every later step, because
+        // target - Infinity is -Infinity and Infinity + -Infinity is
+        // NaN. In double the gap and the eased step are exact enough
+        // that the result stays between the stored value and the
+        // target, so the cast back to float is always finite.
+        double delta = (double) target - entry.valueLast;
+        float fadeSec = delta >= 0.0 ? upSec : downSec;
         if (!(fadeSec > 0.0f) || !Float.isFinite(fadeSec)) {
             entry.valueLast = target;
             return target;
         }
-        float alpha = (float) (dt / (dt + fadeSec));
-        entry.valueLast = entry.valueLast + delta * alpha;
+        double alpha = dt / (dt + fadeSec);
+        entry.valueLast = (float) (entry.valueLast + delta * alpha);
         return entry.valueLast;
     }
 
