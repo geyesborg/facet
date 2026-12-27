@@ -74,6 +74,13 @@ public class FeedbackManager {
     }
 
     public static int glRenderMode(int mode) {
+        // Only GL_RENDER, GL_SELECT and GL_FEEDBACK are defined; anything else is
+        // GL_INVALID_ENUM and must leave the current mode (and the feedback count
+        // collected in it) untouched, so the GL_RENDER_MODE query never answers a
+        // refused mode back.
+        if (mode != GL11.GL_RENDER && mode != GL11.GL_SELECT && mode != GL11.GL_FEEDBACK) {
+            return 0;
+        }
         int result = switch (renderMode) {
             case GL11.GL_FEEDBACK -> (feedbackCount > feedbackBufferSize) ? -1 : feedbackCount;
             case GL11.GL_RENDER, GL11.GL_SELECT -> 0;
