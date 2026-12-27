@@ -453,7 +453,8 @@ public class IdMap {
     }
 
     static List<String> parseIdentifierList(String value, String fileName, String key) {
-        if (value.indexOf('"') == -1 && value.indexOf('[') == -1) {
+        boolean hasQuote = value.indexOf('"') != -1;
+        if (!hasQuote && value.indexOf('[') == -1) {
             // The old reading split on \s+ and dropped the empty parts,
             // which is exactly the maximal non-whitespace runs; scan for
             // those in place instead of compiling the regex and allocating
@@ -481,6 +482,51 @@ public class IdMap {
         // are one identifier each. Bracket depth and single-quoted
         // literals inside brackets therefore hold the token together;
         // the bracket text itself is kept verbatim for BlockEntry.
+        if (!hasQuote && value.indexOf('\\') == -1) {
+            // No double quote to strip and no escape to resolve, so
+            // every token is a verbatim run of the value: scan the
+            // bracket/single-quote state and cut each token out once
+            // instead of appending it character by character into a
+            // builder and copying it back out. Values carrying a
+            // double quote or a backslash keep the builder reading
+            // below whole, warnings included.
+            List<String> result = new ArrayList<>();
+            boolean inSingleQuotes = false;
+            int bracketDepth = 0;
+            char previousNonSpace = 0;
+            int tokenStart = -1;
+            for (int i = 0; i < value.length(); i++) {
+                char c = value.charAt(i);
+                if (inSingleQuotes) {
+                    if (c == '\'') {
+                        inSingleQuotes = false;
+                    }
+                } else if (bracketDepth > 0 && c == '\'' && previousNonSpace == '=') {
+                    inSingleQuotes = true;
+                } else if (c == '[') {
+                    bracketDepth++;
+                } else if (c == ']' && bracketDepth > 0) {
+                    bracketDepth--;
+                } else if (isAsciiWhitespace(c) && bracketDepth == 0) {
+                    if (tokenStart >= 0) {
+                        result.add(value.substring(tokenStart, i));
+                        tokenStart = -1;
+                    }
+                    continue;
+                }
+                if (tokenStart < 0) {
+                    tokenStart = i;
+                }
+                if (!isAsciiWhitespace(c)) {
+                    previousNonSpace = c;
+                }
+            }
+            if (tokenStart >= 0) {
+                result.add(value.substring(tokenStart));
+            }
+            return result;
+        }
+
         List<String> result = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         boolean inQuotes = false;
