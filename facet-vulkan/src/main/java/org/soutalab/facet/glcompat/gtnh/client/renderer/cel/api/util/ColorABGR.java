@@ -28,7 +28,10 @@ public class ColorABGR implements ColorU8 {
      * Packs the specified color components into ABGR format. The alpha component is fully opaque.
      */
     public static int pack(float r, float g, float b) {
-        return pack(r, g, b, COMPONENT_MASK);
+        // The four-float overload takes a normalized alpha, so opaque is
+        // 1.0f here: COMPONENT_MASK (255) is the byte form, and feeding it
+        // through normalizedFloatToByte wrapped it to an alpha of 1.
+        return pack(r, g, b, 1.0f);
     }
 
     /**
