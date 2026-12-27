@@ -10,6 +10,8 @@ public final class NativeTextureEnvironment {
     public static final int MODULATE = 0x2100, INTERPOLATE = 0x8575, REPLACE = 0x1E01;
     public static final int SOURCE0_RGB = 0x8580, OPERAND0_RGB = 0x8590;
     public static final int CONSTANT = 0x8576, SRC_COLOR = 0x0300;
+    /** Texture units this store holds, matching the binding ledger's count. */
+    public static final int UNITS = 32;
     private static final NativeTextureEnvironment CURRENT = new NativeTextureEnvironment(
             NativeTextureBindings.current(), NativeRasterState.current());
     private final NativeTextureBindings bindings;
@@ -17,7 +19,7 @@ public final class NativeTextureEnvironment {
     /** Per unit, pname -> value; absent answers {@link #UNSET}. Primitive keys: read per batch, boxing was 1.6% of allocation. */
     private final Int2IntOpenHashMap[] parameters;
     private static final int UNSET = Integer.MIN_VALUE;
-    private final float[][] colors = new float[32][4];
+    private final float[][] colors = new float[UNITS][4];
     private boolean snapshotValid;
     private float[] snapshot;
     /**
@@ -36,7 +38,7 @@ public final class NativeTextureEnvironment {
     public NativeTextureEnvironment(NativeTextureBindings bindings, NativeRasterState boundaries) {
         this.bindings = bindings;
         this.boundaries = boundaries;
-        this.parameters = new Int2IntOpenHashMap[32];
+        this.parameters = new Int2IntOpenHashMap[UNITS];
         for (int i = 0; i < this.parameters.length; i++) {
             this.parameters[i] = new Int2IntOpenHashMap();
             this.parameters[i].defaultReturnValue(UNSET);
@@ -104,6 +106,8 @@ public final class NativeTextureEnvironment {
         this.version++;
     }
     public float colorComponent(int component) { return this.colors[activeUnit()][component]; }
+    /** Per-unit colour component for readers whose active unit is not the store's (the GLSM seed). */
+    public float unitColorComponent(int unit, int component) { return this.colors[unit][component]; }
 
     /** Immutable until the next state mutation; queued draws may retain the previous snapshot through completion. */
     public float[] combinedColor() {
