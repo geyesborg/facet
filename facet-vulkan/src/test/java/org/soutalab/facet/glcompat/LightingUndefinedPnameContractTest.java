@@ -11,6 +11,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 /**
  * Lighting pname guard contract: an undefined pname (or a vector pname in a
@@ -30,6 +31,9 @@ final class LightingUndefinedPnameContractTest {
     void cleanup() {
         DisplayListManager.glDeleteLists(LIST_ID, 1);
         DisplayListManager.abortIfLeaked();
+        // Refused lighting calls now record GL_INVALID_ENUM; drain it so
+        // it cannot leak into another test's glGetError.
+        DirectGlExecutor.EXECUTOR.getError();
     }
 
     @Test
