@@ -11,7 +11,6 @@ import org.soutalab.facet.shader.compiler.NamedDescriptorBinding;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.regex.Pattern;
 
 /**
  * The Method A terrain vertex ABI (diagnosis T0-2): a pack terrain vertex shader no longer
@@ -162,11 +161,6 @@ public final class FacetTerrainFetch {
         public static final FetchUsage ALL = new FetchUsage(true, true, true, true, true);
     }
 
-    private static final Pattern INIT_FN_PATTERN =
-            Pattern.compile("void\\s+facet_terrain_init\\s*\\(\\s*\\)\\s*\\{[^}]*\\}");
-    private static final Pattern LIGHT_DECL_PATTERN =
-            Pattern.compile("vec4\\s+iris_LightTexCoord\\s*;");
-
     /**
      * Scans a post-transform terrain vertex shader body (before the fetch header is prepended)
      * to determine which fetched globals are actually referenced by user code.
@@ -175,9 +169,13 @@ public final class FacetTerrainFetch {
         if (transformedVertexBody == null || transformedVertexBody.isEmpty()) {
             return FetchUsage.ALL;
         }
-        // Each strip pattern requires its literal, so an absent literal proves
-        // the strip cannot match: skip the full-source replaceAll copy in that
-        // case. The use flags then come from one in-place whole-word token scan
+        // Each strip requires its literal, so an absent literal proves the
+        // strip cannot match: skip it in that case (the contains guard is the
+        // whole cost there). When the literal is present, an indexOf splice
+        // removes each match instead of a full-source regex replaceAll scan:
+        // the patterns were a literal anchor, regex whitespace, the literal
+        // name and fixed punctuation, so the splice checks exactly those
+        // parts in order. The use flags then come from one in-place whole-word token scan
         // of the stripped body instead of a contains guard plus a regex find per
         // attribute (up to six more full scans and four finds). A token is a
         // maximal run of the regex word characters [A-Za-z0-9_], so a token
@@ -185,10 +183,10 @@ public final class FacetTerrainFetch {
         // like facet_Color2 stay unmatched and a non-ASCII letter delimits.
         String stripped = transformedVertexBody;
         if (stripped.contains("facet_terrain_init")) {
-            stripped = INIT_FN_PATTERN.matcher(stripped).replaceAll("");
+            stripped = stripTerrainInitFunction(stripped);
         }
         if (stripped.contains("iris_LightTexCoord")) {
-            stripped = LIGHT_DECL_PATTERN.matcher(stripped).replaceAll("");
+            stripped = stripLightDeclaration(stripped);
         }
         // A large body referencing none of the fetched names (no facet_
         // name and no iris_LightTexCoord) cannot set any flag: the token
@@ -235,6 +233,107 @@ public final class FacetTerrainFetch {
         }
         boolean ao = !shadowPass && (color || lightCoord);
         return new FetchUsage(color, texCoord, lightCoord, normal, ao);
+    }
+
+    // Package-private pure seats so the contract test judges the strips
+    // directly. Each ruling is exactly the old pattern's:
+    // void\s+facet_terrain_init\s*\(\s*\)\s*\{[^}]*\} and
+    // vec4\s+iris_LightTexCoord\s*; with \s the regex whitespace set
+    // [ \t\n\x0B\f\r] (a non-breaking space does not qualify). Matches
+    // are removed left to right without overlap, a failed candidate
+    // advances one character so a later anchor inside it can still match,
+    // the init body ends at the first closing brace, and no match returns
+    // the same string. Anchors need no word boundary: a glued prefix such
+    // as xvoid still strips, joining the halves as replaceAll did.
+    static String stripTerrainInitFunction(String source) {
+        return stripAnchored(source, "void", true);
+    }
+
+    static String stripLightDeclaration(String source) {
+        return stripAnchored(source, "vec4", false);
+    }
+
+    private static String stripAnchored(String source, String anchor, boolean initFunction) {
+        int from = 0;
+        int copyFrom = 0;
+        StringBuilder out = null;
+        while (true) {
+            int start = source.indexOf(anchor, from);
+            if (start < 0) {
+                break;
+            }
+            int end = initFunction ? matchTerrainInit(source, start)
+                    : matchLightDeclaration(source, start);
+            if (end < 0) {
+                from = start + 1;
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(source.length() - (end - start));
+            }
+            out.append(source, copyFrom, start);
+            copyFrom = end;
+            from = end;
+        }
+        if (out == null) {
+            return source;
+        }
+        out.append(source, copyFrom, source.length());
+        return out.toString();
+    }
+
+    /** End (exclusive) of the init-function match at {@code start}, or -1. */
+    private static int matchTerrainInit(String source, int start) {
+        int i = start + 4;
+        if (i >= source.length() || !isRegexWhitespace(source.charAt(i))) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i);
+        if (!source.regionMatches(i, "facet_terrain_init", 0, 18)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + 18);
+        if (i >= source.length() || source.charAt(i) != '(') {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + 1);
+        if (i >= source.length() || source.charAt(i) != ')') {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + 1);
+        if (i >= source.length() || source.charAt(i) != '{') {
+            return -1;
+        }
+        int close = source.indexOf('}', i + 1);
+        return close < 0 ? -1 : close + 1;
+    }
+
+    /** End (exclusive) of the light-declaration match at {@code start}, or -1. */
+    private static int matchLightDeclaration(String source, int start) {
+        int i = start + 4;
+        if (i >= source.length() || !isRegexWhitespace(source.charAt(i))) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i);
+        if (!source.regionMatches(i, "iris_LightTexCoord", 0, 18)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + 18);
+        if (i >= source.length() || source.charAt(i) != ';') {
+            return -1;
+        }
+        return i + 1;
+    }
+
+    private static boolean isRegexWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
+    }
+
+    private static int skipRegexWhitespace(String source, int i) {
+        while (i < source.length() && isRegexWhitespace(source.charAt(i))) {
+            i++;
+        }
+        return i;
     }
 
     private static boolean isWordChar(char c) {
