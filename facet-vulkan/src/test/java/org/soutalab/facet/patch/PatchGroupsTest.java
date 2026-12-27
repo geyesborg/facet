@@ -9,8 +9,8 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The patch-group table's own invariants, at the seam the offline suite can check. The 110 below is the one
- * member-census pin, independent of the table it checks: every other site derives its count from the table
+ * The patch-group table's own invariants, at the seam the offline suite can check. The 110 and 15 below are
+ * the member-census pins, independent of the table they check: every other site derives its count from the table
  * (the group census is pinned once in {@code PatchGroupsFrozenTablesContractTest}), so adding a mixin means
  * registering it and deliberately adopting the new census here, and unadopted drift breaks loudly.
  * Completeness against the source tree is the Python checker's job
@@ -31,6 +31,8 @@ class PatchGroupsTest {
             }
         }
         assertEquals(110, members, "member census drifted; adopt the new count deliberately");
+        assertEquals(15, PatchGroups.get("tweaks").members().size(),
+                "tweaks census drifted; moving a mixin between groups keeps the total, so pin it separately");
     }
 
     @Test
