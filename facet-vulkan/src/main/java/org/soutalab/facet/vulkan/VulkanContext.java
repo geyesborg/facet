@@ -3923,9 +3923,7 @@ public final class VulkanContext {
     public void facet$enqueueAsyncBatchAndPresent(long swapchainHandle,
             org.soutalab.facet.vulkan.hal.PresentEngine.BorrowedImage borrowed, long renderFinished) {
         facet$detachBatchAndPresent(swapchainHandle, borrowed, renderFinished);
-        if (!Thread.holdsLock(this)) {
-            facet$runSubmittedHiZReductions();
-        }
+        facet$drainSubmittedHiZReductions();
     }
 
     private synchronized void facet$detachBatchAndPresent(long swapchainHandle,
@@ -3975,12 +3973,25 @@ public final class VulkanContext {
      * FIFO worker thread so composed presents (e.g. under {@code FACET_BORROW_BYPASS reason=main-sampled})
      * do not block the render thread on FIFO vsync. When {@code initVariant} is set, the worker's
      * successful submission records an initialization confirmation verdict for the swapchain.
+     * <p>
+     * Only the detach and enqueue happen here. Callers drain submitted Hi-Z reductions separately through
+     * {@link #facet$drainSubmittedHiZReductions()} after their enqueue-failure handling, so a reduction failure
+     * cannot be misclassified as an enqueue failure after the present job is already queued on the worker.
      */
     public void facet$enqueueAsyncComposedPresent(long swapchainHandle, long recordedCommandBuffer,
             int imageIndex, long acquireSemaphore, long renderFinished, long acquireWaitFence,
             boolean initVariant) {
         facet$detachComposedPresent(swapchainHandle, recordedCommandBuffer, imageIndex, acquireSemaphore,
                 renderFinished, acquireWaitFence, initVariant);
+    }
+
+    /**
+     * Drains the Hi-Z reductions of batches already submitted, unless the caller holds this context's lock (the
+     * next unlocked flush or {@link #facet$flushPendingHiZSeed()} runs them then). Present enqueue callers invoke
+     * this outside their enqueue-failure handling: the present job is already queued on the worker, so a reduction
+     * failure must propagate as a Hi-Z failure instead of retiring the swapchain or abandoning the acquired image.
+     */
+    void facet$drainSubmittedHiZReductions() {
         if (!Thread.holdsLock(this)) {
             facet$runSubmittedHiZReductions();
         }

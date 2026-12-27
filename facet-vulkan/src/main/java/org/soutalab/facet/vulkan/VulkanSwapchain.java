@@ -2685,6 +2685,10 @@ public final class VulkanSwapchain {
                     return facet$handleAsyncComposedEnqueueFailure(index.get(0), initVariant, enqueueFailure,
                             () -> drainForCleanup("abandoned acquired image"));
                 }
+                // The present job is already queued on the worker: a detached batch's Hi-Z reduction failure
+                // propagates as a Hi-Z failure instead of being caught as an enqueue failure that would
+                // wrongly retire the swapchain and abandon an image that is already being presented.
+                this.context.facet$drainSubmittedHiZReductions();
                 presentSubmitNanos += System.nanoTime() - submitStartedNanos;
                 presentStageCalls++;
                 this.lastPresentedImageIndex = index.get(0);

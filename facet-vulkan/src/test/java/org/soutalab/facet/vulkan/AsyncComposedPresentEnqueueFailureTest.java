@@ -1,17 +1,22 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.vulkan.hal.AsyncComputeQueue;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayDeque;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
 
@@ -20,8 +25,10 @@ import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
  * enqueue/submit and let an enqueue exception escape, stranding the acquired swapchain image
  * (core Vulkan cannot hand it back, so repeated failures exhaust the image set and hang the
  * acquire). The enqueue failure contract is executed directly through its package-private seam,
- * the worker's initialization confirmation is executed through the real submitter and verdict
- * consumer, and the device-bound cut-over wiring is pinned by source shape (AGENTS.md).
+ * a queued Hi-Z reduction failure after a successful enqueue is exercised through a fake
+ * reduction on the context, the worker's initialization confirmation is executed through the
+ * real submitter and verdict consumer, and the device-bound cut-over wiring is pinned by source
+ * shape (AGENTS.md).
  */
 class AsyncComposedPresentEnqueueFailureTest {
 
@@ -132,6 +139,63 @@ class AsyncComposedPresentEnqueueFailureTest {
     }
 
     @Test
+    void queuedHiZReductionFailureAfterEnqueuePropagatesWithoutRetiringTheQueuedPresent() throws Exception {
+        AtomicInteger submits = new AtomicInteger();
+        AtomicInteger presents = new AtomicInteger();
+        AsyncPresentSubmitter<String, String> submitter = new AsyncPresentSubmitter<>(
+                (batch, entries) -> null,
+                (borrowed, renderFinished) -> VK_SUCCESS,
+                (batch, entries) -> {},
+                borrowed -> null,
+                new AsyncPresentSubmitter.ComposedPresentOps() {
+                    @Override
+                    public Throwable submit(long cmd, long acquire, long rf, long fence) {
+                        submits.incrementAndGet();
+                        return null;
+                    }
+
+                    @Override
+                    public int present(long swapchain, int imageIndex, long rf) {
+                        presents.incrementAndGet();
+                        return VK_SUCCESS;
+                    }
+                });
+        try {
+            VulkanContext context = TestInstances.allocate(VulkanContext.class);
+            setField(context, "asyncPresentSubmitter", submitter);
+            setField(context, "asyncComputeQueue", TestInstances.allocate(AsyncComputeQueue.class));
+            ArrayDeque<Runnable> reductions = new ArrayDeque<>();
+            IllegalStateException hiZFailure = new IllegalStateException("async HiZ submit failed");
+            AtomicBoolean reductionRan = new AtomicBoolean();
+            reductions.addLast(() -> {
+                reductionRan.set(true);
+                throw hiZFailure;
+            });
+            setField(context, "submittedHiZReductions", reductions);
+
+            context.facet$enqueueAsyncComposedPresent(0x6862L, 0x200L, 1, 0x300L, 0x400L, 0x500L, false);
+
+            assertFalse(reductionRan.get(),
+                    "the enqueue path does not run queued Hi-Z reductions inside its failure scope");
+            assertEquals(1, reductions.size(),
+                    "the queued reduction waits for the caller's post-enqueue drain");
+            submitter.awaitIdle();
+            assertEquals(1, submits.get(), "the present job was handed to the worker by the enqueue");
+            assertEquals(1, presents.get(),
+                    "the already-enqueued present still runs even though the Hi-Z reduction failed");
+
+            IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                    context::facet$drainSubmittedHiZReductions);
+            assertSame(hiZFailure, thrown,
+                    "the queued Hi-Z reduction failure propagates as itself, not as an enqueue failure");
+            assertTrue(reductionRan.get());
+            assertTrue(reductions.isEmpty(), "the failing reduction was drained, not retried");
+        } finally {
+            submitter.close();
+        }
+    }
+
+    @Test
     void workerSubmitSuccessMarksTheImageInitializedWhenItsVerdictIsConsumed() throws Exception {
         AsyncPresentSubmitter<String, String> submitter = composedSubmitter(VK_SUCCESS, null);
         try {
@@ -184,14 +248,7 @@ class AsyncComposedPresentEnqueueFailureTest {
     @Test
     void theAsyncBranchEnqueuesBeforeClaimingSuccessOrMarkingInitialized() throws Exception {
         String source = Files.readString(findRepoFile(SWAPCHAIN)).replace("\r\n", "\n");
-        int start = source.indexOf("private String facet$presentImage(");
-        int end = source.indexOf("private static final int CACHED_PRESENT_IMAGE_INDICES", start);
-        assertTrue(start >= 0 && end > start, "facet$presentImage is bounded");
-        String body = source.substring(start, end);
-        int branchStart = body.indexOf("if (!FRESH_SEMAPHORES && !syncDiagnosticsDue");
-        int branchEnd = body.indexOf("this.presentWaitSemaphores[0] =", branchStart);
-        assertTrue(branchStart >= 0 && branchEnd > branchStart, "the async composed branch is bounded");
-        String branch = body.substring(branchStart, branchEnd);
+        String branch = asyncComposedBranch(source);
 
         int tryAt = branch.indexOf("try {");
         int enqueueAt = branch.indexOf("facet$enqueueAsyncComposedPresent(");
@@ -216,6 +273,40 @@ class AsyncComposedPresentEnqueueFailureTest {
                 "the worker's initialization confirmation is applied only to this generation");
         assertTrue(consume.contains("markImageInitialized(v.initializedImageIndex)"),
                 "the confirmation marks the initialized image");
+    }
+
+    @Test
+    void hiZReductionDrainRunsOutsideTheEnqueueFailureCatch() throws Exception {
+        String source = Files.readString(findRepoFile(SWAPCHAIN)).replace("\r\n", "\n");
+        String branch = asyncComposedBranch(source);
+
+        int tryAt = branch.indexOf("try {");
+        int enqueueAt = branch.indexOf("facet$enqueueAsyncComposedPresent(");
+        int catchAt = branch.indexOf("catch (RuntimeException | LinkageError enqueueFailure)");
+        int failureAt = branch.indexOf("facet$handleAsyncComposedEnqueueFailure(");
+        int drainAt = branch.indexOf("facet$drainSubmittedHiZReductions(");
+        assertTrue(tryAt >= 0 && enqueueAt > tryAt && catchAt > enqueueAt,
+                "only the composed-present enqueue runs inside the enqueue-failure try");
+        assertTrue(failureAt > catchAt && drainAt > failureAt,
+                "the Hi-Z reduction drain runs after the enqueue-failure catch returns");
+        assertFalse(branch.substring(tryAt, catchAt).contains("facet$drainSubmittedHiZReductions("),
+                "no Hi-Z reduction runs inside the enqueue-failure try");
+        assertEquals(drainAt, branch.lastIndexOf("facet$drainSubmittedHiZReductions("),
+                "the drain appears once, outside the enqueue-failure handling");
+        int presentedIndexAt = branch.indexOf("this.lastPresentedImageIndex = index.get(0);");
+        assertTrue(drainAt < presentedIndexAt,
+                "the present is only claimed as successful after both enqueue and Hi-Z drain return");
+    }
+
+    private static String asyncComposedBranch(String source) {
+        int start = source.indexOf("private String facet$presentImage(");
+        int end = source.indexOf("private static final int CACHED_PRESENT_IMAGE_INDICES", start);
+        assertTrue(start >= 0 && end > start, "facet$presentImage is bounded");
+        String body = source.substring(start, end);
+        int branchStart = body.indexOf("if (!FRESH_SEMAPHORES && !syncDiagnosticsDue");
+        int branchEnd = body.indexOf("this.presentWaitSemaphores[0] =", branchStart);
+        assertTrue(branchStart >= 0 && branchEnd > branchStart, "the async composed branch is bounded");
+        return body.substring(branchStart, branchEnd);
     }
 
     private static Path findRepoFile(String repoRelative) {
