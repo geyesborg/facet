@@ -131,9 +131,12 @@ final class GLSMComparisonFuncContractTest {
 
                 assertEquals(GL11.GL_EQUAL, GLSMQueries.glGetInteger(GL11.GL_DEPTH_FUNC),
                         "recording the error must not move the recorded depth func");
-                assertEquals(GL11.GL_GREATER, GLSMQueries.glGetInteger(GL11.GL_ALPHA_TEST_FUNC),
+                // Alpha state lives only in the GLSM seat: with
+                // BYPASS_CACHE set the query route asks the executor,
+                // which never receives alpha state and answers 0.
+                assertEquals(GL11.GL_GREATER, GLStateManager.getAlphaState().getFunction(),
                         "recording the error must not move the recorded alpha func");
-                assertEquals(0.25f, GLSMQueries.glGetFloat(GL11.GL_ALPHA_TEST_REF),
+                assertEquals(0.25f, GLStateManager.getAlphaState().getReference(),
                         "recording the error must not move the recorded alpha reference");
                 assertEquals(GL11.GL_LESS, GLSMQueries.glGetInteger(GL11.GL_STENCIL_FUNC),
                         "recording the error must not move the recorded stencil func");
