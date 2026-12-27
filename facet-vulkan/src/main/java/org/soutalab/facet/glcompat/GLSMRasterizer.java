@@ -509,6 +509,14 @@ public final class GLSMRasterizer {
                     return;
                 }
             }
+            // GL defines only GL_TRUE, GL_FALSE and GL_FIXED_ONLY as clamp modes;
+            // anything else is GL_INVALID_ENUM and leaves the recorded mode
+            // unchanged instead of being stored and answered back by the clamp
+            // queries. Recorded display-list calls re-enter here on replay, so a
+            // refused mode stays refused there too.
+            if (mode != 0 && mode != 1 && mode != 0x891D) {
+                return;
+            }
             beforeUncapturedStateChange();
             final GLContextState glCtx = ctx();
             switch (target) {
