@@ -540,17 +540,26 @@ public final class BlockRenderingSettings {
     }
 
     static boolean matchesNbtValue(String wanted, String actual) {
+        // Scan the predicate body in place past its form prefix instead
+        // of copying it out with substring per resolution (#1822): this
+        // runs per NBT resolution on the render path and the pack's
+        // predicate text never changes between resolutions. The glob
+        // scan starts at the prefix end, and the regex cache is keyed
+        // by the whole wanted text, so the body copy is taken only on
+        // a cache miss, to compile from. Rulings are unchanged: the
+        // same characters are matched either way.
         if (wanted.startsWith("pattern:")) {
-            return globMatch(wanted.substring("pattern:".length()), actual, false);
+            return globMatch(wanted, "pattern:".length(), actual, false);
         }
         if (wanted.startsWith("ipattern:")) {
-            return globMatch(wanted.substring("ipattern:".length()), actual, true);
+            return globMatch(wanted, "ipattern:".length(), actual, true);
         }
         if (wanted.startsWith("regex:") || wanted.startsWith("iregex:")) {
             boolean ignoreCase = wanted.startsWith("iregex:");
-            String regex = wanted.substring(ignoreCase ? "iregex:".length() : "regex:".length());
+            int prefix = ignoreCase ? "iregex:".length() : "regex:".length();
             try {
-                return compileCachedNbtRegex(regex, ignoreCase).matcher(actual).matches();
+                return compileCachedNbtRegex(wanted, prefix, ignoreCase)
+                        .matcher(actual).matches();
             } catch (java.util.regex.PatternSyntaxException e) {
                 // A pack typo in the predicate must fail closed, not
                 // crash entity/item resolution on the render path; no
@@ -559,16 +568,18 @@ public final class BlockRenderingSettings {
             }
         }
         if (wanted.indexOf('*') >= 0) {
-            return globMatch(wanted, actual, false);
+            return globMatch(wanted, 0, actual, false);
         }
         return actual.equals(wanted);
     }
 
     /**
      * Compiled {@code regex:}/{@code iregex:} NBT predicates, keyed by the
-     * pattern text itself (one map per case mode, so a hit builds no key
-     * string). This runs per NBT resolution on the render path, and the
-     * pack's pattern text never changes between resolutions, so compiling
+     * whole wanted text including its form prefix (one map per case mode,
+     * so a hit builds no key string and copies no pattern body out; the
+     * prefix is constant within a map, so key equality is exactly the
+     * pattern-text equality it was before). This runs per NBT resolution
+     * on the render path, and the pack's pattern text never changes between resolutions, so compiling
      * it per call repeated identical work. The cached pattern is compiled
      * from exactly the text {@code String.matches} compiled before
      * ({@code (?i)} prefixed for {@code iregex:}), so rulings cannot
@@ -584,18 +595,20 @@ public final class BlockRenderingSettings {
     private static final ConcurrentHashMap<String, Pattern> NBT_REGEX_PATTERNS_IGNORE_CASE =
             new ConcurrentHashMap<>();
 
-    private static Pattern compileCachedNbtRegex(String regex, boolean ignoreCase) {
+    private static Pattern compileCachedNbtRegex(String wanted, int prefix,
+                                                 boolean ignoreCase) {
         ConcurrentHashMap<String, Pattern> cache =
                 ignoreCase ? NBT_REGEX_PATTERNS_IGNORE_CASE : NBT_REGEX_PATTERNS;
-        Pattern cached = cache.get(regex);
+        Pattern cached = cache.get(wanted);
         if (cached != null) {
             return cached;
         }
+        String regex = wanted.substring(prefix);
         Pattern compiled = Pattern.compile(ignoreCase ? "(?i)" + regex : regex);
         if (cache.size() >= 512) {
             cache.clear();
         }
-        cache.putIfAbsent(regex, compiled);
+        cache.putIfAbsent(wanted, compiled);
         return compiled;
     }
 
@@ -610,8 +623,9 @@ public final class BlockRenderingSettings {
      * {@code (?i)} without UNICODE_CASE ever folded. A line terminator
      * written literally in the glob still matches itself.
      */
-    private static boolean globMatch(String glob, String actual, boolean ignoreCase) {
-        int g = 0;
+    private static boolean globMatch(String glob, int globStart, String actual,
+                                     boolean ignoreCase) {
+        int g = globStart;
         int v = 0;
         int starG = -1;
         int starV = 0;
