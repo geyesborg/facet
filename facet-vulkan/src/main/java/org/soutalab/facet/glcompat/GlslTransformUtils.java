@@ -102,16 +102,70 @@ public class GlslTransformUtils {
     }
 
     public static String replaceTexture(String input) {
-        // The pattern requires the literal, so a source without it matched
-        // nothing and only paid for a full copy through the builder.
-        if (!input.contains("texture")) {
+        // One indexOf scan over the literal occurrences instead of a
+        // contains guard plus the regex scan that followed it whenever the
+        // literal was present. The ruling is exactly the pattern's
+        // (\btexture\s*\(|(\btexture\b)): an occurrence flanked by an
+        // ASCII word character is not standalone, an occurrence followed
+        // by regex whitespace and an opening paren is a call kept as
+        // written (consumed through the paren, as the matcher consumed
+        // it), and any other standalone occurrence is the bare word that
+        // renames. A non-ASCII flank hands the whole source back to the
+        // pattern, whose word-boundary ruling for combining marks is not
+        // the ASCII one. Only a bare texture word renames; the output is
+        // built lazily at the first rename, so a source whose matches are
+        // all calls (the common case) is returned untouched instead of
+        // copied through a builder.
+        StringBuilder builder = null;
+        int copied = 0;
+        int from = 0;
+        while (true) {
+            final int at = input.indexOf("texture", from);
+            if (at < 0) {
+                break;
+            }
+            final int end = at + "texture".length();
+            if ((at > 0 && input.charAt(at - 1) > 127)
+                    || (end < input.length() && input.charAt(end) > 127)) {
+                return replaceTextureWithPattern(input);
+            }
+            if (at > 0 && isAsciiWordChar(input.charAt(at - 1))) {
+                from = at + 1;
+                continue;
+            }
+            int i = end;
+            while (i < input.length() && isRegexWhitespace(input.charAt(i))) {
+                i++;
+            }
+            if (i < input.length() && input.charAt(i) == '(') {
+                from = i + 1;
+                continue;
+            }
+            if (end < input.length() && isAsciiWordChar(input.charAt(end))) {
+                from = at + 1;
+                continue;
+            }
+            if (builder == null) {
+                builder = new StringBuilder(input.length());
+            }
+            builder.append(input, copied, at).append(RENAMED_PREFIX).append("texture");
+            copied = end;
+            from = end;
+        }
+        if (builder == null) {
             return input;
         }
+        return builder.append(input, copied, input.length()).toString();
+    }
+
+    private static boolean isRegexWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == 0x0B || c == '\f' || c == '\r';
+    }
+
+    // The original pattern scan, kept for sources where a non-ASCII
+    // character flanks a texture occurrence.
+    private static String replaceTextureWithPattern(String input) {
         Matcher matcher = TEXTURE_PATTERN.matcher(input);
-        // Only a bare texture word renames; a texture( call is kept as
-        // written. Build the output lazily at the first rename, so a
-        // source whose matches are all calls (the common case) is
-        // returned untouched instead of copied through a builder.
         StringBuilder builder = null;
         int copied = 0;
         while (matcher.find()) {
