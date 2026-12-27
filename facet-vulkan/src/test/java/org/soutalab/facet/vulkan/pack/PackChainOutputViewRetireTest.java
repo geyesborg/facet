@@ -82,9 +82,6 @@ class PackChainOutputViewRetireTest {
     @Test
     void theSeatsReportAndRecordTheView() throws IOException {
         // Creating and destroying real views needs a device, so the seats themselves are pinned in source.
-        String chain = read("pack/PackFrameExecutor.java");
-        assertTrue(chain.contains("entry.swapchainColorView = scView;\n        noteChainOutputView(scView);"),
-                "saving a chain must put its output view under the retirement check");
         assertTrue(read("VulkanSwapchain.java").contains("this.context.noteImageViewRetired(view);\n"
                         + "                    vkDestroyImageView(this.context.device(), view, null);"),
                 "a destroyed swapchain view must be reported");
@@ -93,10 +90,24 @@ class PackChainOutputViewRetireTest {
                 "the frame target's own destroyed colour view must be reported");
     }
 
-    private void saveChainInto(long view) throws Exception {
-        Method note = PackFrameExecutor.class.getDeclaredMethod("noteChainOutputView", long.class);
-        note.setAccessible(true);
-        note.invoke(this.executor, view);
+    @Test
+    void replayRequiresTheSameViewDirectionAndLifetime() throws Exception {
+        var chain = new PackFrameExecutor.CachedFullscreenChain(null);
+        executor.saveChainOutput(chain, PRESENT_VIEW, true);
+        assertTrue(executor.matchesChainOutput(chain, PRESENT_VIEW, true));
+        assertFalse(executor.matchesChainOutput(chain, PRESENT_VIEW, false));
+        assertFalse(executor.matchesChainOutput(chain, OTHER_VIEW, true));
+
+        context.noteImageViewRetired(PRESENT_VIEW);
+        assertTrue(nextFrameDropsSavedChains());
+        assertFalse(executor.matchesChainOutput(chain, PRESENT_VIEW, true));
+        executor.saveChainOutput(chain, PRESENT_VIEW, false);
+        assertTrue(executor.matchesChainOutput(chain, PRESENT_VIEW, false));
+        assertFalse(executor.matchesChainOutput(chain, PRESENT_VIEW, true));
+    }
+
+    private void saveChainInto(long view) {
+        executor.saveChainOutput(new PackFrameExecutor.CachedFullscreenChain(null), view, false);
     }
 
     /** Runs the once-per-frame check; saved chains carry the epoch, so a new epoch drops them. */

@@ -31,9 +31,7 @@ public record PackDepthSeedSnapshot(
      * A snapshot that is not needed must carry nothing: {@link #NONE} is the only
      * not-needed shape {@link #captureCurrent()} builds. A not-needed snapshot that
      * still carries targets, images or a borrowed flag disagrees with itself, and
-     * the disagreement is not inert — the executor reads {@code mainTargetBorrowed}
-     * for its fullscreen-chain cache key whether or not the seed is needed, while
-     * the targets and images are silently dropped. Refuse that shape by name.
+     * the final pass gets its direction separately from the frame environment.
      * A needed snapshot may still carry null targets/images: that is the held
      * Lane 3 frame whose bridge is unbound, and {@link #hasValidTarget()} is the
      * guard readers check before any layout transition.
