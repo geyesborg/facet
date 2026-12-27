@@ -37,6 +37,7 @@ class GameClearMainRouteAllocationContractTest {
         String body = source.substring(start, end);
 
         int resolved = body.indexOf("long resolved = drawFbo <= 0 ? Long.MIN_VALUE");
+        int debugBlock = body.indexOf("[Facet] FACET_GAME_CLEAR");
         int rawGlFallback = body.indexOf("facet$framebufferIdentityForColorTexture(colorTexture)");
         int earlyReturn = body.indexOf(
                 "if (identity == 0L || identity == this.targetRegistry.mainIdentity()) {");
@@ -44,6 +45,8 @@ class GameClearMainRouteAllocationContractTest {
         int issued = body.indexOf("QueuedClear issued = QueuedClear.issued(");
 
         assertTrue(resolved >= 0, "facet$gameClear resolves the target identity first");
+        assertTrue(debugBlock > resolved && debugBlock < rawGlFallback,
+                "the FACET_GAME_CLEAR diagnostic stays before the fallback, as before this change");
         assertTrue(rawGlFallback > resolved && rawGlFallback < earlyReturn,
                 "the raw-GL colour-texture fallback resolves before the main/zero-target early return");
         assertTrue(earlyReturn > rawGlFallback,
