@@ -2984,7 +2984,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             boolean renderbuffers = "glDeleteRenderbuffers".equals(fn.name);
             for (int i = 0; i < count; i++) {
                 int name = MemoryUtil.memGetInt(names + (long) i * 4L);
-                GlsmNameLedger.current().removeName(name);
+                // Kind-aware: this delete retires only its own family's claim, so a
+                // number another family still holds (a shader on a texture's number)
+                // keeps its existence answer.
+                GlsmNameLedger.current().removeName(name,
+                        GlsmNameLedger.kindForDeleteName(fn.name));
                 if (vertexArrays) {
                     GlsmClientArrayState.current().removeAttribs(name);
                     if (GlsmClientArrayState.current().boundVertexArray() == name) {
@@ -3022,7 +3026,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GLSMBuffers.glDeleteSync(c[0]);
             } else {
                 int name = (int) c[0];
-                GlsmNameLedger.current().removeName(name);
+                GlsmNameLedger.current().removeName(name,
+                        GlsmNameLedger.kindForDeleteName(fn.name));
                 if ("glDeleteBuffers".equals(fn.name)) {
                     forgetBuffer(name);
                 }

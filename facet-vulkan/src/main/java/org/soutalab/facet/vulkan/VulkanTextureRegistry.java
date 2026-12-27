@@ -3262,7 +3262,9 @@ public final class VulkanTextureRegistry {
         // answers stop calling it live. For names the stub's delete seat already
         // retired this is a no-op; for names this registry minted (createTexture2d)
         // it is the only retirement.
-        GlsmNameLedger.current().removeName(glTextureId);
+        // Texture claim only: a shader/program holding the same number keeps its
+        // existence answer (see GlsmNameLedger.removeName(int, NameKind)).
+        GlsmNameLedger.current().removeName(glTextureId, GlsmNameLedger.NameKind.TEXTURE);
         facet$noteLargeRemoval(glTextureId, entry, "forgetTexture");
         facet$dropMemoFor(glTextureId);
         // A deleted name's id is free for reuse, and the deferral is an answer about the content the previous owner

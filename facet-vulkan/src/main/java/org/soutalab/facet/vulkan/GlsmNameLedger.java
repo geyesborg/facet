@@ -3,7 +3,6 @@ package org.soutalab.facet.vulkan;
 import org.soutalab.facet.core.DebugProps;
 
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 
@@ -33,7 +32,7 @@ import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
  * {@link NameKind#UNKNOWN} and its glIs* answers fall back to the flat existence
  * form, so classification can land seat by seat without ever flipping an
  * unclassified name's answer from true to false (ruling 2026-11-30 on the typed
- * ledger design). The tag falls with the name in {@link #removeName(int)}.
+ * ledger design). A family's claim falls in {@link #removeName(int, NameKind)} when its delete seat runs.
  */
 public final class GlsmNameLedger {
 
@@ -64,17 +63,20 @@ public final class GlsmNameLedger {
     // within a session) or a 64-bit sync id, so the boxed sets paid a boxing on
     // every gen/delete/glIs* dispatch for no semantic gain.
     private final IntOpenHashSet liveNames = new IntOpenHashSet();
-    private final Int2ObjectOpenHashMap<NameKind> nameKinds = new Int2ObjectOpenHashMap<NameKind>();
     /**
-     * Names two different families have claimed while live (a shader drawing a live texture's
-     * number, per the SHADER/PROGRAM seat below). One tag slot cannot answer for both, and
-     * last-wins would flip the first family's glIs* answer to false while its object is still
-     * live, so a claimed-by-two name carries no tag at all: kindOf reads UNKNOWN and the
-     * glIs* seats fall back to the flat existence answer for both families. The mark lasts
-     * until the name is retired in {@link #removeName(int)} - a later re-registration of one
-     * family must not quietly re-tag a name the other family may still hold.
+     * The families claiming each live name, one bit per {@link NameKind} (the UNKNOWN bit is
+     * an unclassified generation seat's claim). Two different families can claim one number
+     * while both are live (a shader drawing a live texture's number, per the SHADER/PROGRAM
+     * seat below): one tag slot cannot answer for both, and last-wins would flip the first
+     * family's glIs* answer to false while its object is still live, so a claimed-by-two
+     * name carries no tag at all - kindOf reads UNKNOWN and the glIs* seats fall back to
+     * the flat existence answer for both families. The claims also decide retirement:
+     * {@link #removeName(int, NameKind)} drops only the deleting family's claim, so
+     * glDeleteTextures on a number a shader still holds cannot retire the shader's
+     * existence (or the reverse), and the surviving family tags the name again once it
+     * is the only claimant left.
      */
-    private final IntOpenHashSet multiKindNames = new IntOpenHashSet();
+    private final Int2IntOpenHashMap kindClaims = new Int2IntOpenHashMap();
     private final LongOpenHashSet liveSync = new LongOpenHashSet();
     /**
      * The lease generation of each name: how many times the name has passed from not-live to
@@ -174,21 +176,14 @@ public final class GlsmNameLedger {
         } else {
             addName(name);
         }
-        if (kind != null && kind != NameKind.UNKNOWN) {
-            NameKind existing = this.nameKinds.get(name);
-            if (this.multiKindNames.contains(name)) {
-                this.nameKinds.remove(name);
-            } else if (existing != null && existing != kind) {
-                // A second family claims a live name: drop the tag rather than overwrite it,
-                // so neither family's glIs* answer flips to false (see multiKindNames).
-                this.nameKinds.remove(name);
-                this.multiKindNames.add(name);
-            } else {
-                this.nameKinds.put(name, kind);
-            }
-        } else {
-            this.nameKinds.remove(name);
-        }
+        // Every classified or unclassified generation seat records its claim; a second
+        // family claiming a live name adds its bit rather than overwriting the tag, so
+        // neither family's glIs* answer flips to false (see kindClaims). An unclassified
+        // seat claims the UNKNOWN bit instead of stripping a live tag outright: the tag
+        // still reads UNKNOWN while both hold the number, and the classified family
+        // tags it again if the unclassified claim is the one retired.
+        NameKind claim = kind != null ? kind : NameKind.UNKNOWN;
+        this.kindClaims.put(name, this.kindClaims.get(name) | (1 << claim.ordinal()));
     }
 
     public void addNames(int first, int count) {
@@ -202,9 +197,44 @@ public final class GlsmNameLedger {
     /** @return true when the name was live (a delete of an unknown name is a GL no-op). */
     public boolean removeName(int name) {
         this.nullAllocatedNames.remove(name);
-        this.nameKinds.remove(name);
-        this.multiKindNames.remove(name);
+        this.kindClaims.remove(name);
         return this.liveNames.remove(name);
+    }
+
+    /**
+     * Retires one family's claim on a name, for the kind-specific delete seats
+     * (glDeleteTextures, glDeleteShader and kin). The name itself retires only when no
+     * claim is left: deleting the texture half of a number a shader still holds must
+     * not flip glIsShader to false, and the surviving family tags the name again.
+     * A name with no recorded claim, or only the unclassified UNKNOWN claim, retires
+     * outright - the delete seat is retiring the one object that number held, however
+     * its generation seat classified it. A null kind retires the name outright, as
+     * {@link #removeName(int)} does.
+     *
+     * @return true when the name was live before this call
+     */
+    public boolean removeName(int name, NameKind kind) {
+        if (kind == null) {
+            return removeName(name);
+        }
+        boolean wasLive = this.liveNames.contains(name);
+        int claims = this.kindClaims.get(name);
+        int remaining = claims & ~(1 << kind.ordinal());
+        // Retire outright when nothing is left, or when the unclassified claim was
+        // the only one there was. An UNKNOWN claim left behind by another family's
+        // delete is a live unclassified object, not a sole claim: it stays until a
+        // delete seat retires it in its turn.
+        if (remaining == 0 || claims == (1 << NameKind.UNKNOWN.ordinal())) {
+            removeName(name);
+            return wasLive;
+        }
+        this.kindClaims.put(name, remaining);
+        if (kind == NameKind.TEXTURE) {
+            // The null-allocated classification is the texture half's record; it must
+            // not outlive that half on a number another family still holds.
+            this.nullAllocatedNames.remove(name);
+        }
+        return wasLive;
     }
 
     public boolean isLive(int name) { return this.liveNames.contains(name); }
@@ -214,8 +244,13 @@ public final class GlsmNameLedger {
      * carries none (never issued through a classified seat, or already retired).
      */
     public NameKind kindOf(int name) {
-        NameKind kind = this.nameKinds.get(name);
-        return kind != null ? kind : NameKind.UNKNOWN;
+        int claims = this.kindClaims.get(name);
+        // Exactly one claimant tags the name; none, an unclassified claim, or two
+        // families sharing the number all read UNKNOWN (see kindClaims).
+        if (claims == 0 || (claims & (claims - 1)) != 0) {
+            return NameKind.UNKNOWN;
+        }
+        return NameKind.values()[Integer.numberOfTrailingZeros(claims)];
     }
 
     /**
@@ -295,6 +330,42 @@ public final class GlsmNameLedger {
                 return NameKind.PROGRAM_PIPELINE;
             case "glIsTransformFeedback":
                 return NameKind.TRANSFORM_FEEDBACK;
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * The kind a delete function's name retires, or null when the delete has no ledger
+     * kind (glDeleteLists retires its allocator range outright, glDeleteSync the 64-bit
+     * sync set). Mirrors {@link #kindForGenerateName} so a generation seat and its
+     * delete seat always agree on the family whose claim they file and drop.
+     */
+    public static NameKind kindForDeleteName(String functionName) {
+        String base = stripExtensionSuffix(functionName);
+        switch (base) {
+            case "glDeleteTextures":
+                return NameKind.TEXTURE;
+            case "glDeleteBuffers":
+                return NameKind.BUFFER;
+            case "glDeleteFramebuffers":
+                return NameKind.FRAMEBUFFER;
+            case "glDeleteRenderbuffers":
+                return NameKind.RENDERBUFFER;
+            case "glDeleteVertexArrays":
+                return NameKind.VERTEX_ARRAY;
+            case "glDeleteQueries":
+                return NameKind.QUERY;
+            case "glDeleteSamplers":
+                return NameKind.SAMPLER;
+            case "glDeleteProgramPipelines":
+                return NameKind.PROGRAM_PIPELINE;
+            case "glDeleteTransformFeedbacks":
+                return NameKind.TRANSFORM_FEEDBACK;
+            case "glDeleteShader":
+                return NameKind.SHADER;
+            case "glDeleteProgram":
+                return NameKind.PROGRAM;
             default:
                 return null;
         }
