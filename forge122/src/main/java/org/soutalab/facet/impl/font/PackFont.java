@@ -8,12 +8,18 @@ import java.util.Properties;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.MemoryCacheImageInputStream;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /** Resource-pack bitmap font data in normalized units of an eight-pixel glyph cell. */
 public final class PackFont {
+    private static final Logger LOGGER = LogManager.getLogger("FacetFont");
     private static final int GRID = 16;
     private static final int MAX_SHEET_EDGE = 2048;
     private static final int MAX_PROPERTIES_BYTES = 16 * 1024;
+    /** Declared-but-unhonoured sidecar summaries already named in a warning (#5734). */
+    private static final java.util.Set<String> WARNED_UNSUPPORTED =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     @FunctionalInterface
     public interface Resources {
@@ -35,11 +41,14 @@ public final class PackFont {
         private final float[] ink;
         private final int[] advances;
         private final boolean linear;
+        private final java.util.List<String> unsupportedKeys;
 
-        private Metrics(float[] ink, int[] advances, boolean linear) {
+        private Metrics(float[] ink, int[] advances, boolean linear,
+                java.util.List<String> unsupportedKeys) {
             this.ink = ink;
             this.advances = advances;
             this.linear = linear;
+            this.unsupportedKeys = unsupportedKeys;
         }
 
         public float inkWidth(int index) {
@@ -52,6 +61,18 @@ public final class PackFont {
 
         public boolean linear() {
             return linear;
+        }
+
+        /**
+         * Sidecar keys the pack declared whose requested effect Facet does
+         * not produce yet ({@code offsetBold}, {@code blend}; #5734), in
+         * that order. Empty when the sidecar declares neither, or only an
+         * {@code offsetBold} of 1.0, which is the offset Facet already
+         * draws. This is the loader census for the staged keys; each
+         * distinct declaration is also named once in a load warning.
+         */
+        public java.util.List<String> unsupportedKeys() {
+            return unsupportedKeys;
         }
 
         public void install(int[] vanillaWidths) {
@@ -148,7 +169,7 @@ public final class PackFont {
                                     || isPad(widthValue.charAt(valueEnd - 1)))) {
                         throw new NumberFormatException("padded width");
                     }
-                    float width = parseWidthValue(widthValue, valueStart, valueEnd);
+                    float width = parsePlainDecimal(widthValue, valueStart, valueEnd);
                     if (Float.isFinite(width) && width >= 0 && width <= 64) {
                         overrides[index] = Math.round(width);
                         hasOverrides = true;
@@ -177,6 +198,32 @@ public final class PackFont {
         boolean blurOff = blur != null
                 && (asciiTrimmedEqualsIgnoreCase(blur, "false")
                         || asciiTrimmedEqualsIgnoreCase(blur, "off"));
+        // offsetBold/blend are parsed and named, not honoured yet (#5734):
+        // where the bold offset lives so draw and measurement stay in sync,
+        // and which blend state glyph capture takes, are still open calls,
+        // so a declared key whose requested effect differs from what Facet
+        // draws is recorded on the metrics census and warned about once
+        // instead of staying silent. An offsetBold of exactly 1.0 asks for
+        // the offset already drawn, so it is not named. Garbled entries
+        // stay silent like garbled width/blur entries. The warning fires
+        // even when the sheet itself is plain vanilla and metrics stays
+        // null, so that pack is not silent either.
+        java.util.List<String> unsupportedKeys = new java.util.ArrayList<>(2);
+        StringBuilder unsupportedSummary = new StringBuilder();
+        Float offsetBold = parseOffsetBold(properties, keys);
+        if (offsetBold != null && offsetBold != 1.0F) {
+            unsupportedKeys.add("offsetBold");
+            unsupportedSummary.append("offsetBold=").append(offsetBold);
+        }
+        Boolean blend = parseBlend(properties, keys);
+        if (blend != null) {
+            unsupportedKeys.add("blend");
+            if (!unsupportedSummary.isEmpty()) unsupportedSummary.append(", ");
+            unsupportedSummary.append("blend=").append(blend);
+        }
+        if (!unsupportedKeys.isEmpty()) {
+            warnUnsupportedOnce(unsupportedSummary.toString());
+        }
         if (!alternate && !hd && !hasOverrides && !blurOn) return null;
         boolean linear = !blurOff && (hd || blurOn);
         int cell = image.getWidth() / GRID;
@@ -195,10 +242,88 @@ public final class PackFont {
             ink[index] = Math.min(measured, 7.99F);
             advances[index] = overrides[index] >= 0 ? overrides[index] : index == 32 ? 4 : Math.round(measured) + 1;
         }
-        return new Metrics(ink, advances, linear);
+        return new Metrics(ink, advances, linear,
+                java.util.List.copyOf(unsupportedKeys));
     }
 
-    // The width.<index>=<width> grammar writes plain numbers:
+    /**
+     * Names a declared-but-unhonoured sidecar summary once per JVM, so a
+     * pack shipping {@code offsetBold}/{@code blend} is told at load
+     * instead of on every resource reload. A changed declaration warns
+     * again. Returns whether this call claimed the warning.
+     */
+    static boolean warnUnsupportedOnce(String summary) {
+        if (!WARNED_UNSUPPORTED.add(summary)) return false;
+        LOGGER.warn("Font sidecar key(s) {} are parsed but not honoured yet: "
+                + "the bold offset stays at the vanilla 1.0 and glyph blending "
+                + "is unchanged (#5734)", summary);
+        return true;
+    }
+
+    /**
+     * The declared {@code offsetBold} value, or null when undeclared or
+     * every spelling is garbled. Any ASCII case is recognised like
+     * {@code width.*}/{@code blur}; the canonical spelling is tried first
+     * and a rejected entry leaves a valid case variant able to supply the
+     * value. Plain decimals only, as for width values.
+     */
+    private static Float parseOffsetBold(Properties properties,
+            java.util.List<String> keys) {
+        for (String value : sidecarValues(properties, keys, "offsetBold")) {
+            int valueStart = asciiTrimStart(value);
+            int valueEnd = asciiTrimEnd(value, valueStart);
+            if (valueStart < valueEnd
+                    && (isPad(value.charAt(valueStart))
+                            || isPad(value.charAt(valueEnd - 1)))) {
+                continue;
+            }
+            try {
+                float offset = parsePlainDecimal(value, valueStart, valueEnd);
+                if (Float.isFinite(offset) && offset >= 0 && offset <= 64) {
+                    return offset;
+                }
+            } catch (NumberFormatException ignored) {
+                // One bad spelling does not discard a valid variant.
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The declared {@code blend} value, or null when undeclared or every
+     * spelling is garbled. Recognised spellings match {@code blur}'s.
+     */
+    private static Boolean parseBlend(Properties properties,
+            java.util.List<String> keys) {
+        for (String value : sidecarValues(properties, keys, "blend")) {
+            if (asciiTrimmedEqualsIgnoreCase(value, "true")
+                    || asciiTrimmedEqualsIgnoreCase(value, "on")) {
+                return Boolean.TRUE;
+            }
+            if (asciiTrimmedEqualsIgnoreCase(value, "false")
+                    || asciiTrimmedEqualsIgnoreCase(value, "off")) {
+                return Boolean.FALSE;
+            }
+        }
+        return null;
+    }
+
+    /** Values for a sidecar key: canonical spelling first, then case variants in sorted order. */
+    private static java.util.List<String> sidecarValues(Properties properties,
+            java.util.List<String> keys, String canonical) {
+        java.util.List<String> values = new java.util.ArrayList<>(2);
+        String exact = properties.getProperty(canonical);
+        if (exact != null) values.add(exact);
+        for (String key : keys) {
+            if (!key.equals(canonical) && asciiEqualsIgnoreCase(key, canonical)) {
+                values.add(properties.getProperty(key));
+            }
+        }
+        return values;
+    }
+
+    // The width.<index>=<width> grammar (and offsetBold, which shares
+    // the plain-decimal value parser below) writes plain numbers:
     // Integer.parseInt/Float.parseFloat alone would also accept Java
     // spellings (width.+65, width.66=+3, width.67=3f, width.68=0x1.0p1),
     // installing each as the glyph advance instead of ignoring the
@@ -226,7 +351,7 @@ public final class PackFont {
         return (int) index;
     }
 
-    private static float parseWidthValue(String value, int start, int end) {
+    private static float parsePlainDecimal(String value, int start, int end) {
         int i = start;
         boolean digits = false;
         while (i < end && value.charAt(i) >= '0' && value.charAt(i) <= '9') {
@@ -269,7 +394,9 @@ public final class PackFont {
     // Sidecar keys/values are ASCII: regionMatches(true)/equalsIgnoreCase
     // also fold Unicode lookalikes (dotless ı -> I, long ſ -> S), so a
     // a dotless-i width key or a long-s false value would land as the
-    // canonical spelling. Match ASCII case only.
+    // canonical spelling. Match ASCII case only, folding both sides so a
+    // canonical key with an uppercase letter (offsetBold) still matches
+    // its all-uppercase spelling.
     private static boolean asciiEqualsIgnoreCase(String value, String canonical) {
         return value.length() == canonical.length()
                 && asciiStartsWithIgnoreCase(value, canonical);
@@ -281,6 +408,7 @@ public final class PackFont {
             char c = value.charAt(i);
             char want = prefix.charAt(i);
             if (c >= 'A' && c <= 'Z') c = (char) (c + ('a' - 'A'));
+            if (want >= 'A' && want <= 'Z') want = (char) (want + ('a' - 'A'));
             if (c != want) return false;
         }
         return true;
