@@ -823,10 +823,16 @@ public final class McPatcherPackScanner {
                 // names contains k, the one letter a Unicode fold can
                 // reach (Kelvin sign), so the ASCII match rules exactly
                 // as the lower-cased switch did, lookalikes included.
-                String label = asciiEqualsIgnoreCase(seg[3], "gui") ? "custom GUI"
-                        : asciiEqualsIgnoreCase(seg[3], "anim") ? "custom animations"
-                        : asciiEqualsIgnoreCase(seg[3], "lightmap") ? "custom lightmap"
-                        : null;
+                // The three labels have distinct lengths: dispatch
+                // on the segment length so only the candidate of
+                // that length is compared, instead of trying all
+                // three on every pack path segment.
+                String label = switch (seg[3].length()) {
+                    case 3 -> asciiEqualsIgnoreCase(seg[3], "gui") ? "custom GUI" : null;
+                    case 4 -> asciiEqualsIgnoreCase(seg[3], "anim") ? "custom animations" : null;
+                    case 8 -> asciiEqualsIgnoreCase(seg[3], "lightmap") ? "custom lightmap" : null;
+                    default -> null;
+                };
                 if (label != null) {
                     counts.merge(label + " (" + root + "/" + seg[3] + "/)", 1, Integer::sum);
                 }

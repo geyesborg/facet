@@ -72,4 +72,13 @@ class McPatcherUnsupportedFolderLabelContractTest {
                 "assets/minecraft/optifine/ANIM")).isEmpty(),
                 "supported kinds and bare folders with no file stay silent");
     }
+
+    @Test
+    void sameLengthNearMissFoldersStaySilent() {
+        assertTrue(McPatcherPackScanner.unsupportedFeatures(List.of(
+                "assets/minecraft/optifine/guo/file.png",
+                "assets/minecraft/optifine/anix/file.png",
+                "assets/minecraft/optifine/lightmax/file.png")).isEmpty());
+    }
+
 }
