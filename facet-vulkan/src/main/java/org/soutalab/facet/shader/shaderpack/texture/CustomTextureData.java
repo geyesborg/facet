@@ -50,7 +50,11 @@ public abstract class CustomTextureData {
 	public static final class LightmapMarker extends CustomTextureData {
 		@Override
 		public boolean equals(Object obj) {
-			return obj.getClass() == this.getClass();
+			// Every marker is the same table entry, so markers equal each
+			// other and nothing else. The null case needs its own answer:
+			// dereferencing obj threw instead of returning false, breaking
+			// the equals contract every sibling entry here keeps.
+			return obj != null && obj.getClass() == this.getClass();
 		}
 
 		@Override
