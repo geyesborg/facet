@@ -99,7 +99,7 @@ final class AtlasWriteJournal {
             return -1;
         }
         try {
-            return parseAsciiInt(asciiTrim(raw));
+            return parseAsciiInt(raw, 0, raw.length());
         } catch (NumberFormatException notANumber) {
             return -1;
         }
@@ -165,26 +165,47 @@ final class AtlasWriteJournal {
         if (raw == null) {
             return null;
         }
-        String value = asciiTrim(raw);
-        if (value.isEmpty()) {
+        int start = 0;
+        int end = raw.length();
+        while (start < end && isAsciiWhitespace(raw.charAt(start))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace(raw.charAt(end - 1))) {
+            end--;
+        }
+        if (start == end) {
             return null;
         }
-        if (value.equals("1") || value.equalsIgnoreCase("true")) {
+        if ((end - start == 1 && raw.charAt(start) == '1')
+                || (end - start == 4 && raw.regionMatches(true, start, "true", 0, 4))) {
             return new int[][]{DEFAULT_POISON_CELLS[0].clone(), DEFAULT_POISON_CELLS[1].clone()};
         }
-        String[] parts = value.split(":");
-        if (parts.length < 1 || parts.length > 2) {
+        // Cell bounds in the raw value, read in place: no regex split, no
+        // segment copies, no trim copies. Split's trailing empty segments
+        // drop exactly as before, so a trailing colon still arms its one
+        // cell while a third cell still refuses the whole value.
+        int[] cellBounds = new int[4];
+        int cellCount = segmentBounds(raw, start, end, ':', cellBounds);
+        if (cellCount < 1 || cellCount > 2) {
             return null;
         }
-        int[][] cells = new int[parts.length][];
-        for (int i = 0; i < parts.length; i++) {
-            String[] coords = asciiTrim(parts[i]).split(",");
-            if (coords.length != 2) {
+        int[][] cells = new int[cellCount][];
+        for (int i = 0; i < cellCount; i++) {
+            int cellStart = cellBounds[i * 2];
+            int cellEnd = cellBounds[i * 2 + 1];
+            while (cellStart < cellEnd && isAsciiWhitespace(raw.charAt(cellStart))) {
+                cellStart++;
+            }
+            while (cellEnd > cellStart && isAsciiWhitespace(raw.charAt(cellEnd - 1))) {
+                cellEnd--;
+            }
+            int[] coordBounds = new int[4];
+            if (segmentBounds(raw, cellStart, cellEnd, ',', coordBounds) != 2) {
                 return null;
             }
             try {
-                int u = parseAsciiInt(asciiTrim(coords[0]));
-                int v = parseAsciiInt(asciiTrim(coords[1]));
+                int u = parseAsciiInt(raw, coordBounds[0], coordBounds[1]);
+                int v = parseAsciiInt(raw, coordBounds[2], coordBounds[3]);
                 if (u < 0 || v < 0) {
                     return null;
                 }
@@ -197,43 +218,78 @@ final class AtlasWriteJournal {
     }
 
     /**
-     * Parses an ASCII decimal token. {@code Integer.parseInt} alone also
-     * accepts Unicode digits ({@code Character.digit}: fullwidth,
+     * The first two {@code separator} segments between {@code start} and
+     * {@code end} as bounds in {@code bounds}, returning the segment count
+     * {@code String.split} would report: trailing empty segments drop, so
+     * the count is the position of the last non-empty segment (0 when every
+     * segment is empty).
+     */
+    private static int segmentBounds(String value, int start, int end, char separator, int[] bounds) {
+        int count = 0;
+        int lastNonEmpty = 0;
+        int segmentStart = start;
+        for (int i = start; i <= end; i++) {
+            if (i == end || value.charAt(i) == separator) {
+                if (count < 2) {
+                    bounds[count * 2] = segmentStart;
+                    bounds[count * 2 + 1] = i;
+                }
+                count++;
+                if (i > segmentStart) {
+                    lastNonEmpty = count;
+                }
+                segmentStart = i + 1;
+            }
+        }
+        return lastNonEmpty;
+    }
+
+    /**
+     * Parses an ASCII decimal token between its bounds. {@code Integer.parseInt}
+     * alone also accepts Unicode digits ({@code Character.digit}: fullwidth,
      * Arabic-Indic, Devanagari), so a garbled arming id or poison coord
      * canonicalised onto the real texture/cells instead of refusing like
      * a control-padded value; token digits are ASCII, like the token
      * whitespace below. The optional ASCII sign and leading zeros parse
-     * as before, and overflow still throws into the not-a-number catch.
-     */
-    private static int parseAsciiInt(String value) {
-        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
-        if (start == value.length()) {
-            throw new NumberFormatException(value);
-        }
-        for (int i = start; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (c < '0' || c > '9') {
-                throw new NumberFormatException(value);
-            }
-        }
-        return Integer.parseInt(value);
-    }
-
-    /**
-     * Trims ASCII whitespace (space/tab/CR/LF/VT/FF) only, unlike
+     * as before, and overflow still throws into the not-a-number catch,
+     * including the {@code Integer.MIN_VALUE} spelling. Padding trims
+     * ASCII whitespace only (space/tab/CR/LF/VT/FF), unlike
      * {@code String.trim} removing every control at or below space and
-     * landing a control-padded poison value as canonical.
+     * landing a control-padded value as canonical.
      */
-    private static String asciiTrim(String value) {
-        int start = 0;
-        int end = value.length();
+    private static int parseAsciiInt(String value, int start, int end) {
         while (start < end && isAsciiWhitespace(value.charAt(start))) {
             start++;
         }
         while (end > start && isAsciiWhitespace(value.charAt(end - 1))) {
             end--;
         }
-        return value.substring(start, end);
+        boolean negative = start < end && value.charAt(start) == '-';
+        if (start < end && (value.charAt(start) == '+' || negative)) {
+            start++;
+        }
+        if (start == end) {
+            throw new NumberFormatException();
+        }
+        int result = 0;
+        for (int i = start; i < end; i++) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                throw new NumberFormatException();
+            }
+            int digit = c - '0';
+            if (result < (Integer.MIN_VALUE + digit) / 10) {
+                throw new NumberFormatException();
+            }
+            result = result * 10 - digit;
+        }
+        if (!negative) {
+            if (result == Integer.MIN_VALUE) {
+                throw new NumberFormatException();
+            }
+            result = -result;
+        }
+        return result;
     }
 
     private static boolean isAsciiWhitespace(char c) {
