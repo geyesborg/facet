@@ -274,19 +274,26 @@ class RandomEntitiesRuntimeAssetFastPathTest {
     }
 
     @Test
-    void assetCacheIsProbedOncePerResolve() throws IOException {
+    void assetCacheCachedMissProbeIsLockFree() throws IOException {
         // Structural pin (labelled as such): the cached-miss answer is a
-        // sentinel, so resolve needs one ASSET_CACHE get, not containsKey+get
-        // under the lock on every per-entity call. Behavioural pins above
-        // cover the answers; this pins the probe count the answers rely on.
+        // sentinel in a concurrent map, so resolve returns the unvaried
+        // texture from one lock-free get instead of entering LOCK for a
+        // containsKey+get on every per-entity call. Behavioural pins above
+        // cover the answers, including reinstall dropping them; this pins
+        // the probe shape those answers rely on.
         String source = java.nio.file.Files.readString(findRepoFile(
                 "forge122/src/main/java/org/soutalab/facet/forge/mcpatcher/RandomEntitiesRuntime.java",
                 "src/main/java/org/soutalab/facet/forge/mcpatcher/RandomEntitiesRuntime.java"));
         assertFalse(source.contains("ASSET_CACHE.containsKey"),
                 "resolve must not double-probe ASSET_CACHE");
-        assertEquals(1, source.split("ASSET_CACHE\\.get\\(", -1).length - 1,
-                "exactly one ASSET_CACHE get seat");
+        assertTrue(source.contains("ConcurrentHashMap<ResourceLocation, MobPackScanner.MobAsset> ASSET_CACHE"),
+                "ASSET_CACHE is concurrent so the cached-miss probe needs no lock");
         assertTrue(source.contains("NO_ASSET"), "cached misses are the NO_ASSET sentinel");
+        int resolve = source.indexOf("public static ResourceLocation resolve");
+        int probe = source.indexOf("ASSET_CACHE.get(baseTexture)", resolve);
+        int lock = source.indexOf("synchronized (LOCK)", resolve);
+        assertTrue(probe >= 0 && probe < lock,
+                "the cached-miss probe runs before LOCK is entered");
     }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
