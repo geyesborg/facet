@@ -18551,6 +18551,27 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         return released;
     }
 
+    /**
+     * Tears down the direct-GL converter sink and its attachment slab (#6773): the settled
+     * backend delete and the context's direct-GL teardown both reach this seat, after the device
+     * is idle. The sink's close is idempotent, and the fields are cleared first so no later draw
+     * or second teardown can resolve the closed sink or a stale slab.
+     */
+    void facet$teardownDirectGlSink() {
+        VulkanDirectGlSink sink = this.directGlSink;
+        org.soutalab.facet.vulkan.hal.TransientAttachmentSlab slab = this.directGlAttachmentSlab;
+        try {
+            if (sink != null) {
+                sink.close();
+            } else if (slab != null) {
+                slab.close();
+            }
+        } finally {
+            this.directGlSink = null;
+            this.directGlAttachmentSlab = null;
+        }
+    }
+
     long flushBeforeGlDrawCalls;
 
     long flushBeforeGlDrawWithGroups;

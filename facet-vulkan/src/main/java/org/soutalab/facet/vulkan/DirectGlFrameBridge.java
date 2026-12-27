@@ -160,6 +160,13 @@ public final class DirectGlFrameBridge {
         converterSink = sink;
     }
 
+    /** Clears the converter seat when it still names {@code sink}; another sink's seat is left alone. */
+    public static void unregisterConverterSink(VulkanDirectGlSink sink) {
+        if (sink != null && converterSink == sink) {
+            converterSink = null;
+        }
+    }
+
     /**
      * Ends any main rendering instance the converter holds open in
      * {@code buffer}, ahead of a frame-machinery recording (a pass begin and

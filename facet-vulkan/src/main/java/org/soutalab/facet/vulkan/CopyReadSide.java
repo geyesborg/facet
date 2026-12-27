@@ -1141,6 +1141,9 @@ class CopyReadSide {
                                 frame.context.device(), attachmentMemoryType);
                 funnel.directGlSink = new VulkanDirectGlSink(frame.context,
                         funnel.textureRegistry, funnel.directGlAttachmentSlab);
+                // Context teardown runs the funnel-owned seat, so the funnel fields and static
+                // converter seats clear on that path too without touching a closed sink twice (#6773).
+                frame.context.setDirectGlTeardown(funnel::facet$teardownDirectGlSink);
                 org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR
                         .setSink(funnel.directGlSink);
                 // The frame bridge's converter seat: the machinery's pass
