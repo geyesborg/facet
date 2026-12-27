@@ -98,6 +98,16 @@ class NestedFolderPackContractTest {
     }
 
     @Test
+    void shadersBeyondSupportedNestingResolvesToNullWithoutDeepScan() throws IOException {
+        Path pack = tempDir.resolve("MyPack");
+        Path deep = Files.createDirectories(
+                pack.resolve("backup").resolve("nested").resolve("shaders"));
+        Files.writeString(deep.resolve("composite.fsh"), "#version 120\n");
+
+        assertNull(ShaderPackRuntime.findShadersRoot(pack));
+    }
+
+    @Test
     void fileNamedShadersAtTopDoesNotBlockNestedRoot() throws IOException {
         Path pack = tempDir.resolve("MyPack");
         Files.createDirectories(pack);

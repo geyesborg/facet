@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -121,6 +122,74 @@ class ShaderPackAccessFingerprintTest {
                 Files.getLastModifiedTime(program).toMillis() + 60_000L));
         assertNotEquals(snapshot, ShaderPackAccess.packFingerprint(root, "NestedPack"),
                 "rewriting a nested shader file must move the fingerprint");
+    }
+
+    @Test
+    void malformedPackNamesReturnNoFingerprintWithoutResolvingPaths(@TempDir Path tempDir)
+            throws IOException {
+        Path root = Files.createDirectories(tempDir.resolve("shaderpacks"));
+        Path outsidePack = Files.createDirectories(tempDir.resolve("OutsidePack"));
+        Path outsideShaders = Files.createDirectories(outsidePack.resolve("shaders"));
+        Files.writeString(outsideShaders.resolve("composite.fsh"), "void main() {}\n");
+        Path nestedShaders = Files.createDirectories(
+                root.resolve("a").resolve("b").resolve("shaders"));
+        Files.writeString(nestedShaders.resolve("composite.fsh"), "void main() {}\n");
+
+        assertNull(ShaderPackAccess.packFingerprint(root, ".."),
+                "a parent-directory name must be refused before resolution");
+        assertNull(ShaderPackAccess.packFingerprint(root, "../OutsidePack"),
+                "traversal outside the root must be refused before resolution");
+        assertNull(ShaderPackAccess.packFingerprint(root, outsidePack.toString()),
+                "an absolute path must be refused before resolution");
+        assertNull(ShaderPackAccess.packFingerprint(root, "a/b"),
+                "a separator must be refused before resolution");
+        assertNull(ShaderPackAccess.packFingerprint(root, "a\\b"),
+                "a backslash separator must be refused before resolution");
+        assertNull(ShaderPackAccess.packFingerprint(root, "bad\0name"),
+                "a NUL-bearing name must be refused instead of throwing");
+    }
+
+    @Test
+    void symlinkedPackEscapingTheRootYieldsNoFingerprint(@TempDir Path tempDir)
+            throws IOException {
+        Path root = Files.createDirectories(tempDir.resolve("shaderpacks"));
+        Path outsidePack = Files.createDirectories(tempDir.resolve("OutsidePack"));
+        Path outsideShaders = Files.createDirectories(outsidePack.resolve("shaders"));
+        Files.writeString(outsideShaders.resolve("composite.fsh"), "void main() {}\n");
+        try {
+            Files.createSymbolicLink(root.resolve("Escape"), outsidePack);
+        } catch (UnsupportedOperationException | IOException e) {
+            org.junit.jupiter.api.Assumptions.abort("symbolic links unavailable: " + e);
+        }
+
+        assertNull(ShaderPackAccess.packFingerprint(root, "Escape"),
+                "a pack symlink leaving the shaderpacks root must not be fingerprinted");
+    }
+
+    @Test
+    void missingShadersRootFingerprintsOnlyTheEntryWithoutDeepScan(@TempDir Path root)
+            throws IOException {
+        Path pack = Files.createDirectories(root.resolve("NoShaders"));
+        Path deepShaders = Files.createDirectories(
+                pack.resolve("backup").resolve("nested").resolve("shaders"));
+        Path deepProgram = deepShaders.resolve("composite.fsh");
+        Files.writeString(deepProgram, "void main() {}\n");
+
+        String snapshot = ShaderPackAccess.packFingerprint(root, "NoShaders");
+        assertNotNull(snapshot,
+                "a readable pack entry without a supported shaders root still fingerprints");
+        assertTrue(snapshot.startsWith("NoShaders:"),
+                "the pack entry itself contributes to the fingerprint");
+        assertFalse(snapshot.contains("composite.fsh"),
+                "a shaders/ beyond supported nesting must not be discovered by the retry scan");
+        assertEquals(snapshot, ShaderPackAccess.packFingerprint(root, "NoShaders"),
+                "the missing-root fingerprint stays stable while nothing changes");
+
+        Files.writeString(deepProgram, "void main() { /* ignored */ }\n");
+        Files.setLastModifiedTime(deepProgram, FileTime.fromMillis(
+                Files.getLastModifiedTime(deepProgram).toMillis() + 60_000L));
+        assertEquals(snapshot, ShaderPackAccess.packFingerprint(root, "NoShaders"),
+                "editing a shaders/ beyond supported nesting does not trigger an unbounded scan");
     }
 
     @Test

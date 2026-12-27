@@ -368,17 +368,24 @@ public final class ShaderPackRuntime {
                 && new ShaderpackDirectoryManager(shaderpacksRoot).isValidShaderpack(candidate);
     }
 
-    /**
-     * The on-disk entry for a configured pack name, or null when the name is not a
-     * single segment under the shaderpacks root. The config documents a pack name
-     * from that directory and the GUI only writes names {@code enumerate()} found
-     * there, so a separator, {@code .}/{@code ..}, an absolute or drive-relative
-     * form, or a NUL can only come from a hand-edited or tool-written config:
-     * resolving it anyway would activate a pack outside the managed folder, and
-     * a NUL-bearing name throws {@code InvalidPathException} out of
-     * {@link #activate} instead of landing in the compile-failed state.
-     */
     private Path resolvePackEntry(String packName) {
+        return resolvePackEntry(shaderpacksRoot, packName);
+    }
+
+    /**
+     * The on-disk entry for a configured pack name under {@code shaderpacksRoot},
+     * or null when the name is not a single segment under that root. Activation
+     * and the forge retry fingerprint both resolve through this guard: the config
+     * documents a pack name from that directory and the GUI only writes names
+     * {@code enumerate()} found there, so a separator, {@code .}/{@code ..}, an
+     * absolute or drive-relative form, or a NUL can only come from a hand-edited
+     * or tool-written config. Resolving it anyway would reach a pack outside the
+     * managed folder, and a NUL-bearing name throws {@code InvalidPathException}
+     * out of {@link #activate} instead of landing in the compile-failed state. An
+     * entry that exists must also resolve inside the root's real path, so a
+     * symlinked pack folder cannot escape the managed folder either.
+     */
+    public static Path resolvePackEntry(Path shaderpacksRoot, String packName) {
         if (shaderpacksRoot == null || packName == null || packName.isEmpty()
                 || packName.equals(".") || packName.equals("..")
                 || packName.indexOf('/') >= 0 || packName.indexOf('\\') >= 0
@@ -394,7 +401,22 @@ public final class ShaderPackRuntime {
         // Single-segment names resolve to a direct child; anything else (an
         // absolute or drive-relative form the separator check cannot see on
         // every platform) has a different parent and is refused the same way.
-        return shaderpacksRoot.equals(candidate.getParent()) ? candidate : null;
+        if (!shaderpacksRoot.equals(candidate.getParent())) {
+            return null;
+        }
+        try {
+            if (Files.exists(candidate, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                Path realRoot = shaderpacksRoot.toRealPath();
+                Path realCandidate = candidate.toRealPath();
+                if (realCandidate.equals(realRoot)
+                        || !realCandidate.startsWith(realRoot)) {
+                    return null;
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+        return candidate;
     }
 
     public String activePackName() {
@@ -671,16 +693,18 @@ public final class ShaderPackRuntime {
      * wins by depth. The pack folder itself never counts, mirroring the
      * validity check.
      *
-     * <p>The search is bounded by the answer's depth, not the pack's size:
-     * a top-level {@code shaders/} is unbeatable, so it returns without
-     * touching any sibling folder, and otherwise directories are scanned
-     * breadth-first by increasing depth, returning the first {@code shaders}
+     * <p>The search is bounded by both the answer's depth and
+     * {@link #MAX_SHADERS_ROOT_DEPTH}: a top-level {@code shaders/} is
+     * unbeatable, so it returns without touching any sibling folder, and
+     * otherwise directories are scanned breadth-first through at most the
+     * supported nesting (a top-level {@code shaders/} or one wrapper folder
+     * such as {@code MyPack/shaders/}), returning the first {@code shaders}
      * directory found - the shallowest one, with same-depth ties settled in
-     * directory-listing order as the old whole-tree walk settled them. A
-     * huge sibling tree is therefore only ever listed down to the depth of
-     * the root it sits beside, and an unreadable sibling subtree is skipped
-     * instead of failing a pack whose {@code shaders/} is fine. Only the
-     * pack entry itself failing to list still propagates, as before.
+     * directory-listing order as the old whole-tree walk settled them. A pack
+     * without a root within that nesting therefore resolves to null without
+     * exhausting a deep unrelated tree, an unreadable sibling subtree is
+     * skipped instead of failing a pack whose {@code shaders/} is fine, and
+     * only the pack entry itself failing to list still propagates, as before.
      * Symlinked directories are not descended into, matching the old walk
      * without {@code FOLLOW_LINKS}; a symlink named {@code shaders} pointing
      * at a directory still counts, as it did.
@@ -701,7 +725,8 @@ public final class ShaderPackRuntime {
         java.util.ArrayDeque<Path> level = new java.util.ArrayDeque<>();
         level.add(packEntry);
         boolean entryLevel = true;
-        while (!level.isEmpty()) {
+        int depth = 1;
+        while (!level.isEmpty() && depth <= MAX_SHADERS_ROOT_DEPTH) {
             java.util.ArrayDeque<Path> nextLevel = new java.util.ArrayDeque<>();
             // A non-canonical spelling (SHADERS) at this depth is only a
             // fallback: an exact shaders at the same depth still wins, so
@@ -723,8 +748,9 @@ public final class ShaderPackRuntime {
                                 caseFallback = child;
                             }
                         }
-                        if (Files.isDirectory(child,
-                                java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        if (depth < MAX_SHADERS_ROOT_DEPTH
+                                && Files.isDirectory(child,
+                                        java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                             nextLevel.add(child);
                         }
                     }
@@ -741,9 +767,19 @@ public final class ShaderPackRuntime {
             }
             entryLevel = false;
             level = nextLevel;
+            depth++;
         }
         return null;
     }
+
+    /**
+     * How many directory levels the shallow-root search descends from the pack
+     * entry: depth 1 is a top-level {@code shaders/}, depth 2 is the supported
+     * single wrapper folder ({@code MyPack/shaders/}, including a wrapped zip).
+     * Bounding the search keeps a pack without a {@code shaders/} root from
+     * exhausting a deep unrelated tree on every activation and retry check.
+     */
+    private static final int MAX_SHADERS_ROOT_DEPTH = 2;
 
     /**
      * Whether {@code name} is the {@code shaders} folder in any ASCII

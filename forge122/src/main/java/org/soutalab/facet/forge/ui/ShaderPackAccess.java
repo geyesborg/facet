@@ -436,22 +436,32 @@ public final class ShaderPackAccess {
      * A cheap on-disk fingerprint of a pack over an explicit shaderpacks root:
      * the pack entry itself (a folder or a zip file) plus EVERY entry of its
      * resolved shaders tree, walked recursively, each as name:size:mtime. The
-     * tree is resolved through the same shallow-root search activation compiles
-     * ({@link ShaderPackRuntime#findShadersRoot(Path)}): top-level
-     * {@code shaders/}, a case-variant {@code SHADERS/}, or a nested
-     * {@code MyPack/MyPack/shaders/}. A zip pack still contributes only the
-     * archive file itself. The recursion is BH13-2: dimension programs live one
-     * level deeper ({@code shaders/world0/} and friends) and shared includes
-     * under lib/ subdirectories, so the previous direct-children-only walk was
-     * blind to an in-place edit of exactly the files a user fixes after a
-     * compile failure - the fingerprint never moved and the T1-5g retry never
-     * fired. The walk runs at most once a second and only while a selection
-     * sits in COMPILE_FAILED, so the full listing stays cheap. Null when the
-     * fingerprint cannot be read - an unreadable pack never triggers a retry.
+     * pack name goes through the same single-segment guard activation uses
+     * ({@link ShaderPackRuntime#resolvePackEntry(Path, String)}), so a malformed
+     * selection (a separator, {@code .}/{@code ..}, an absolute path, a NUL, or
+     * a symlink leaving the shaderpacks root) returns null before touching the
+     * filesystem. The tree is resolved through the same shallow-root search
+     * activation compiles ({@link ShaderPackRuntime#findShadersRoot(Path)}):
+     * top-level {@code shaders/}, a case-variant {@code SHADERS/}, or a nested
+     * {@code MyPack/MyPack/shaders/}, within that search's supported nesting
+     * depth so a pack without a shaders root does not walk a deep unrelated
+     * tree on every retry check. A zip pack still contributes only the archive
+     * file itself. The recursion is BH13-2: dimension programs live one level
+     * deeper ({@code shaders/world0/} and friends) and shared includes under
+     * lib/ subdirectories, so the previous direct-children-only walk was blind
+     * to an in-place edit of exactly the files a user fixes after a compile
+     * failure - the fingerprint never moved and the T1-5g retry never fired.
+     * The walk runs at most once a second and only while a selection sits in
+     * COMPILE_FAILED, so the full listing stays cheap. Null when the name is
+     * rejected or the fingerprint cannot be read - an unreadable pack never
+     * triggers a retry.
      */
     static String packFingerprint(Path root, String packName) {
         try {
-            Path pack = root.resolve(packName);
+            Path pack = ShaderPackRuntime.resolvePackEntry(root, packName);
+            if (pack == null) {
+                return null;
+            }
             StringBuilder out = new StringBuilder();
             appendFingerprint(out, pack);
             Path shaders = Files.isDirectory(pack)

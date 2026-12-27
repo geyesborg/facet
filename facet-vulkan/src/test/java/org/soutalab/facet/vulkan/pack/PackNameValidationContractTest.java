@@ -66,6 +66,24 @@ class PackNameValidationContractTest {
     }
 
     @Test
+    void symlinkedPackEscapingTheRootIsRefused(@TempDir Path tempDir) throws IOException {
+        Path root = Files.createDirectories(tempDir.resolve("shaderpacks"));
+        makePack(tempDir, "Outside");
+        try {
+            Files.createSymbolicLink(root.resolve("Escape"), tempDir.resolve("Outside"));
+        } catch (UnsupportedOperationException | IOException e) {
+            org.junit.jupiter.api.Assumptions.abort("symbolic links unavailable: " + e);
+        }
+        ShaderPackRuntime runtime = new ShaderPackRuntime(root);
+
+        assertFalse(runtime.isPackValid("Escape"));
+        assertFalse(runtime.activate("Escape"));
+        assertEquals(PackActivationMachine.State.COMPILE_FAILED,
+                runtime.activationMachine().state());
+        assertFalse(runtime.packActive());
+    }
+
+    @Test
     void ordinarySingleSegmentNamesAreUnchanged(@TempDir Path root) throws IOException {
         makePack(root, "Alpha");
         ShaderPackRuntime runtime = new ShaderPackRuntime(root);
