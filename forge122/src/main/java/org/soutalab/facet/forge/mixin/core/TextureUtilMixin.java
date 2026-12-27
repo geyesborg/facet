@@ -4,6 +4,7 @@ import net.minecraft.client.renderer.texture.TextureUtil;
 import org.soutalab.facet.vulkan.FacetBackend;
 import org.soutalab.facet.vulkan.FacetBackends;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -147,7 +148,8 @@ public class TextureUtilMixin {
                 StackTraceElement[] frames = stack;
                 StringBuilder caller = new StringBuilder();
                 for (int i = 2; i < Math.min(frames.length, 7); i++) {
-                    caller.append(frames[i].getClassName().replaceAll(".*\\.", "")).append('.')
+                    facet$appendSimpleClassName(caller, frames[i].getClassName());
+                    caller.append('.')
                             .append(frames[i].getMethodName()).append(':').append(frames[i].getLineNumber())
                             .append(" <- ");
                 }
@@ -260,5 +262,30 @@ public class TextureUtilMixin {
             // A bookkeeping hint must never break a texture upload: if anything goes wrong the mirror simply keeps
             // whatever it had, which is the behaviour that shipped before this hook existed.
         }
+    }
+
+    /**
+     * Appends the simple class name the upload-caller census prints: the text
+     * after the last dot, appended from bounds instead of compiling the
+     * {@code .*\.} regex and copying the stripped name out per frame. The
+     * regex dot does not cross a line terminator, so a name containing one
+     * keeps the original {@code replaceAll} ruling whole; class names carry
+     * none, so the bounds append is the path taken. Pure; {@code @Unique}
+     * and private per the mixin visibility contract, so the contract test
+     * drives it by reflection.
+     */
+    @Unique
+    private static void facet$appendSimpleClassName(StringBuilder out, String className) {
+        int lastDot = -1;
+        for (int i = 0; i < className.length(); i++) {
+            final char c = className.charAt(i);
+            if (c == '.') {
+                lastDot = i;
+            } else if (c == '\n' || c == '\r' || c == '\u0085' || c == '\u2028' || c == '\u2029') {
+                out.append(className.replaceAll(".*\\.", ""));
+                return;
+            }
+        }
+        out.append(className, lastDot + 1, className.length());
     }
 }
