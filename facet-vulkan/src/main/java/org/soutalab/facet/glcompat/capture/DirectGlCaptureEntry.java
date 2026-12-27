@@ -824,11 +824,20 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 // recording, the tracker viewport and the capture rectangle.
                 GLSMRasterizer.glViewport((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
                 return 0L;
-            case SEM_SCISSOR:
-                // The raw helper validates through GLSM and only moves the Lane 2
-                // mirror/counter for an accepted box.
-                NativeRasterState.glScissor((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
+            case SEM_SCISSOR: {
+                final int x = (int) c[0];
+                final int y = (int) c[1];
+                final int width = (int) c[2];
+                final int height = (int) c[3];
+                // GLSM validates/records the box; the Lane 2 mirror and call
+                // counter move only for an accepted box.
+                GLSMRasterizer.glScissor(x, y, width, height);
+                if (GLSMRasterizer.isValidScissor(width, height)) {
+                    NativeRasterState.current().noteScissorCall();
+                    NativeRasterState.current().scissor(x, y, width, height);
+                }
                 return 0L;
+            }
             case SEM_CLEAR:
                 recordClear((int) c[0]);
                 return 0L;
@@ -1000,18 +1009,29 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 return 0L;
             }
-            case SEM_CULL_FACE:
-                // The raw helper routes through GLSM and writes the single ledger only
-                // for an accepted face. NativeRasterState is the only cull owner, the
-                // mirror derives the key's cull mode from it, and the ledger's change
-                // listener republishes the register an excursion inherits - including
-                // the "off, face remembered" case the mirror's old single field could
-                // not hold, which is why this seat used to forward to the mirror by hand.
-                NativeRasterState.glCullFace((int) c[0]);
+            case SEM_CULL_FACE: {
+                final int face = (int) c[0];
+                // GLSM validates/records the face; the single ledger writes only
+                // for an accepted face. NativeRasterState is the cull owner, the
+                // mirror derives the key's cull mode from it, and the ledger's
+                // change listener republishes the register an excursion inherits -
+                // including the "off, face remembered" case the mirror's old
+                // single field could not hold, which is why this seat used to
+                // forward to the mirror by hand.
+                GLSMRasterizer.glCullFace(face);
+                if (GLSMRasterizer.isValidCullFace(face)) {
+                    NativeRasterState.current().cullFace(face);
+                }
                 return 0L;
-            case SEM_FRONT_FACE:
-                NativeRasterState.glFrontFace((int) c[0]);
+            }
+            case SEM_FRONT_FACE: {
+                final int mode = (int) c[0];
+                GLSMRasterizer.glFrontFace(mode);
+                if (GLSMRasterizer.isValidFrontFace(mode)) {
+                    NativeRasterState.current().frontFace(mode);
+                }
                 return 0L;
+            }
             case SEM_POLYGON_OFFSET:
                 GLSMRasterizer.glPolygonOffset(f(c[0]), f(c[1]));
                 NativeRasterState.current().polygonOffset(f(c[0]), f(c[1]));
