@@ -122,6 +122,7 @@ public final class Lane2CaptureSession {
      * per-frame shadow sweep counters while retaining backing array capacities.
      */
     public void reset(long frameId) {
+        awaitRecording();
         this.frameId = frameId;
         this.ledger.reset();
         this.payloads.clear();
@@ -859,8 +860,44 @@ public final class Lane2CaptureSession {
         return ledger.state() != Lane2CaptureLedger.State.OPEN;
     }
 
-    /** Closes the session at settlement. */
-    public void close() {
-        ledger.close();
+    // Async submission can settle the producer before the worker consumes this
+    // ledger. Keep it sealed until both sides are done, including failed tickets.
+    private boolean recording;
+    private boolean closePending;
+
+    synchronized void beginRecording() {
+        if (recording) {
+            throw new IllegalStateException("Capture already recording for frame " + frameId);
+        }
+        recording = true;
+    }
+
+    synchronized void endRecording() {
+        recording = false;
+        if (closePending) {
+            ledger.close();
+            closePending = false;
+        }
+        notifyAll();
+    }
+
+    /** Only reuse or release the slot after its last reader has finished. */
+    public synchronized void awaitRecording() {
+        while (recording) {
+            try {
+                wait();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted waiting for capture " + frameId, e);
+            }
+        }
+    }
+
+    public synchronized void close() {
+        if (recording) {
+            closePending = true;
+        } else {
+            ledger.close();
+        }
     }
 }

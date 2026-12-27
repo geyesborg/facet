@@ -28,7 +28,7 @@ import java.util.concurrent.locks.LockSupport;
  * Dedicated Render Worker Thread for Stage 1 {@code packRecord} pipelining (default OFF behind
  * {@code -Dfacet.debug.probes=facet.vulkan.packWorkerStage1}).
  *
- * <p>Uses a lock-free single-producer/single-consumer (SPSC) ring buffer to hand immutable
+ * <p>Uses a single-producer/single-consumer (SPSC) ring buffer to hand immutable
  * {@link PackWorkerPacket} instances from the main thread to the dedicated daemon worker thread
  * ({@code Facet-Pack-Worker}). The worker exclusively owns {@link PackFrameExecutor} recording
  * and its own per-slot primary {@code VkCommandPool} + auxiliary splice buffers (P-1), never
@@ -37,7 +37,7 @@ import java.util.concurrent.locks.LockSupport;
  * runs against a sealed {@link PackTextures} with zero synchronous {@code submitAndWait} (P-5).
  *
  * <p>The recording backend is abstracted behind {@link RecorderBackend} so device-free CPU
- * contract tests can exercise the production lock-free SPSC queue, worker thread ownership
+ * contract tests can exercise the production SPSC queue, worker thread ownership
  * assertion, P-1..P-5 invariants, and {@link PipelineOverlapTimings} math without a physical GPU.
  */
 public final class PackRenderWorker implements AutoCloseable {
@@ -61,12 +61,15 @@ public final class PackRenderWorker implements AutoCloseable {
     /** Lock-free completion ticket returned to the main thread on {@link #submit}. */
     public static final class Ticket {
         private final PackWorkerPacket packet;
+        private final Lane2CaptureSession capture;
         private final AtomicReference<PackFrameBracket.RecordingOutcome> result =
                 new AtomicReference<>();
         private final AtomicReference<Thread> waiter = new AtomicReference<>();
 
         Ticket(PackWorkerPacket packet) {
             this.packet = packet;
+            this.capture = packet.environment.lane2() instanceof PackLane2Windows windows
+                    ? windows.session() : null;
         }
 
         public PackWorkerPacket packet() {
@@ -78,6 +81,9 @@ public final class PackRenderWorker implements AutoCloseable {
         }
 
         void complete(PackFrameBracket.RecordingOutcome outcome) {
+            if (capture != null) {
+                capture.endRecording();
+            }
             result.set(outcome);
             Thread t = waiter.getAndSet(null);
             if (t != null) {
@@ -139,7 +145,7 @@ public final class PackRenderWorker implements AutoCloseable {
         return workerThread;
     }
 
-    /** Submits an immutable packet lock-free to the pack worker thread. */
+    /** Submits an immutable packet to the pack worker thread. */
     public Ticket submit(PackWorkerPacket packet) {
         Objects.requireNonNull(packet, "packet");
         if (closed.get()) {
@@ -154,9 +160,18 @@ public final class PackRenderWorker implements AutoCloseable {
             }
         }
         int slot = (int) (prod & QUEUE_MASK);
-        lastSubmittedTicket = ticket;
-        ring.set(slot, ticket);
-        producerIndex.lazySet(prod + 1L);
+        // Shutdown must never strand a retained capture after the consumer exits.
+        synchronized (closed) {
+            if (closed.get()) {
+                throw new IllegalStateException("PackRenderWorker closed while enqueuing");
+            }
+            if (ticket.capture != null) {
+                ticket.capture.beginRecording();
+            }
+            lastSubmittedTicket = ticket;
+            ring.set(slot, ticket);
+            producerIndex.lazySet(prod + 1L);
+        }
         LockSupport.unpark(workerThread);
         return ticket;
     }
@@ -201,7 +216,9 @@ public final class PackRenderWorker implements AutoCloseable {
                     }
                     continue;
                 }
-                if (closed.get()) {
+                // Re-read the producer index after seeing shutdown. A final
+                // publish can occur between the empty check and the close.
+                if (closed.get() && cons == producerIndex.get()) {
                     break;
                 }
                 LockSupport.parkNanos(100_000L);
@@ -252,7 +269,11 @@ public final class PackRenderWorker implements AutoCloseable {
 
     @Override
     public void close() {
-        if (closed.compareAndSet(false, true)) {
+        boolean stopping;
+        synchronized (closed) {
+            stopping = closed.compareAndSet(false, true);
+        }
+        if (stopping) {
             LockSupport.unpark(workerThread);
             try {
                 workerThread.join(2000L);

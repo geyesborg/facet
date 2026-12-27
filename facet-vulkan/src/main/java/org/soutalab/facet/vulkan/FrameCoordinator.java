@@ -3,6 +3,7 @@ package org.soutalab.facet.vulkan;
 import org.lwjgl.system.MemoryStack;
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
+import org.soutalab.facet.vulkan.pack.PackCaptureRing;
 import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
 import static org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 import static org.lwjgl.vulkan.VK10.vkEndCommandBuffer;
@@ -834,12 +835,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     private org.soutalab.facet.vulkan.pack.Lane2CaptureSession captureSession;
     private final org.soutalab.facet.vulkan.pack.Lane2CaptureSession[] slotCaptureSessions = new org.soutalab.facet.vulkan.pack.Lane2CaptureSession[FRAME_SLOTS];
 
-    /**
-     * The off-heap ring of the exclusive capture (final-form Step 4): one per
-     * coordinator, created on the first exclusive frame and reused for every
-     * capture after; the session it backs resets it at each arm.
-     */
-    private org.soutalab.facet.vulkan.pack.PackCaptureRing exclusiveCaptureRing;
+    // A deferred pack worker reads vertices, matrices and texture handles lazily.
+    // Keep their storage on the same lifetime as the slot's capture session.
+    private final PackCaptureRing[] captureRings = new PackCaptureRing[FRAME_SLOTS];
+
     /**
      * The PC-2 degradation latch: set when an exclusive capture settles failed
      * (its Lane 2 inputs were never queued, so there is nothing to replay -
@@ -948,7 +947,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.lane2CaptureSettleMismatch++;
             return null;
         }
-        int slot = Math.floorMod(this.frameSlot, FRAME_SLOTS);
+        int slot = Math.floorMod(producerSlot(), FRAME_SLOTS);
         org.soutalab.facet.vulkan.pack.Lane2CaptureSession slotSession = this.slotCaptureSessions[slot];
         if (slotSession == null) {
             slotSession = new org.soutalab.facet.vulkan.pack.Lane2CaptureSession(captureFrameId);
@@ -964,12 +963,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // are never queued on the fixed path, so its settle has no Lane 2 work to
         // replay; the latch (see settleCapture) is what keeps a failing pack from
         // losing every frame's Lane 2 draws to that shape.
-        if (true
-                && !this.exclusiveCaptureDegraded) {
-            if (this.exclusiveCaptureRing == null) {
-                this.exclusiveCaptureRing = new org.soutalab.facet.vulkan.pack.PackCaptureRing();
+        if (!this.exclusiveCaptureDegraded) {
+            if (this.captureRings[slot] == null) {
+                this.captureRings[slot] = new PackCaptureRing();
             }
-            this.captureSession.armExclusive(this.exclusiveCaptureRing);
+            this.captureSession.armExclusive(this.captureRings[slot]);
             this.exclusiveCapturesOpened++;
         }
         return this.captureSession;
@@ -4393,6 +4391,11 @@ public void setLastFrameReachedQueue(boolean reached) {
                 + " lastRefusal=" + this.lastDeferRefusal);
         this.fullFrameRenderThread.close();
         for (int slot = 0; slot < FRAME_SLOTS; slot++) {
+            if (this.captureRings[slot] != null) {
+                this.slotCaptureSessions[slot].awaitRecording();
+                this.captureRings[slot].close();
+                this.captureRings[slot] = null;
+            }
             if (this.slotFences[slot] != 0) {
                 vkDestroyFence(this.context.device(), this.slotFences[slot], null);
                 this.slotFences[slot] = 0;

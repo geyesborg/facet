@@ -9,6 +9,7 @@ import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrameContext;
 import org.soutalab.facet.core.frame.FrustumPlanes;
 import org.soutalab.facet.core.geometry.SectionDesc;
+import org.soutalab.facet.core.shader.Lane2CaptureLedger;
 import org.soutalab.facet.core.shader.ShadowCulling;
 import org.soutalab.facet.core.shader.TerrainFetchBuffers;
 import org.soutalab.facet.core.shader.TerrainPassKind;
@@ -523,6 +524,32 @@ class PackPipelineStage1ContractTest {
         assertEquals(0.5f, packet.frameState.centerDepthSmooth);
         assertEquals(0.95f, live.centerDepthSmooth,
                 "worker writes must never leak into the live frame state");
+    }
+
+    @Test
+    void deferredSettlementKeepsTheLedgerSealedUntilWorkerFailure() {
+        var session = new Lane2CaptureSession(9L);
+        session.seal();
+        var env = new PackFrameEnvironmentSnapshot(new CameraPose(0, 64, 0, 0, 0), null,
+                null, null, 128.0f, null, false, null,
+                new PackLane2Windows(session), null, null, null, null);
+        var packet = new PackWorkerPacket(9L, 0, new FrameContext(9L, 0, 0.0f),
+                env, null, PackDepthSeedSnapshot.NONE);
+        var settled = new CountDownLatch(1);
+        var failure = new IllegalStateException("test recording failure");
+        try (var worker = new PackRenderWorker((pkt, thread) -> {
+            assertTrue(assertDoesNotThrow(() -> settled.await(5, TimeUnit.SECONDS)));
+            assertEquals(Lane2CaptureLedger.State.SEALED, session.ledger().state());
+            throw failure;
+        })) {
+            var ticket = worker.submit(packet);
+            session.close();
+            settled.countDown();
+            assertSame(failure, ticket.await().fatalError());
+            assertEquals(Lane2CaptureLedger.State.CLOSED, session.ledger().state());
+            session.reset(10L);
+            assertEquals(Lane2CaptureLedger.State.OPEN, session.ledger().state());
+        }
     }
 
     private static PackWorkerPacket dummyPacket(long frameId, int slot, PackDepthSeedSnapshot depthSeed) {
