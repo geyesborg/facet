@@ -97,6 +97,20 @@ public abstract class CustomTextureData {
 			this.pixelFormat = Objects.requireNonNull(pixelFormat, "pixelFormat");
 			this.pixelType = Objects.requireNonNull(pixelType, "pixelType");
 		}
+
+		// The parser only ever stores a positive size for every
+		// dimension a raw form carries (and RawDefinition already
+		// refuses a non-positive sizeX / negative sizeY/sizeZ), but
+		// these dimension-specific entries froze any size verbatim:
+		// a zero or negative dimension only surfaced later as a
+		// malformed upload shape in PackTextures, whitening the
+		// sampler instead of naming the bad dimension where it froze.
+		protected static int requirePositiveSize(String field, int size) {
+			if (size <= 0) {
+				throw new IllegalArgumentException(field + " must be positive: " + size);
+			}
+			return size;
+		}
 	}
 
 	@Getter
@@ -106,7 +120,7 @@ public abstract class CustomTextureData {
 		public RawData1D(byte[] content, TextureFilteringData filteringData, InternalTextureFormat internalFormat, PixelFormat pixelFormat, PixelType pixelType, int sizeX) {
 			super(content, filteringData, internalFormat, pixelFormat, pixelType);
 
-			this.sizeX = sizeX;
+			this.sizeX = requirePositiveSize("sizeX", sizeX);
 		}
 
     }
@@ -119,8 +133,8 @@ public abstract class CustomTextureData {
 		public RawData2D(byte[] content, TextureFilteringData filteringData, InternalTextureFormat internalFormat, PixelFormat pixelFormat, PixelType pixelType, int sizeX, int sizeY) {
 			super(content, filteringData, internalFormat, pixelFormat, pixelType);
 
-			this.sizeX = sizeX;
-			this.sizeY = sizeY;
+			this.sizeX = requirePositiveSize("sizeX", sizeX);
+			this.sizeY = requirePositiveSize("sizeY", sizeY);
 		}
 
     }
@@ -134,9 +148,9 @@ public abstract class CustomTextureData {
 		public RawData3D(byte[] content, TextureFilteringData filteringData, InternalTextureFormat internalFormat, PixelFormat pixelFormat, PixelType pixelType, int sizeX, int sizeY, int sizeZ) {
 			super(content, filteringData, internalFormat, pixelFormat, pixelType);
 
-			this.sizeX = sizeX;
-			this.sizeY = sizeY;
-			this.sizeZ = sizeZ;
+			this.sizeX = requirePositiveSize("sizeX", sizeX);
+			this.sizeY = requirePositiveSize("sizeY", sizeY);
+			this.sizeZ = requirePositiveSize("sizeZ", sizeZ);
 		}
 
     }
