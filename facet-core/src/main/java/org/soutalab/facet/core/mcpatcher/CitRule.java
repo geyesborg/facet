@@ -103,19 +103,25 @@ public record CitRule(
             if (s == null) {
                 return ITEM;
             }
-            if (matchesTrimmedAsciiIgnoreCase(s, "item")) {
-                return ITEM;
+            // Bounds once, then dispatch on the trimmed length: the
+            // four spellings have distinct lengths, so only the one
+            // candidate of that length is compared, in place.
+            int start = 0;
+            int end = s.length();
+            while (start < end && isAsciiWhitespace(s.charAt(start))) {
+                start++;
             }
-            if (matchesTrimmedAsciiIgnoreCase(s, "armor")) {
-                return ARMOR;
+            while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
+                end--;
             }
-            if (matchesTrimmedAsciiIgnoreCase(s, "enchantment")) {
-                return ENCHANTMENT;
-            }
-            if (matchesTrimmedAsciiIgnoreCase(s, "elytra")) {
-                return ELYTRA;
-            }
-            return UNKNOWN;
+            return switch (end - start) {
+                case 4 -> regionMatchesAsciiIgnoreCase(s, start, "item") ? ITEM : UNKNOWN;
+                case 5 -> regionMatchesAsciiIgnoreCase(s, start, "armor") ? ARMOR : UNKNOWN;
+                case 11 -> regionMatchesAsciiIgnoreCase(s, start, "enchantment")
+                        ? ENCHANTMENT : UNKNOWN;
+                case 6 -> regionMatchesAsciiIgnoreCase(s, start, "elytra") ? ELYTRA : UNKNOWN;
+                default -> UNKNOWN;
+            };
         }
     }
 
@@ -438,17 +444,8 @@ public record CitRule(
         if (v == null) {
             return fallback;
         }
-        if (matchesTrimmedAsciiIgnoreCase(v, "true")
-                || matchesTrimmedAsciiIgnoreCase(v, "on")
-                || matchesTrimmedAsciiIgnoreCase(v, "yes")) {
-            return true;
-        }
-        if (matchesTrimmedAsciiIgnoreCase(v, "false")
-                || matchesTrimmedAsciiIgnoreCase(v, "off")
-                || matchesTrimmedAsciiIgnoreCase(v, "no")) {
-            return false;
-        }
-        return fallback;
+        int spelling = booleanSpelling(v);
+        return spelling > 0 ? true : spelling < 0 ? false : fallback;
     }
 
     private static boolean hasPrefix(String key, String prefix) {
@@ -482,15 +479,18 @@ public record CitRule(
     // in any ASCII case after ASCII padding. Matching them in place on
     // the trimmed bounds replaces the trimmed copy and its Locale.ROOT
     // lower-cased copy each switch built per rule just to recognise
-    // the value. ASCII-only matching keeps the same rulings: the only
-    // non-ASCII character whose ROOT lower-case is a plain ASCII
-    // letter is the Kelvin sign (to k), and no type or boolean
-    // spelling contains k, so a long-s, dotless-i or dotted-capital-I
-    // spelling (ye\u017f, \u0131tem, \u0130TEM) still misses like any
-    // other mistyped value, and control padding still misses because
-    // only ASCII whitespace trims. Package-private so the contract
-    // test can pin the ruling against the old copying form.
-    static boolean matchesTrimmedAsciiIgnoreCase(String s, String word) {
+    // the value. Bounds are scanned once and the trimmed length
+    // dispatches to the only spellings of that length, instead of
+    // re-trimming the value for every candidate word. ASCII-only
+    // matching keeps the same rulings: the only non-ASCII character
+    // whose ROOT lower-case is a plain ASCII letter is the Kelvin
+    // sign (to k), and no type or boolean spelling contains k, so a
+    // long-s, dotless-i or dotted-capital-I spelling (ye\u017f,
+    // \u0131tem, \u0130TEM) still misses like any other mistyped
+    // value, and control padding still misses because only ASCII
+    // whitespace trims.
+    /** 1 for a true spelling, -1 for a false spelling, 0 otherwise. */
+    private static int booleanSpelling(String s) {
         int start = 0;
         int end = s.length();
         while (start < end && isAsciiWhitespace(s.charAt(start))) {
@@ -499,8 +499,15 @@ public record CitRule(
         while (end > start && isAsciiWhitespace(s.charAt(end - 1))) {
             end--;
         }
-        return end - start == word.length()
-                && regionMatchesAsciiIgnoreCase(s, start, word);
+        return switch (end - start) {
+            case 2 -> regionMatchesAsciiIgnoreCase(s, start, "on") ? 1
+                    : regionMatchesAsciiIgnoreCase(s, start, "no") ? -1 : 0;
+            case 3 -> regionMatchesAsciiIgnoreCase(s, start, "yes") ? 1
+                    : regionMatchesAsciiIgnoreCase(s, start, "off") ? -1 : 0;
+            case 4 -> regionMatchesAsciiIgnoreCase(s, start, "true") ? 1 : 0;
+            case 5 -> regionMatchesAsciiIgnoreCase(s, start, "false") ? -1 : 0;
+            default -> 0;
+        };
     }
 
     private static boolean regionMatchesAsciiIgnoreCase(String s, int offset, String word) {
@@ -1021,12 +1028,7 @@ public record CitRule(
     }
 
     private static boolean validBoolean(String s) {
-        return matchesTrimmedAsciiIgnoreCase(s, "true")
-                || matchesTrimmedAsciiIgnoreCase(s, "on")
-                || matchesTrimmedAsciiIgnoreCase(s, "yes")
-                || matchesTrimmedAsciiIgnoreCase(s, "false")
-                || matchesTrimmedAsciiIgnoreCase(s, "off")
-                || matchesTrimmedAsciiIgnoreCase(s, "no");
+        return booleanSpelling(s) != 0;
     }
 
     /**
