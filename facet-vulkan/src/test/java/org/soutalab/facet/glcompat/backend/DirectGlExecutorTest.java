@@ -34,6 +34,7 @@ import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.vulkan.NativeRasterState;
 import org.soutalab.facet.vulkan.FramebufferClearState;
 import org.soutalab.facet.vulkan.lane2.Lane2StateMirror;
+import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 
 /**
  * Headless tests for the direct-GL converter's executor: object records, the fixed-function
@@ -281,6 +282,12 @@ final class DirectGlExecutorTest {
         return executor;
     }
 
+    /** Restores the colour-mask seats the executor mirrors: raster ledger and single table. */
+    private static void restoreColorMaskLedgers() {
+        RenderStateTable.current().setColorMask(true, true, true, true);
+        NativeRasterState.current().colorMask(0xF);
+    }
+
     @Test
     void bufferLifecycleRoundTripsThroughTheSink() {
         FakeSink sink = new FakeSink();
@@ -328,27 +335,31 @@ final class DirectGlExecutorTest {
     void registerSyncRoundTripsTheFixedState() {
         FakeSink sink = new FakeSink();
         DirectGlExecutor executor = executorWith(sink);
-        executor.enable(GL_BLEND);
-        executor.depthMask(false);
-        executor.enable(0x0B44);
-        executor.cullFace(GL_FRONT);
-        executor.colorMask(true, false, true, false);
-        try (LightStateRegister register = new LightStateRegister()) {
-            executor.syncToRegister(register);
-            RenderStateKey key = register.key();
-            assertTrue(key.blendEnabled());
-            assertEquals(false, key.depthWriteEnabled());
-            assertEquals(RenderStateKey.CULL_FRONT, key.cullMode());
-            assertEquals(0b0101, key.colorWriteMask());
+        try {
+            executor.enable(GL_BLEND);
+            executor.depthMask(false);
+            executor.enable(0x0B44);
+            executor.cullFace(GL_FRONT);
+            executor.colorMask(true, false, true, false);
+            try (LightStateRegister register = new LightStateRegister()) {
+                executor.syncToRegister(register);
+                RenderStateKey key = register.key();
+                assertTrue(key.blendEnabled());
+                assertEquals(false, key.depthWriteEnabled());
+                assertEquals(RenderStateKey.CULL_FRONT, key.cullMode());
+                assertEquals(0b0101, key.colorWriteMask());
 
-            // And back: a register written by Lane 2 seeds the converter's state.
-            register.setKey(RenderStateKey.builder().blendEnabled(false)
-                    .depthWriteEnabled(true).cullMode(RenderStateKey.CULL_BACK).build());
-            executor.syncFromRegister(register);
-            executor.syncToRegister(register);
-            assertEquals(false, register.key().blendEnabled());
-            assertTrue(register.key().depthWriteEnabled());
-            assertEquals(RenderStateKey.CULL_BACK, register.key().cullMode());
+                // And back: a register written by Lane 2 seeds the converter's state.
+                register.setKey(RenderStateKey.builder().blendEnabled(false)
+                        .depthWriteEnabled(true).cullMode(RenderStateKey.CULL_BACK).build());
+                executor.syncFromRegister(register);
+                executor.syncToRegister(register);
+                assertEquals(false, register.key().blendEnabled());
+                assertTrue(register.key().depthWriteEnabled());
+                assertEquals(RenderStateKey.CULL_BACK, register.key().cullMode());
+            }
+        } finally {
+            restoreColorMaskLedgers();
         }
     }
 
@@ -358,15 +369,19 @@ final class DirectGlExecutorTest {
         // the native raster seat, so the tracker Lane3 clears/draws read never saw it.
         FakeSink sink = new FakeSink();
         DirectGlExecutor executor = executorWith(sink);
-        executor.colorMaski(0, true, false, false, true);
-        try (LightStateRegister register = new LightStateRegister()) {
-            executor.syncToRegister(register);
-            assertEquals(0b1001, register.key().colorWriteMask(),
-                    "index 0 is the single target and must land in the tracker");
-            executor.colorMaski(1, false, false, false, false);
-            executor.syncToRegister(register);
-            assertEquals(0b1001, register.key().colorWriteMask(),
-                    "index 1 names a buffer this renderer does not have and must not clobber buffer 0");
+        try {
+            executor.colorMaski(0, true, false, false, true);
+            try (LightStateRegister register = new LightStateRegister()) {
+                executor.syncToRegister(register);
+                assertEquals(0b1001, register.key().colorWriteMask(),
+                        "index 0 is the single target and must land in the tracker");
+                executor.colorMaski(1, false, false, false, false);
+                executor.syncToRegister(register);
+                assertEquals(0b1001, register.key().colorWriteMask(),
+                        "index 1 names a buffer this renderer does not have and must not clobber buffer 0");
+            }
+        } finally {
+            restoreColorMaskLedgers();
         }
     }
 
@@ -459,7 +474,7 @@ final class DirectGlExecutorTest {
             assertEquals(0x8, raster.colorMask());
         } finally {
             latch.clearStencil(0);
-            raster.colorMask(0xF);
+            restoreColorMaskLedgers();
         }
     }
 

@@ -212,6 +212,7 @@ class IndexedStateDisplayListTest {
     @Test
     void indexedColorMaskIsCompiledNotExecutedAndAppliesOnCall() throws Exception {
         resetProductionTracker();
+        resetColorMaskLedgers();
         GLSMBlend.glColorMask(true, true, true, true);
         GLContextState ctx = GLStateManager.ctx();
 
@@ -248,15 +249,18 @@ class IndexedStateDisplayListTest {
                     "replay must mirror buffer 0's mask into the single table");
         } finally {
             GLSMBlend.glColorMask(true, true, true, true);
+            resetColorMaskLedgers();
         }
     }
 
     @Test
     void indexedColorMaskAboveZeroDoesNotBroadcastIntoRasterLedgerOnReplay() throws Exception {
         resetProductionTracker();
-        GLSMBlend.glColorMask(true, true, true, true);
         NativeRasterState raster = NativeRasterState.current();
         RenderStateTable table = RenderStateTable.current();
+        // Establish the 0b1111 premise on the ledgers directly: glColorMask skips the
+        // executor on a GLSM cache hit and so cannot repair stale raster/table state.
+        resetColorMaskLedgers();
         try {
             DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
             try {
@@ -280,8 +284,7 @@ class IndexedStateDisplayListTest {
         } finally {
             resetProductionTracker();
             GLSMBlend.glColorMask(true, true, true, true);
-            raster.colorMask(0b1111);
-            table.setColorMask(true, true, true, true);
+            resetColorMaskLedgers();
         }
     }
 
@@ -300,6 +303,12 @@ class IndexedStateDisplayListTest {
         Method method = tracker.getClass().getDeclaredMethod("colorMaskForBuffer", int.class);
         method.setAccessible(true);
         return (Integer) method.invoke(tracker, index);
+    }
+
+    /** Restores the colour-mask ledgers the executor mirrors to their all-on default. */
+    private static void resetColorMaskLedgers() {
+        RenderStateTable.current().setColorMask(true, true, true, true);
+        NativeRasterState.current().colorMask(0b1111);
     }
 
     private static int[] trackerBlendFunc(int index) throws Exception {
