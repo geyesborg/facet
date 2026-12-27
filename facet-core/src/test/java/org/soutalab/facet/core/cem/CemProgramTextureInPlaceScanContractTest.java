@@ -9,10 +9,11 @@ import org.junit.jupiter.api.Test;
  * {@code resolveTexturePath} builds the resolved sheet in one pass
  * over the ASCII-trim bounds of the raw value instead of a trimmed
  * copy, a backslash-replaced copy and substring concatenations.
- * Every ruling is the pre-change one: the five {@code cem_part.txt}
- * path forms, optional {@code .png}, ASCII-only trim/blank (a
- * control or Unicode pad stays on the name), backslashes read as
- * slashes, and {@code ..} traversal resolving to no sheet.
+ * Every ruling but one is the pre-change one: the five {@code cem_part.txt}
+ * path forms, ASCII-only trim/blank (a control or Unicode pad stays on the
+ * name), backslashes read as slashes, and {@code ..} traversal resolving to
+ * no sheet; the optional {@code .png} suffix is matched in any ASCII case and
+ * kept as authored.
  */
 class CemProgramTextureInPlaceScanContractTest {
 
@@ -87,10 +88,25 @@ class CemProgramTextureInPlaceScanContractTest {
         } else {
             resolved = "assets/minecraft/" + (value.startsWith("/") ? value.substring(1) : value);
         }
-        if (!resolved.endsWith(".png")) {
+        if (!endsWithPngAsciiIgnoreCase(resolved)) {
             resolved += ".png";
         }
         return resolved;
+    }
+
+    private static boolean endsWithPngAsciiIgnoreCase(String value) {
+        if (value.length() < 4) {
+            return false;
+        }
+        int offset = value.length() - 4;
+        return value.charAt(offset) == '.'
+                && asciiLower(value.charAt(offset + 1)) == 'p'
+                && asciiLower(value.charAt(offset + 2)) == 'n'
+                && asciiLower(value.charAt(offset + 3)) == 'g';
+    }
+
+    private static char asciiLower(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
     }
 
     private static boolean isAsciiBlank(String value) {
