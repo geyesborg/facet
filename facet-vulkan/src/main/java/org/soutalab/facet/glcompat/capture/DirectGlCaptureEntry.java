@@ -2425,6 +2425,17 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** {@code glDeleteLists} from the transformer's route. */
     public static void deleteListsRoute(int first, int range) {
+        if (range < 0) {
+            // Converge with the GLSM seat instead of silently dropping the
+            // call: GL_INVALID_VALUE, and no list is deleted.
+            DirectGlDispatcher.enterLane3();
+            try {
+                GLSMDraws.glDeleteLists(first, range);
+            } finally {
+                DirectGlDispatcher.exitLane3();
+            }
+            return;
+        }
         DirectGlCaptureEntry entry = installed;
         if (entry != null && first > 0 && range > 0) {
             entry.deleteListsRange(first, range);
@@ -3359,10 +3370,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // ruling item 25): they live in the GLSM allocator's space - the same space
             // glIsList and glDeleteLists answer from - so generation, query and deletion can
             // never split. The allocator hands out a contiguous range, which Minecraft relies
-            // on (RenderGlobal's star lists are base, base+1, base+2). The spec: a range of
-            // zero (or less) generates nothing and returns 0.
+            // on (RenderGlobal's star lists are base, base+1, base+2). The GLSM seat owns
+            // the range ruling: zero generates nothing and returns 0, a negative range
+            // records GL_INVALID_VALUE and returns 0.
             int range = (int) c[0];
-            return range <= 0 ? 0 : GLSMDraws.glGenLists(range);
+            return GLSMDraws.glGenLists(range);
         }
         if ("glCreateShaderProgramv".equals(fn.name)) {
             // Scalar-return form whose pointer argument is an INPUT (the shader source
