@@ -1673,6 +1673,10 @@ public final class DirectGlStateTracker {
             case 0x8CA5 -> this.stencilBackWriteMask; // GL_STENCIL_BACK_WRITEMASK
             case 0x0BF0 -> this.logicOp; // GL_LOGIC_OP_MODE
             case 0x0B91 -> this.clearStencil; // GL_STENCIL_CLEAR_VALUE
+            case 0x0B72 -> this.depthMask ? 1 : 0; // GL_DEPTH_WRITEMASK
+            case 0x0BC2 -> (int) (GLStateManager.ctx().alphaState.getReference() * (double) Integer.MAX_VALUE); // GL_ALPHA_TEST_REF, fixed point
+            case 0x0C02 -> this.shell.framebufferController.readBuffer(); // GL_READ_BUFFER
+            case 0x8919 -> this.shell.resourceStore.boundSampler(this.shell.resourceStore.activeTextureUnit); // GL_SAMPLER_BINDING
             // The texture binding family answers from the resource store's per-(unit, target)
             // binding record: a texture bound to a non-2D target stays bound to that target
             // while the unit's other targets are rebound, so each pname reads its own target's
@@ -1757,15 +1761,20 @@ public final class DirectGlStateTracker {
     }
 
     public float getFloat(int pname) {
-        // The state-backed scalar answers read the tracked values; the point-size range
-        // family answers from the published device limits (GlDeviceLimits), the same supply
-        // the capture router reads - the scalar form of a range answers its first component.
-        // A pname this tracker does not hold still answers 0.0f rather than inventing a value.
+        // The state-backed scalar answers read the tracked values; the point-size and
+        // line-width range families answer from the published device limits (GlDeviceLimits),
+        // the same supply the capture router reads - the scalar form of a range answers its
+        // first component. A pname this tracker does not hold still answers 0.0f rather than
+        // inventing a value.
         return switch (pname) {
             case 0x0B21 -> this.lineWidth; // GL_LINE_WIDTH
             case 0x0B11 -> this.pointSize; // GL_POINT_SIZE
             case 0x0B12, 0x846D -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin();
             case 0x0B13 -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeGranularity();
+            case 0x0B22, 0x846E -> org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMin();
+            case 0x0B72 -> this.depthMask ? 1.0f : 0.0f; // GL_DEPTH_WRITEMASK
+            case 0x0B91 -> (float) this.clearStencil; // GL_STENCIL_CLEAR_VALUE
+            case 0x0BC2 -> GLStateManager.ctx().alphaState.getReference(); // GL_ALPHA_TEST_REF
             case 0x8038 -> this.polygonOffsetFactor; // GL_POLYGON_OFFSET_FACTOR
             case 0x2A00 -> this.polygonOffsetUnits; // GL_POLYGON_OFFSET_UNITS
             case 0x0B73 -> (float) this.clearDepth; // GL_DEPTH_CLEAR_VALUE
@@ -1780,6 +1789,15 @@ public final class DirectGlStateTracker {
             }
             if (params.remaining() >= 2) {
                 params.put(params.position() + 1, org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMax());
+            }
+            return;
+        }
+        if (pname == 0x0B22 || pname == 0x846E) { // GL_LINE_WIDTH_RANGE / GL_ALIASED_LINE_WIDTH_RANGE: a two-component answer.
+            if (params.remaining() >= 1) {
+                params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMin());
+            }
+            if (params.remaining() >= 2) {
+                params.put(params.position() + 1, org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMax());
             }
             return;
         }

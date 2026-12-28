@@ -10,9 +10,16 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL13;
+import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL33;
 import org.lwjgl.system.MemoryUtil;
+import org.soutalab.facet.glcompat.GLSMFramebuffer;
+import org.soutalab.facet.glcompat.GLSMQueries;
 import org.soutalab.facet.glcompat.GLSMRasterizer;
+import org.soutalab.facet.glcompat.GLSMTextures;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.vulkan.CaptureUploadContext;
 import org.soutalab.facet.vulkan.NativeRasterState;
 import org.soutalab.facet.vulkan.NativeTextureBindings;
@@ -49,6 +56,7 @@ final class DirectGlCaptureQueryAnswerContractTest {
     private static final int GL_FILL = GL11.GL_FILL;
     private static final int GL_ALPHA_TEST_FUNC = 0x0BC1;
     private static final int GL_ALPHA_TEST_REF = 0x0BC2;
+    private static final int GL_READ_BUFFER = 0x0C02;
     private static final int GL_NEVER = GL11.GL_NEVER;
     private static final int GL_ALWAYS = GL11.GL_ALWAYS;
 
@@ -344,6 +352,92 @@ final class DirectGlCaptureQueryAnswerContractTest {
     }
 
     @Test
+    void samplerBindingQueriesAnswerTheBoundSamplerOnTheActiveUnit() {
+        DirectGlExecutor.EXECUTOR.getError();
+        int savedGlsmUnit = GLSMTextures.getActiveTextureUnit();
+        int sampler = 0;
+        try {
+            GLSMTextures.glActiveTexture(GL13.GL_TEXTURE0);
+            NativeTextureBindings.current().activeUnit(0);
+            int savedSampler = GLSMQueries.glGetInteger(GL33.GL_SAMPLER_BINDING);
+            try {
+                sampler = GLSMTextures.glGenSamplers();
+                GLSMTextures.glBindSampler(0, sampler);
+                assertEquals(sampler, GLSMQueries.glGetInteger(GL33.GL_SAMPLER_BINDING),
+                        "the GLSM integer query answers the sampler bound to the active unit");
+                assertEquals(sampler, DirectGlCaptureEntry.getInteger(GL33.GL_SAMPLER_BINDING),
+                        "the capture integer router answers the same bound sampler");
+
+                ByteBuffer out = MemoryUtil.memAlloc(4);
+                try {
+                    long address = MemoryUtil.memAddress(out);
+                    MemoryUtil.memPutInt(address, -777);
+                    assertTrue(DirectGlCaptureEntry.getIntegers(GL33.GL_SAMPLER_BINDING, address));
+                    assertEquals(sampler, MemoryUtil.memGetInt(address));
+                } finally {
+                    MemoryUtil.memFree(out);
+                }
+
+                GLSMTextures.glBindSampler(0, 0);
+                assertEquals(0, GLSMQueries.glGetInteger(GL33.GL_SAMPLER_BINDING),
+                        "unbinding clears the sampler binding answer");
+                assertEquals(0, DirectGlCaptureEntry.getInteger(GL33.GL_SAMPLER_BINDING));
+            } finally {
+                GLSMTextures.glBindSampler(0, savedSampler);
+            }
+        } finally {
+            if (sampler != 0) {
+                GLSMTextures.glDeleteSamplers(sampler);
+            }
+            GLSMTextures.glActiveTexture(GL13.GL_TEXTURE0 + savedGlsmUnit);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
+
+    @Test
+    void readBufferQueriesAnswerTheCurrentReadSelection() {
+        DirectGlExecutor.EXECUTOR.getError();
+        int savedReadFbo = GLSMFramebuffer.getReadFramebuffer();
+        int savedBoundMode = DirectGlCaptureEntry.getInteger(GL_READ_BUFFER);
+        GLSMFramebuffer.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, 0);
+        int savedDefaultMode = DirectGlCaptureEntry.getInteger(GL_READ_BUFFER);
+        int framebuffer = 0;
+        try {
+            GLSMFramebuffer.glReadBuffer(0x0405); // GL_BACK
+            assertEquals(0x0405, DirectGlCaptureEntry.getInteger(GL_READ_BUFFER),
+                    "the capture router answers GL_BACK for the default framebuffer");
+            ByteBuffer out = MemoryUtil.memAlloc(4);
+            try {
+                long address = MemoryUtil.memAddress(out);
+                MemoryUtil.memPutInt(address, -777);
+                assertTrue(DirectGlCaptureEntry.getIntegers(GL_READ_BUFFER, address));
+                assertEquals(0x0405, MemoryUtil.memGetInt(address));
+            } finally {
+                MemoryUtil.memFree(out);
+            }
+
+            framebuffer = GLSMFramebuffer.glGenFramebuffers();
+            GLSMFramebuffer.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, framebuffer);
+            assertEquals(0x8CE0, DirectGlCaptureEntry.getInteger(GL_READ_BUFFER),
+                    "a newly bound framebuffer reads GL_COLOR_ATTACHMENT0 by default");
+            GLSMFramebuffer.glReadBuffer(0x8CE2);
+            assertEquals(0x8CE2, DirectGlCaptureEntry.getInteger(GL_READ_BUFFER),
+                    "the framebuffer's selected attachment answers");
+        } finally {
+            GLSMFramebuffer.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, 0);
+            GLSMFramebuffer.glReadBuffer(savedDefaultMode);
+            GLSMFramebuffer.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, savedReadFbo);
+            if (savedReadFbo != 0) {
+                GLSMFramebuffer.glReadBuffer(savedBoundMode);
+            }
+            if (framebuffer != 0) {
+                GLSMFramebuffer.glDeleteFramebuffers(framebuffer);
+            }
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
+
+    @Test
     void floatAlphaTestQueriesUseTheRecordedNoBackendFallback() {
         DirectGlCaptureEntry.noteAlphaFunc(GL_NEVER, 0.75f);
         ByteBuffer out = MemoryUtil.memAlloc(8);
@@ -355,7 +449,9 @@ final class DirectGlCaptureQueryAnswerContractTest {
             assertEquals(0.75f, MemoryUtil.memGetFloat(address));
             DirectGlCaptureEntry.getFloats(GL_ALPHA_TEST_REF, address, true);
             assertEquals(0.75, MemoryUtil.memGetDouble(address));
-            assertEquals(1, DirectGlCaptureEntry.getInteger(GL_ALPHA_TEST_REF));
+            assertEquals((int) (0.75f * (double) Integer.MAX_VALUE),
+                    DirectGlCaptureEntry.getInteger(GL_ALPHA_TEST_REF),
+                    "the integer GL_ALPHA_TEST_REF query reports fixed-point, matching color queries");
         } finally {
             DirectGlCaptureEntry.noteAlphaFunc(GL_ALWAYS, 0.0f);
             MemoryUtil.memFree(out);

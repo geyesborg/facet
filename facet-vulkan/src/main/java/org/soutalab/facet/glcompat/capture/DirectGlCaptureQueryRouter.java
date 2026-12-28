@@ -4,6 +4,7 @@ import java.nio.ByteBuffer;
 import org.lwjgl.system.MemoryUtil;
 import org.soutalab.facet.glcompat.DisplayListManager;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.glcompat.ffp.ShaderManager;
 import org.soutalab.facet.vulkan.BufferStorageRecord;
 import org.soutalab.facet.vulkan.FramebufferAttachmentTable;
@@ -309,8 +310,8 @@ final class DirectGlCaptureQueryRouter {
                 return textureBindingOrZero(0x8513);
             case 0x8CA7: // GL_RENDERBUFFER_BINDING
                 return GlsmClientArrayState.current().boundRenderbuffer();
-            case 0x8919: // GL_SAMPLER_BINDING - sampler objects are not modelled
-                return 0;
+            case 0x8919: // GL_SAMPLER_BINDING - the active unit's bound sampler
+                return DirectGlExecutor.EXECUTOR.getInteger(0x8919);
             case 0x8A28: { // GL_UNIFORM_BUFFER_BINDING - the generic binding record
                 int bound = GlsmBufferState.current().bound(0x8A11);
                 return bound < 0 ? 0 : bound;
@@ -350,10 +351,10 @@ final class DirectGlCaptureQueryRouter {
                 Lane2ImmediateRecorder vulkan = DirectGlCaptureEntry.vulkanBackend();
                 return vulkan != null ? vulkan.facet$alphaTestFuncGl() : entry.attribAlphaFunc;
             }
-            case 0x0BC2: { // GL_ALPHA_TEST_REF
+            case 0x0BC2: { // GL_ALPHA_TEST_REF - fixed-point like every other integer color/ref query
                 Lane2ImmediateRecorder vulkan = DirectGlCaptureEntry.vulkanBackend();
                 float reference = vulkan != null ? vulkan.facet$alphaTestReference() : entry.attribAlphaReference;
-                return reference >= 0.5f ? 1 : 0;
+                return colorToInt(reference);
             }
             case 0x0B50: return DirectGlCaptureEntry.sharedEnabled(0x0B50) ? 1 : 0; // GL_LIGHTING
             case 0x0B60: return DirectGlCaptureEntry.sharedEnabled(0x0B60) ? 1 : 0; // GL_FOG
@@ -403,8 +404,8 @@ final class DirectGlCaptureQueryRouter {
                 return 0;
             case 0x0C01: // GL_DRAW_BUFFER - the window's back buffer, or the colour attachment when a framebuffer is bound
                 return FramebufferBindings.current().drawFramebuffer() == 0 ? 0x0405 : 0x8CE0;
-            case 0x0C02: // GL_READ_BUFFER
-                return FramebufferBindings.current().readFramebuffer() == 0 ? 0x0405 : 0x8CE0;
+            case 0x0C02: // GL_READ_BUFFER - the read target's current selection
+                return DirectGlExecutor.EXECUTOR.getInteger(0x0C02);
             case 0x0BA0: // GL_MATRIX_MODE - the stack glMatrixMode selected, as GL reports it
                 return Lane2StateMirror.current().matrixMode();
             case 0x0B74: { // GL_DEPTH_FUNC

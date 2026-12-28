@@ -195,8 +195,9 @@ class RawAlphaTestGlsmStateContractTest {
             assertEquals(0.5f, RenderStateTable.current().alphaRef(), 0.0f);
             assertEquals(GL_GREATER, DirectGlCaptureEntry.getInteger(GL_ALPHA_TEST_FUNC),
                     "the query fallback records the dispatched comparison");
-            assertEquals(1, DirectGlCaptureEntry.getInteger(GL_ALPHA_TEST_REF),
-                    "0.5f rounds to the integer GL_ALPHA_TEST_REF answer");
+            assertEquals((int) (0.5f * (double) Integer.MAX_VALUE),
+                    DirectGlCaptureEntry.getInteger(GL_ALPHA_TEST_REF),
+                    "the integer GL_ALPHA_TEST_REF answer uses the color/ref fixed-point scale");
             FragmentKey key = fragmentKey();
             assertTrue(key.alphaTestEnabled());
             assertEquals(GL_GREATER, FragmentKey.decodeAlphaFunc(key.alphaTestFunc()));
