@@ -83,16 +83,24 @@ public final class ColorPropertiesPaths {
         if (declared == null) {
             return null;
         }
-        String slashed = declared.replace('\\', '/');
+        // One scan decides every ruling in place: a backslash reads as a
+        // slash, so the leading strip, the duplicate-slash collapse and
+        // the ".." segment refusal all judge the same effective spelling
+        // the old replace-then-rebuild-then-rescan reading produced. The
+        // builder is cut only at the first character that actually
+        // changes (a backslash or a duplicate slash), and clean spans
+        // between changes are appended whole, so the usual declared
+        // path, already normalised, returns itself and a merely
+        // prefixed one is a single substring.
+        int length = declared.length();
         int start = 0;
-        int length = slashed.length();
         while (true) {
-            while (start < length && slashed.charAt(start) == '/') {
+            while (start < length && isSlash(declared.charAt(start))) {
                 start++;
             }
             if (start + 1 < length
-                    && slashed.charAt(start) == '.'
-                    && slashed.charAt(start + 1) == '/') {
+                    && declared.charAt(start) == '.'
+                    && isSlash(declared.charAt(start + 1))) {
                 start += 2;
                 continue;
             }
@@ -101,33 +109,52 @@ public final class ColorPropertiesPaths {
         if (start >= length) {
             return null;
         }
-        StringBuilder out = new StringBuilder(length - start);
+        StringBuilder out = null;
         boolean previousSlash = false;
+        int segmentStart = start;
+        int spanStart = start;
         for (int i = start; i < length; i++) {
-            char c = slashed.charAt(i);
-            if (c == '/') {
-                if (previousSlash) {
-                    continue;
-                }
-                previousSlash = true;
-            } else {
-                previousSlash = false;
-            }
-            out.append(c);
-        }
-        String normalized = out.toString();
-        int segmentStart = 0;
-        for (int i = 0; i <= normalized.length(); i++) {
-            if (i == normalized.length() || normalized.charAt(i) == '/') {
+            char raw = declared.charAt(i);
+            if (raw == '/' || raw == '\\') {
                 if (i - segmentStart == 2
-                        && normalized.charAt(segmentStart) == '.'
-                        && normalized.charAt(segmentStart + 1) == '.') {
+                        && declared.charAt(segmentStart) == '.'
+                        && declared.charAt(segmentStart + 1) == '.') {
                     return null;
                 }
                 segmentStart = i + 1;
+                if (previousSlash) {
+                    if (out == null) {
+                        out = new StringBuilder(length - start);
+                    }
+                    out.append(declared, spanStart, i);
+                    spanStart = i + 1;
+                    continue;
+                }
+                previousSlash = true;
+                if (raw == '\\') {
+                    if (out == null) {
+                        out = new StringBuilder(length - start);
+                    }
+                    out.append(declared, spanStart, i).append('/');
+                    spanStart = i + 1;
+                }
+            } else {
+                previousSlash = false;
             }
         }
-        return normalized;
+        if (length - segmentStart == 2
+                && declared.charAt(segmentStart) == '.'
+                && declared.charAt(segmentStart + 1) == '.') {
+            return null;
+        }
+        if (out != null) {
+            return out.append(declared, spanStart, length).toString();
+        }
+        return start == 0 ? declared : declared.substring(start);
+    }
+
+    private static boolean isSlash(char c) {
+        return c == '/' || c == '\\';
     }
 
     private static boolean asciiEqualsIgnoreCase(String text, int from, int to, String known) {
