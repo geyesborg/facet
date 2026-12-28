@@ -249,9 +249,6 @@ public final class SpirvStateFoldPass {
     public record FoldTarget(int binding, Set<Integer> memberIndices) {
     }
 
-    private static final java.util.regex.Pattern PACK_BLOCK_PATTERN = java.util.regex.Pattern.compile(
-            "binding\\s*=\\s*(\\d+)\\s*,\\s*std140\\)\\s*uniform\\s+FacetModUniforms\\s*\\{([^}]*)\\}");
-
     /**
      * Resolves the fold target for {@code fieldNames} from a lowered
      * fragment source: the {@code FacetModUniforms} block the translator
@@ -264,17 +261,33 @@ public final class SpirvStateFoldPass {
         if (loweredFragment == null || fieldNames == null || fieldNames.isEmpty()) {
             return null;
         }
-        // The block pattern requires this literal, so its absence proves
-        // there is no FacetModUniforms block to find; skip the full-source
-        // regex scan. When present, the pattern still decides.
+        // The block requires the FacetModUniforms literal, so its
+        // absence proves there is no block to find. When present, one
+        // indexOf("binding") candidate pass parses exactly the block
+        // grammar where that literal already matched, instead of a
+        // regex scan retrying at every character of the fragment; a
+        // refused candidate advances by one, so a block starting
+        // inside it is still found, and the first block that parses
+        // wins exactly as the leftmost regex match did. The grammar
+        // is binding\s*=\s*(\d+)\s*,\s*std140\)\s*uniform\s+
+        // FacetModUniforms\s*\{([^}]*)\}: regex whitespace is the
+        // isAsciiWhitespace set (a non-breaking-space gap never
+        // matches), the binding digits are ASCII and read in place,
+        // the body runs to the first '}' and a block with no closing
+        // brace does not match. Each greedy run is disjoint from
+        // what follows it, so this parse rules exactly as the
+        // pattern did, including a glued FacetModUniforms2 name and
+        // a candidate inside a longer word (xbinding) still matching.
         if (!loweredFragment.contains("FacetModUniforms")) {
             return null;
         }
-        java.util.regex.Matcher block = PACK_BLOCK_PATTERN.matcher(loweredFragment);
-        if (!block.find()) {
+        int[] block = findPackBlock(loweredFragment);
+        if (block == null) {
             return null;
         }
-        int binding = Integer.parseInt(block.group(1));
+        int binding = block[0];
+        int bodyStart = block[1];
+        int bodyEnd = block[2];
         Set<Integer> members = new java.util.HashSet<>();
         // Scan the block body in place instead of copying it out and
         // splitting, trimming and regex-stripping a fresh string per
@@ -285,8 +298,6 @@ public final class SpirvStateFoldPass {
         // off the name, and the name is the ASCII-trimmed text after
         // the last plain space. Only the name itself is copied, for
         // the field-set lookup.
-        int bodyStart = block.start(2);
-        int bodyEnd = block.end(2);
         int index = -1;
         int segmentStart = bodyStart;
         while (true) {
@@ -348,6 +359,81 @@ public final class SpirvStateFoldPass {
             segmentStart = segmentEnd + 1;
         }
         return members.isEmpty() ? null : new FoldTarget(binding, Set.copyOf(members));
+    }
+
+    /**
+     * The first {@code FacetModUniforms} block in {@code source} as
+     * binding, body start and body end, or {@code null}. Parses
+     * exactly the block grammar at each {@code binding} occurrence;
+     * the binding digits are read in place, and a binding past the
+     * int range refuses with the {@code parseInt} message once the
+     * whole block has matched, as the pattern-plus-parseInt form did.
+     */
+    private static int[] findPackBlock(String source) {
+        int length = source.length();
+        for (int at = source.indexOf("binding"); at >= 0;
+                at = source.indexOf("binding", at + 1)) {
+            int i = skipAsciiWhitespace(source, at + "binding".length());
+            if (i >= length || source.charAt(i) != '=') {
+                continue;
+            }
+            i = skipAsciiWhitespace(source, i + 1);
+            int bindingStart = i;
+            long value = 0;
+            boolean overflow = false;
+            while (i < length && source.charAt(i) >= '0' && source.charAt(i) <= '9') {
+                if (!overflow) {
+                    value = value * 10 + (source.charAt(i) - '0');
+                    overflow = value > Integer.MAX_VALUE;
+                }
+                i++;
+            }
+            if (i == bindingStart) {
+                continue;
+            }
+            int bindingEnd = i;
+            i = skipAsciiWhitespace(source, i);
+            if (i >= length || source.charAt(i) != ',') {
+                continue;
+            }
+            i = skipAsciiWhitespace(source, i + 1);
+            if (!source.startsWith("std140)", i)) {
+                continue;
+            }
+            i = skipAsciiWhitespace(source, i + "std140)".length());
+            if (!source.startsWith("uniform", i)) {
+                continue;
+            }
+            i += "uniform".length();
+            if (i >= length || !isAsciiWhitespace(source.charAt(i))) {
+                continue;
+            }
+            i = skipAsciiWhitespace(source, i);
+            if (!source.startsWith("FacetModUniforms", i)) {
+                continue;
+            }
+            i = skipAsciiWhitespace(source, i + "FacetModUniforms".length());
+            if (i >= length || source.charAt(i) != '{') {
+                continue;
+            }
+            int bodyEnd = source.indexOf('}', i + 1);
+            if (bodyEnd < 0) {
+                continue;
+            }
+            if (overflow) {
+                throw new NumberFormatException("For input string: \""
+                        + source.substring(bindingStart, bindingEnd) + "\"");
+            }
+            return new int[] {(int) value, i + 1, bodyEnd};
+        }
+        return null;
+    }
+
+    private static int skipAsciiWhitespace(String source, int i) {
+        while (i < source.length() && isAsciiWhitespace(source.charAt(i))) {
+            i++;
+        }
+        return i;
     }
 
     private static boolean isAsciiWhitespace(char c) {
