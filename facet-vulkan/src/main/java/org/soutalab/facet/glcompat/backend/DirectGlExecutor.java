@@ -1007,8 +1007,8 @@ public final class DirectGlExecutor {
         return this.runtime.resourceStore.isBufferDeletePending(buffer);
     }
 
-    public boolean isBufferNameInUse(int buffer) {
-        return this.runtime.resourceStore.isBufferNameInUse(buffer);
+    public int reserveBufferName() {
+        return this.runtime.resourceStore.reserveBufferName();
     }
 
     public void bindBufferBase(int target, int index, int buffer) {

@@ -1933,6 +1933,9 @@ final class DirectGlResourceStore {
 
     public int genBuffers() {
         int id = this.nextBuffer++;
+        while (this.buffers.containsKey(id)) {
+            id = this.nextBuffer++;
+        }
         this.buffers.put(id, new DirectGlRecords.Buffer());
         return id;
     }
@@ -2053,9 +2056,18 @@ final class DirectGlResourceStore {
         return rec != null && rec.deletePending;
     }
 
-    /** Whether any store record (live or deferred-delete) owns this buffer name. */
-    boolean isBufferNameInUse(int buffer) {
-        return this.buffers.containsKey(buffer);
+    /** Reserves a fresh buffer name from the shared raw-id window and advances the internal allocator past it. */
+    int reserveBufferName() {
+        for (;;) {
+            int name = RenderObjectIds.reserve(1);
+            if (!this.buffers.containsKey(name)) {
+                this.buffers.put(name, new DirectGlRecords.Buffer());
+                if (name >= this.nextBuffer) {
+                    this.nextBuffer = name + 1;
+                }
+                return name;
+            }
+        }
     }
 
     public void bindBuffer(int target, int buffer) {

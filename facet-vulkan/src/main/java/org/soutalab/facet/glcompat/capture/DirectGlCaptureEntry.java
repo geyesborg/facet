@@ -3257,12 +3257,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * because their names come out of the converter's own id space.
      */
     private static int reserveFreshBufferName() {
-        for (;;) {
-            int name = RenderObjectIds.reserve(1);
-            if (!DirectGlExecutor.EXECUTOR.isBufferNameInUse(name)) {
-                return name;
-            }
-        }
+        return DirectGlExecutor.EXECUTOR.reserveBufferName();
     }
 
     private long generate(GlFn fn, long[] c) {
