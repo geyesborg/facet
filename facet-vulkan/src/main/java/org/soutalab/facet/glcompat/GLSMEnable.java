@@ -242,6 +242,91 @@ public final class GLSMEnable {
         };
     }
 
+    /**
+     * Applies the cached GLSM context-stack writes for one raw capability toggle. This mirrors
+     * the state writes of the inline {@link #glEnable}/{@link #glDisable} switches without
+     * display-list recording, exit-capture rejection, or mirroring. {@code GL_BLEND} still
+     * routes through {@code GLSMBlend.applyRawCapabilityState} to keep the deferred handler,
+     * HUD cache flag, and vanilla blend-change side effects aligned with the wrapper.
+     * {@code GL_ALPHA_TEST} and {@code GL_TEXTURE_2D} are deliberately absent: the raw
+     * capability door routes them through {@code GLSMDepthStencilAlpha}/{@code GLSMTextures},
+     * which own their compile gate and texture-unit routing.
+     */
+    public static void applyRawCapabilityState(int cap, boolean enabled) {
+        if (ClipPlaneBooleanState.isClipPlane(cap)) {
+            ctx().clipPlaneStates[cap - GL11.GL_CLIP_PLANE0].setEnabled(enabled);
+            return;
+        }
+        switch (cap) {
+            case GL11.GL_AUTO_NORMAL -> ctx().autoNormalState.setEnabled(enabled);
+            case GL11.GL_BLEND -> GLSMBlend.applyRawCapabilityState(enabled);
+            case GL11.GL_COLOR_MATERIAL -> ctx().colorMaterial.setEnabled(enabled);
+            case GL11.GL_COLOR_LOGIC_OP -> ctx().colorLogicOpState.setEnabled(enabled);
+            case GL14.GL_COLOR_SUM -> ctx().colorSumState.setEnabled(enabled);
+            case GL11.GL_CULL_FACE -> ctx().cullState.setEnabled(enabled);
+            case GL11.GL_DEPTH_TEST -> ctx().depthTest.setEnabled(enabled);
+            case GL11.GL_DITHER -> ctx().ditherState.setEnabled(enabled);
+            case GL11.GL_FOG -> ctx().fogMode.setEnabled(enabled);
+            case GL11.GL_INDEX_LOGIC_OP -> ctx().indexLogicOpState.setEnabled(enabled);
+            case GL11.GL_LIGHTING -> ctx().lightingState.setEnabled(enabled);
+            case GL11.GL_LIGHT0, GL11.GL_LIGHT1, GL11.GL_LIGHT2, GL11.GL_LIGHT3,
+                    GL11.GL_LIGHT4, GL11.GL_LIGHT5, GL11.GL_LIGHT6, GL11.GL_LIGHT7 ->
+                    ctx().lightStates[cap - GL11.GL_LIGHT0].setEnabled(enabled);
+            case GL11.GL_LINE_SMOOTH -> ctx().lineSmoothState.setEnabled(enabled);
+            case GL11.GL_LINE_STIPPLE -> ctx().lineStippleState.setEnabled(enabled);
+            case GL11.GL_MAP1_COLOR_4 -> ctx().map1Color4State.setEnabled(enabled);
+            case GL11.GL_MAP1_INDEX -> ctx().map1IndexState.setEnabled(enabled);
+            case GL11.GL_MAP1_NORMAL -> ctx().map1NormalState.setEnabled(enabled);
+            case GL11.GL_MAP1_TEXTURE_COORD_1 -> ctx().map1TextureCoord1State.setEnabled(enabled);
+            case GL11.GL_MAP1_TEXTURE_COORD_2 -> ctx().map1TextureCoord2State.setEnabled(enabled);
+            case GL11.GL_MAP1_TEXTURE_COORD_3 -> ctx().map1TextureCoord3State.setEnabled(enabled);
+            case GL11.GL_MAP1_TEXTURE_COORD_4 -> ctx().map1TextureCoord4State.setEnabled(enabled);
+            case GL11.GL_MAP1_VERTEX_3 -> ctx().map1Vertex3State.setEnabled(enabled);
+            case GL11.GL_MAP1_VERTEX_4 -> ctx().map1Vertex4State.setEnabled(enabled);
+            case GL11.GL_MAP2_COLOR_4 -> ctx().map2Color4State.setEnabled(enabled);
+            case GL11.GL_MAP2_INDEX -> ctx().map2IndexState.setEnabled(enabled);
+            case GL11.GL_MAP2_NORMAL -> ctx().map2NormalState.setEnabled(enabled);
+            case GL11.GL_MAP2_TEXTURE_COORD_1 -> ctx().map2TextureCoord1State.setEnabled(enabled);
+            case GL11.GL_MAP2_TEXTURE_COORD_2 -> ctx().map2TextureCoord2State.setEnabled(enabled);
+            case GL11.GL_MAP2_TEXTURE_COORD_3 -> ctx().map2TextureCoord3State.setEnabled(enabled);
+            case GL11.GL_MAP2_TEXTURE_COORD_4 -> ctx().map2TextureCoord4State.setEnabled(enabled);
+            case GL11.GL_MAP2_VERTEX_3 -> ctx().map2Vertex3State.setEnabled(enabled);
+            case GL11.GL_MAP2_VERTEX_4 -> ctx().map2Vertex4State.setEnabled(enabled);
+            case GL13.GL_MULTISAMPLE -> ctx().multisampleState.setEnabled(enabled);
+            case GL11.GL_NORMALIZE -> ctx().normalizeState.setEnabled(enabled);
+            case GL11.GL_POINT_SMOOTH -> ctx().pointSmoothState.setEnabled(enabled);
+            case GL11.GL_POLYGON_OFFSET_POINT -> ctx().polygonOffsetPointState.setEnabled(enabled);
+            case GL11.GL_POLYGON_OFFSET_LINE -> ctx().polygonOffsetLineState.setEnabled(enabled);
+            case GL11.GL_POLYGON_OFFSET_FILL -> ctx().polygonOffsetFillState.setEnabled(enabled);
+            case GL11.GL_POLYGON_SMOOTH -> ctx().polygonSmoothState.setEnabled(enabled);
+            case GL11.GL_POLYGON_STIPPLE -> ctx().polygonStippleState.setEnabled(enabled);
+            case GL12.GL_RESCALE_NORMAL -> ctx().rescaleNormalState.setEnabled(enabled);
+            case GL13.GL_SAMPLE_ALPHA_TO_COVERAGE -> ctx().sampleAlphaToCoverageState.setEnabled(enabled);
+            case GL13.GL_SAMPLE_ALPHA_TO_ONE -> ctx().sampleAlphaToOneState.setEnabled(enabled);
+            case GL13.GL_SAMPLE_COVERAGE -> ctx().sampleCoverageState.setEnabled(enabled);
+            case GL11.GL_SCISSOR_TEST -> ctx().scissorTest.setEnabled(enabled);
+            case GL11.GL_STENCIL_TEST -> ctx().stencilTest.setEnabled(enabled);
+            case GL11.GL_TEXTURE_1D ->
+                    ctx().textures.getTexture1DStates(ctx().activeTextureUnit.getValue()).setEnabled(enabled);
+            case GL12.GL_TEXTURE_3D ->
+                    ctx().textures.getTexture3DStates(ctx().activeTextureUnit.getValue()).setEnabled(enabled);
+            case GL13.GL_TEXTURE_CUBE_MAP ->
+                    ctx().textures.getTextureCubeMapStates(ctx().activeTextureUnit.getValue()).setEnabled(enabled);
+            case GL20.GL_POINT_SPRITE -> ctx().pointSpriteState.setEnabled(enabled);
+            case GL20.GL_VERTEX_PROGRAM_TWO_SIDE -> ctx().vertexProgramTwoSideState.setEnabled(enabled);
+            case GL11.GL_TEXTURE_GEN_S ->
+                    ctx().textures.getTexGenSStates(ctx().activeTextureUnit.getValue()).setEnabled(enabled);
+            case GL11.GL_TEXTURE_GEN_T ->
+                    ctx().textures.getTexGenTStates(ctx().activeTextureUnit.getValue()).setEnabled(enabled);
+            case GL11.GL_TEXTURE_GEN_R ->
+                    ctx().textures.getTexGenRStates(ctx().activeTextureUnit.getValue()).setEnabled(enabled);
+            case GL11.GL_TEXTURE_GEN_Q ->
+                    ctx().textures.getTexGenQStates(ctx().activeTextureUnit.getValue()).setEnabled(enabled);
+            default -> {
+            }
+        }
+    }
+
     public static boolean glIsEnabled(int cap) {
         rejectExitCapture();
         if (shouldBypassCache() && !(ClipPlaneBooleanState.isClipPlane(cap) && RenderSystem.isClipDistanceEmulated())) {

@@ -1479,6 +1479,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             return;
         }
         GlsmEnableState.current().set(capability, enabled);
+        // Keep the GLSM cached context stacks in step with the raw toggle before the
+        // raw mirror seats and special-case routes write their own records.
+        GLSMEnable.applyRawCapabilityState(capability, enabled);
         switch (capability) {
             case 0x0BC0: // GL_ALPHA_TEST: the GLSM door updates the cache and mirrors the seats.
                 if (enabled) {
