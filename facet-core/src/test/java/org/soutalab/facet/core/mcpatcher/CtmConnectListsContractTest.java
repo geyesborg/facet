@@ -66,6 +66,24 @@ class CtmConnectListsContractTest {
     }
 
     @Test
+    void blankOrNumericListsOnUnsupportedMethodsStayWarnedAndIgnored() throws IOException {
+        // method=fixed never neighbour-tests: a blank list must not
+        // refuse a rule that applied before the keys were known.
+        var blank = scan("method=fixed\ntiles=0\nmatchBlocks=dirt\nconnectBlocks=\n");
+        assertEquals(1, blank.index().ctmRules().size(), blank.skipped().toString());
+        assertTrue(blank.unsupported().stream()
+                .anyMatch(note -> note.contains("connectTiles/connectBlocks")),
+                blank.unsupported().toString());
+        // overlay_fixed likewise: an unresolved legacy numeric id in an
+        // ignored list is not a refusal of the whole rule.
+        var numeric = scan("method=overlay_fixed\ntiles=0\nmatchBlocks=dirt\nconnectBlocks=20\n");
+        assertEquals(1, numeric.index().ctmRules().size(), numeric.skipped().toString());
+        assertTrue(numeric.unsupported().stream()
+                .anyMatch(note -> note.contains("connectTiles/connectBlocks")),
+                numeric.unsupported().toString());
+    }
+
+    @Test
     void neighbourMatchingUsesTheMatchGrammar() throws IOException {
         var result = scan("method=overlay\ntiles=0-16\nmatchBlocks=dirt\n"
                 + "connectBlocks=grass_block wool:color=white\nconnectTiles=grass_top.png\n");
