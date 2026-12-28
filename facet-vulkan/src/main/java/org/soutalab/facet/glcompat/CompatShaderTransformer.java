@@ -61,8 +61,6 @@ public class CompatShaderTransformer {
 
     private static final Logger LOGGER = LogManager.getLogger(CompatShaderTransformer.class);
 
-    private static final Pattern VERSION_PATTERN = Pattern.compile("#version[ \\t]+(\\d+)(?:[ \\t]+(\\w+))?");
-
     private static final Pattern GLES_IFDEF_PATTERN = Pattern.compile(
         "^[ \\t]*#[ \\t]*ifdef[ \\t]+GL_ES[ \\t]*(?://.*)?$"
     );
@@ -232,11 +230,89 @@ public class CompatShaderTransformer {
 
     static boolean needsTransformation(String source) {
         // Shaders already at 330+ core don't need compat transformation
-        final Matcher vm = VERSION_PATTERN.matcher(source);
-        if (vm.find() && Integer.parseInt(vm.group(1)) >= 330 && "core".equals(vm.group(2))) {
+        final int[] version = versionDirective(source);
+        if (version != null && declaredVersion(source, version) >= 330
+                && hasCoreProfile(source, version)) {
             return false;
         }
         return hasCompatTrigger(source);
+    }
+
+    /**
+     * The bounds of the first {@code #version} directive, exactly as
+     * {@code #version[ \t]+(\d+)(?:[ \t]+(\w+))?} ruled, or null when
+     * no spelling matches. The pattern is unanchored, so the regex engine
+     * retries it at every character of the whole source; one
+     * {@code indexOf("#version")} candidate pass instead only parses
+     * where that literal already matched, and a failed spelling does not
+     * hide a later directive. Only space and tab open either gap (a
+     * newline gap never matched), the digits and the profile word are
+     * ASCII ({@code \d}/{@code \w} without the Unicode flag), and
+     * whitespace with no word after the digits stays outside the match,
+     * as the optional group ruled. Returns
+     * {@code {start, end, digitsStart, digitsEnd, profileStart,
+     * profileEnd}} with the profile bounds -1 when absent.
+     */
+    static int[] versionDirective(String source) {
+        for (int at = source.indexOf("#version"); at >= 0;
+                at = source.indexOf("#version", at + 1)) {
+            int i = at + "#version".length();
+            int j = i;
+            while (j < source.length() && isVersionGap(source.charAt(j))) {
+                j++;
+            }
+            if (j == i) {
+                continue;
+            }
+            final int digitsStart = j;
+            while (j < source.length() && isAsciiDigit(source.charAt(j))) {
+                j++;
+            }
+            if (j == digitsStart) {
+                continue;
+            }
+            int end = j;
+            int profileStart = -1;
+            int profileEnd = -1;
+            int k = j;
+            while (k < source.length() && isVersionGap(source.charAt(k))) {
+                k++;
+            }
+            if (k > j && k < source.length() && isVersionWord(source.charAt(k))) {
+                profileStart = k;
+                while (k < source.length() && isVersionWord(source.charAt(k))) {
+                    k++;
+                }
+                profileEnd = k;
+                end = k;
+            }
+            return new int[] {at, end, digitsStart, j, profileStart, profileEnd};
+        }
+        return null;
+    }
+
+    private static boolean isVersionGap(char c) {
+        return c == ' ' || c == '\t';
+    }
+
+    private static boolean isAsciiDigit(char c) {
+        return c >= '0' && c <= '9';
+    }
+
+    private static boolean isVersionWord(char c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9');
+    }
+
+    private static int declaredVersion(String source, int[] version) {
+        // parseInt on the digit span keeps the old overflow ruling: a
+        // version with too many digits still throws instead of wrapping.
+        return Integer.parseInt(source.substring(version[2], version[3]));
+    }
+
+    private static boolean hasCoreProfile(String source, int[] version) {
+        return version[4] >= 0 && version[5] - version[4] == "core".length()
+            && source.regionMatches(version[4], "core", 0, "core".length());
     }
 
     /**
@@ -294,8 +370,8 @@ public class CompatShaderTransformer {
     }
 
     private static int declaredVersion(String source) {
-        final Matcher vm = VERSION_PATTERN.matcher(source);
-        return vm.find() ? Integer.parseInt(vm.group(1)) : 110;
+        final int[] version = versionDirective(source);
+        return version != null ? declaredVersion(source, version) : 110;
     }
 
     /**
@@ -1740,16 +1816,18 @@ public class CompatShaderTransformer {
 
     /** Raises a #version directive to at least 330 core, dropping the 'compatibility' profile. */
     private static String fixupVersion(String source) {
-        final Matcher m = VERSION_PATTERN.matcher(source);
-        if (!m.find()) {
+        final int[] directive = versionDirective(source);
+        if (directive == null) {
             return "#version 330 core\n" + source;
         }
-        final int version = Integer.parseInt(m.group(1));
-        final String profile = m.group(2);
-        if (version >= 330 && "core".equals(profile)) {
+        final int version = declaredVersion(source, directive);
+        if (version >= 330 && hasCoreProfile(source, directive)) {
             return source;
         }
         final int targetVersion = Math.max(version, 330);
-        return m.replaceFirst("#version " + targetVersion + " core");
+        // Splice at the match bounds, as replaceFirst did; the replacement
+        // holds no group reference or escape for it to interpret.
+        return source.substring(0, directive[0]) + "#version " + targetVersion + " core"
+            + source.substring(directive[1]);
     }
 }
