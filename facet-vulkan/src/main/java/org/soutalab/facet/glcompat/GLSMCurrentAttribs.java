@@ -191,7 +191,7 @@ public final class GLSMCurrentAttribs {
     }
 
     public static void glVertexAttrib2s(int index, short v0, short v1) {
-        EXECUTOR.vertexAttrib2f(index, v0, v1);
+        glVertexAttrib2f(index, v0, v1);
     }
 
     public static void glVertexAttrib4f(int index, float v0, float v1, float v2, float v3) {
@@ -205,7 +205,7 @@ public final class GLSMCurrentAttribs {
     // each spelling narrows to the matching write; the normalised unsigned-byte form divides
     // by 255, which is the whole of its semantics.
     public static void glVertexAttrib1f(int index, float v0) {
-        EXECUTOR.vertexAttrib2f(index, v0, 0.0f);
+        glVertexAttrib2f(index, v0, 0.0f);
     }
 
     public static void glVertexAttrib1s(int index, short v0) {
@@ -217,15 +217,15 @@ public final class GLSMCurrentAttribs {
     }
 
     public static void glVertexAttrib2d(int index, double v0, double v1) {
-        EXECUTOR.vertexAttrib2f(index, (float) v0, (float) v1);
+        glVertexAttrib2f(index, (float) v0, (float) v1);
     }
 
     public static void glVertexAttrib3s(int index, short v0, short v1, short v2) {
-        EXECUTOR.vertexAttrib3f(index, v0, v1, v2);
+        glVertexAttrib3f(index, v0, v1, v2);
     }
 
     public static void glVertexAttrib3d(int index, double v0, double v1, double v2) {
-        EXECUTOR.vertexAttrib3f(index, (float) v0, (float) v1, (float) v2);
+        glVertexAttrib3f(index, (float) v0, (float) v1, (float) v2);
     }
 
     public static void glVertexAttrib4s(int index, short v0, short v1, short v2, short v3) {
