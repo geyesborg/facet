@@ -89,7 +89,8 @@ public final class NativeTextureBindings {
     }
     /** Per-unit twin of {@link #enabled2d(boolean)}: a capability toggle names the unit it landed on. */
     public void enabled2d(int unit, boolean enabled) {
-        int index = unitIndex(unit);
+        if (unit < 0 || unit >= this.enabled2d.length) return;
+        int index = unit;
         if (this.enabled2d[index] == enabled) return;
         this.boundaries.flushBeforeChange();
         this.enabled2d[index] = enabled;

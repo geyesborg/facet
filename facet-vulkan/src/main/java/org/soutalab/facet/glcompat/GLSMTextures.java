@@ -304,6 +304,9 @@ public final class GLSMTextures {
         // recording returned above, so a compiled selection moves nothing
         // until replay. The table holds 16 units; a higher selection has
         // no table seat.
+        if (newTexture >= 0) {
+            org.soutalab.facet.vulkan.NativeTextureBindings.current().activeUnit(newTexture);
+        }
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE
                 && newTexture >= 0 && newTexture < 16) {
             org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
@@ -326,7 +329,7 @@ public final class GLSMTextures {
             else DisplayListManager.recordDisable(GL11.GL_TEXTURE_2D);
         });
         if (mode == RecordMode.COMPILE) return;
-        final int textureUnit = getActiveTextureUnit();
+        final int textureUnit = textureToggleUnit();
         postTextureUnitState(textureUnit, enabled);
         if (enabled) ctx().textures.getTextureUnitStates(textureUnit).enable();
         else ctx().textures.getTextureUnitStates(textureUnit).disable();
@@ -334,6 +337,18 @@ public final class GLSMTextures {
             org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry
                     .mirrorCapability(GL11.GL_TEXTURE_2D, enabled, textureUnit);
         }
+    }
+
+    /** Resolves the unit a GL_TEXTURE_2D toggle lands on across the table, native and context ledgers. */
+    private static int textureToggleUnit() {
+        final int ctxUnit = getActiveTextureUnit();
+        if (!org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            return ctxUnit;
+        }
+        if (ctxUnit >= org.soutalab.facet.vulkan.NativeTextureBindings.UNIT_COUNT) {
+            return ctxUnit;
+        }
+        return org.soutalab.facet.vulkan.NativeTextureBindings.current().activeUnit();
     }
 
     /** GLSM unit-state update for the raw/indexed doors that own their flat record. */
