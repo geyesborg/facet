@@ -69,11 +69,17 @@ final class ClampColorRefusalErrorContractTest {
     }
 
     private void assertModesStanding(String where) {
-        assertEquals(GL_FALSE, GLSMQueries.glGetInteger(GL_CLAMP_VERTEX_COLOR),
+        // Read the owning seat directly, as cleanup does. The cached query
+        // (GLSMQueries) and the capture query router answer these pnames from
+        // ctx, but the BYPASS_CACHE query delegates to the executor tracker,
+        // which has no clamp cases and returns 0, so querying here would fail
+        // the bypass iteration on the query route, not on the refusal seat.
+        final GLContextState ctx = GLStateManager.ctx();
+        assertEquals(GL_FALSE, ctx.clampVertexColor,
                 where + ": vertex clamp mode standing");
-        assertEquals(GL_FIXED_ONLY, GLSMQueries.glGetInteger(GL_CLAMP_FRAGMENT_COLOR),
+        assertEquals(GL_FIXED_ONLY, ctx.clampFragmentColor,
                 where + ": fragment clamp mode standing");
-        assertEquals(GL_TRUE, GLSMQueries.glGetInteger(GL_CLAMP_READ_COLOR),
+        assertEquals(GL_TRUE, ctx.clampReadColor,
                 where + ": read clamp mode standing");
     }
 
@@ -124,12 +130,22 @@ final class ClampColorRefusalErrorContractTest {
         GLSMRasterizer.glClampColor(GL_CLAMP_READ_COLOR, GL_FALSE);
         assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
                 "defined targets/modes record no error");
-        assertEquals(GL_FIXED_ONLY, GLSMQueries.glGetInteger(GL_CLAMP_VERTEX_COLOR),
+        final GLContextState ctx = GLStateManager.ctx();
+        assertEquals(GL_FIXED_ONLY, ctx.clampVertexColor,
                 "vertex clamp mode landed");
-        assertEquals(GL_FALSE, GLSMQueries.glGetInteger(GL_CLAMP_FRAGMENT_COLOR),
+        assertEquals(GL_FALSE, ctx.clampFragmentColor,
                 "fragment clamp mode landed");
-        assertEquals(GL_FALSE, GLSMQueries.glGetInteger(GL_CLAMP_READ_COLOR),
+        assertEquals(GL_FALSE, ctx.clampReadColor,
                 "read clamp mode landed");
+        // The cached query route answers the same seat; pin it with the cache
+        // explicitly on (the bypass route does not answer clamp pnames).
+        GLStateManager.BYPASS_CACHE = false;
+        assertEquals(GL_FIXED_ONLY, GLSMQueries.glGetInteger(GL_CLAMP_VERTEX_COLOR),
+                "cached query answers the vertex clamp mode");
+        assertEquals(GL_FALSE, GLSMQueries.glGetInteger(GL_CLAMP_FRAGMENT_COLOR),
+                "cached query answers the fragment clamp mode");
+        assertEquals(GL_FALSE, GLSMQueries.glGetInteger(GL_CLAMP_READ_COLOR),
+                "cached query answers the read clamp mode");
     }
 
     @Test
