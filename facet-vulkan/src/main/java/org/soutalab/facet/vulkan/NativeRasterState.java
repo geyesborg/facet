@@ -291,6 +291,15 @@ public final class NativeRasterState {
     public float blendColorB() { return this.blendColorB; }
     public float blendColorA() { return this.blendColorA; }
     public void blendColor(float red, float green, float blue, float alpha) {
+        // The ledger clamps like the GLSM setter (GL clamps glBlendColor to
+        // [0, 1]): the transformer door above writes this seat directly with
+        // the caller's raw values, and a NaN component refuses the whole
+        // write so the ledger never diverges from GL_BLEND_COLOR.
+        if (Float.isNaN(red) || Float.isNaN(green) || Float.isNaN(blue) || Float.isNaN(alpha)) return;
+        red = Math.max(0.0f, Math.min(1.0f, red));
+        green = Math.max(0.0f, Math.min(1.0f, green));
+        blue = Math.max(0.0f, Math.min(1.0f, blue));
+        alpha = Math.max(0.0f, Math.min(1.0f, alpha));
         if (this.blendColorR == red && this.blendColorG == green
                 && this.blendColorB == blue && this.blendColorA == alpha) return;
         changing();
