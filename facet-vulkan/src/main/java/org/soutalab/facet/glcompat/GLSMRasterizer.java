@@ -599,12 +599,24 @@ public final class GLSMRasterizer {
                     return;
                 }
             }
-            // GL defines only GL_TRUE, GL_FALSE and GL_FIXED_ONLY as clamp modes;
-            // anything else is GL_INVALID_ENUM and leaves the recorded mode
-            // unchanged instead of being stored and answered back by the clamp
-            // queries. Recorded display-list calls re-enter here on replay, so a
-            // refused mode stays refused there too.
-            if (mode != 0 && mode != 1 && mode != 0x891D) {
+            // GL defines only GL_CLAMP_VERTEX_COLOR, GL_CLAMP_FRAGMENT_COLOR
+            // and GL_CLAMP_READ_COLOR as targets and only GL_TRUE, GL_FALSE
+            // and GL_FIXED_ONLY as clamp modes; anything else is
+            // GL_INVALID_ENUM and leaves every recorded mode unchanged
+            // instead of being stored and answered back by the clamp
+            // queries. The refusal still records GL_INVALID_ENUM: returning
+            // silently would make glGetError report GL_NO_ERROR for an
+            // undefined target/mode. Both enums are validated before
+            // beforeUncapturedStateChange(), so a refused call moves no
+            // state and does not bump the batch-state generation (an
+            // undefined target with a valid mode used to bump it before
+            // the switch refused it). Recorded display-list calls re-enter
+            // here on replay, so a refused call stays refused there too:
+            // compile-only records silently, compile-and-execute errors at
+            // once, and replay records the error again.
+            if ((target != 0x891A && target != 0x891B && target != 0x891C)
+                    || (mode != 0 && mode != 1 && mode != 0x891D)) {
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
                 return;
             }
             beforeUncapturedStateChange();
