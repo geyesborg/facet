@@ -1767,18 +1767,7 @@ public final class ModGlslTranslator {
         }
         vertex = renameMain(vertex, "vertex");
         fragment = renameMain(fragment, "fragment");
-        fragment = FRAG_DATA0_PATTERN.matcher(
-                FRAG_COLOR_PATTERN.matcher(fragment).replaceAll("facet_FragColor"))
-                .replaceAll("facet_FragColor");
-        Matcher fragData = FRAG_DATA_PATTERN.matcher(fragment);
-        StringBuffer lowered = new StringBuffer(fragment.length());
-        while (fragData.find()) {
-            int index = fragDataIndex(fragData.group(1));
-            fragData.appendReplacement(lowered, Matcher.quoteReplacement(
-                    index == 0 ? "facet_FragColor" : "facet_FragData" + index));
-        }
-        fragData.appendTail(lowered);
-        fragment = lowered.toString();
+        fragment = lowerLegacyFragOutputs(fragment);
         if (fragment.contains("gl_FragData")) {
             throw new IllegalArgumentException("gl_FragData with a non-constant index is not lowered");
         }
@@ -2806,6 +2795,151 @@ public final class ModGlslTranslator {
             throw new IllegalArgumentException(
                     "gl_FragData[" + token + "] is not a valid constant draw-buffer index", e);
         }
+    }
+
+    /**
+     * Lowers the legacy fragment outputs ({@code gl_FragColor} and
+     * {@code gl_FragData[n]}) to the declared {@code facet_} outputs, exactly
+     * as the three regex passes ruled, in one candidate pass over the
+     * {@code gl_Frag} occurrences instead of three whole-source regex scans
+     * and their intermediate copies on every fragment stage, including a
+     * modern stage that mentions neither name. A candidate lowers exactly
+     * when it spells {@code gl_FragColor} with no ASCII word character on
+     * either flank, or {@code gl_FragData} with no ASCII word character
+     * before it and a layout-value index in brackets after optional regex
+     * whitespace, so longer identifiers and dynamic indices stay verbatim
+     * (the caller's {@code gl_FragData} check then refuses a dynamic index)
+     * and a source with no lowering comes back as the same instance. The
+     * flank ruling comes before the index parse, so a glued
+     * {@code xgl_FragData[08]} stays verbatim instead of throwing. One
+     * cross-pass ruling is kept: an exact-zero {@code gl_FragData[0]} was
+     * replaced by the earlier pass, whose {@code facet_FragColor} ends in a
+     * word character, so a {@code gl_FragData} candidate glued directly
+     * behind it (and not itself exact-zero) never matched the later pass
+     * and stays verbatim here too. A candidate that would lower beside a
+     * non-ASCII neighbour hands the whole source back to the original
+     * patterns, whose combining-mark boundary ruling is not the ASCII one.
+     */
+    // Package-private so the contract tests can pin it directly.
+    static String lowerLegacyFragOutputs(String s) {
+        int at = s.indexOf("gl_Frag");
+        if (at < 0) {
+            return s;
+        }
+        StringBuilder out = null;
+        int copied = 0;
+        int prevExactZeroEnd = -1;
+        while (at >= 0) {
+            String replacement = null;
+            int end = -1;
+            boolean exactZeroData = false;
+            boolean nonAsciiFlank = false;
+            if (s.startsWith("gl_FragColor", at)) {
+                int tail = at + 12;
+                if (tail == s.length() || !isAsciiWordChar(s.charAt(tail))) {
+                    replacement = "facet_FragColor";
+                    end = tail;
+                    nonAsciiFlank = tail < s.length() && s.charAt(tail) > 127;
+                }
+            } else if (s.startsWith("gl_FragData", at)) {
+                int i = skipRegexWhitespace(s, at + 11);
+                if (i < s.length() && s.charAt(i) == '[') {
+                    i = skipRegexWhitespace(s, i + 1);
+                    int tokenStart = i;
+                    i = layoutValueEnd(s, i);
+                    if (i > tokenStart) {
+                        int j = skipRegexWhitespace(s, i);
+                        if (j < s.length() && s.charAt(j) == ']') {
+                            boolean exactZero = exactZeroData =
+                                    i - tokenStart == 1 && s.charAt(tokenStart) == '0';
+                            if (at == prevExactZeroEnd && !exactZero) {
+                                // Glued by the exact-zero replacement above.
+                            } else if (at > 0 && s.charAt(at - 1) > 127) {
+                                return lowerLegacyFragOutputsByPattern(s);
+                            } else if (at == 0 || !isAsciiWordChar(s.charAt(at - 1))) {
+                                int index = fragDataIndex(s.substring(tokenStart, i));
+                                replacement = index == 0
+                                        ? "facet_FragColor" : "facet_FragData" + index;
+                                end = j + 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if (replacement != null && at > 0 && s.charAt(at - 1) > 127) {
+                nonAsciiFlank = true;
+            }
+            if (replacement != null && nonAsciiFlank
+                    && (at == 0 || !isAsciiWordChar(s.charAt(at - 1)))) {
+                return lowerLegacyFragOutputsByPattern(s);
+            }
+            if (replacement != null && at > 0 && isAsciiWordChar(s.charAt(at - 1))) {
+                replacement = null;
+            }
+            if (replacement != null) {
+                if (out == null) {
+                    out = new StringBuilder(s.length());
+                }
+                out.append(s, copied, at).append(replacement);
+                copied = end;
+                prevExactZeroEnd = exactZeroData ? end : -1;
+                at = s.indexOf("gl_Frag", end);
+            } else {
+                at = s.indexOf("gl_Frag", at + 1);
+            }
+        }
+        return out == null ? s : out.append(s, copied, s.length()).toString();
+    }
+
+    /** The original three regex passes, kept for the non-ASCII flank ruling above. */
+    private static String lowerLegacyFragOutputsByPattern(String fragment) {
+        fragment = FRAG_DATA0_PATTERN.matcher(
+                FRAG_COLOR_PATTERN.matcher(fragment).replaceAll("facet_FragColor"))
+                .replaceAll("facet_FragColor");
+        Matcher fragData = FRAG_DATA_PATTERN.matcher(fragment);
+        StringBuffer lowered = new StringBuffer(fragment.length());
+        while (fragData.find()) {
+            int index = fragDataIndex(fragData.group(1));
+            fragData.appendReplacement(lowered, Matcher.quoteReplacement(
+                    index == 0 ? "facet_FragColor" : "facet_FragData" + index));
+        }
+        fragData.appendTail(lowered);
+        return lowered.toString();
+    }
+
+    /** End of the {@link #LAYOUT_VALUE} token starting at {@code i}, or {@code i} if none starts there. */
+    private static int layoutValueEnd(String s, int i) {
+        int n = s.length();
+        if (i + 2 < n && s.charAt(i) == '0' && (s.charAt(i + 1) == 'x' || s.charAt(i + 1) == 'X')
+                && isHexDigit(s.charAt(i + 2))) {
+            i += 2;
+            while (i < n && isHexDigit(s.charAt(i))) {
+                i++;
+            }
+        } else {
+            int start = i;
+            while (i < n && s.charAt(i) >= '0' && s.charAt(i) <= '9') {
+                i++;
+            }
+            if (i == start) {
+                return i;
+            }
+        }
+        if (i < n && (s.charAt(i) == 'u' || s.charAt(i) == 'U')) {
+            i++;
+        }
+        return i;
+    }
+
+    private static boolean isHexDigit(char c) {
+        return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F';
+    }
+
+    private static int skipRegexWhitespace(String s, int i) {
+        while (i < s.length() && isAsciiWhitespace(s.charAt(i))) {
+            i++;
+        }
+        return i;
     }
 
     private static String asciiTrim(String value) {
