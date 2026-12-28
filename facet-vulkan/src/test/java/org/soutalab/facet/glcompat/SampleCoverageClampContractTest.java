@@ -22,7 +22,9 @@ import org.soutalab.facet.vulkan.NativeRasterState;
  * refused with {@code GL_INVALID_VALUE}: neither the value nor the invert
  * flag moves and the batch-state generation does not bump. Display-list
  * recording still comes first, so compile-only records silently and the
- * refusal (or the clamp) lands on replay.
+ * refusal (or the clamp) lands on replay. The tracker mirror is replayed
+ * from the bound context on a context rebind, so the bypass-cache queries
+ * never answer the previous context's coverage.
  */
 final class SampleCoverageClampContractTest {
 
@@ -166,5 +168,37 @@ final class SampleCoverageClampContractTest {
         assertEquals(1.0f, queriedValue(), "replay clamps the recorded value to 1");
         assertFalse(GLSMQueries.glGetBoolean(GL13.GL_SAMPLE_COVERAGE_INVERT),
                 "replay lands the recorded invert flag");
+    }
+
+    @Test
+    void contextRebindReplayRestoresTrackerPairFromBoundContext() {
+        // Context A sets a non-default pair; the seat mirrors it into the
+        // executor tracker that answers the bypass-cache queries.
+        GLSMRasterizer.glSampleCoverage(0.25f, true);
+        assertEquals(0.25f, DirectGlExecutor.EXECUTOR.getFloat(GL13.GL_SAMPLE_COVERAGE_VALUE),
+                "the tracker holds context A's value before the rebind");
+        assertTrue(DirectGlExecutor.EXECUTOR.getBoolean(GL13.GL_SAMPLE_COVERAGE_INVERT),
+                "the tracker holds context A's invert flag before the rebind");
+
+        // Binding context B swaps the ctx pair without an executor call;
+        // the rebind replay is what must move the tracker mirror with it.
+        GLStateManager.ctx().sampleCoverageValue = 1.0f;
+        GLStateManager.ctx().sampleCoverageInvert = false;
+        GLSMAttribStack.replayStateToBackend();
+        assertEquals(1.0f, DirectGlExecutor.EXECUTOR.getFloat(GL13.GL_SAMPLE_COVERAGE_VALUE),
+                "after rebinding to the default context the tracker answers its value, not A's");
+        assertFalse(DirectGlExecutor.EXECUTOR.getBoolean(GL13.GL_SAMPLE_COVERAGE_INVERT),
+                "after rebinding to the default context the tracker answers its invert flag, not A's");
+
+        // And back the other way: a non-default bound pair replaces a
+        // stale default tracker pair on replay.
+        GLStateManager.ctx().sampleCoverageValue = 0.5f;
+        GLStateManager.ctx().sampleCoverageInvert = true;
+        GLSMAttribStack.replayStateToBackend();
+        GLStateManager.BYPASS_CACHE = true;
+        assertEquals(0.5f, queriedValue(),
+                "the bypass-cache query answers the bound context's value after replay");
+        assertTrue(GLSMQueries.glGetBoolean(GL13.GL_SAMPLE_COVERAGE_INVERT),
+                "the bypass-cache query answers the bound context's invert flag after replay");
     }
 }
