@@ -641,16 +641,38 @@ final class ClsScreen {
         checkIsReloading(parentData);
         JsonObject parent;
         if (parentData.isJsonPrimitive() && parentData.getAsJsonPrimitive().isString()) {
+            String aliasRef = parentData.getAsString();
+            if (aliasRef.equals("builtin/slideshow")
+                    || aliasRef.equals("builtin/panorama")) {
+                throw new IOException("parent reference " + ref
+                        + " ignored: unsupported render parent: " + aliasRef);
+            }
             JsonObject alias = new JsonObject();
             alias.add("parent", parentData);
             parent = inheritParent(alias, parentSeen);
         } else if (parentData.isJsonObject()) {
             parent = parentData.getAsJsonObject();
             JsonElement grandparent = parent.get("parent");
-            if (grandparent != null && grandparent.isJsonPrimitive()
-                    && grandparent.getAsJsonPrimitive().isString()
-                    && !grandparent.getAsString().startsWith("builtin/")) {
-                parent = inheritParent(parent, parentSeen);
+            if (grandparent != null) {
+                // Validate here, while the referenced file's name is
+                // still in scope: copying an invalid grandparent into
+                // the merged object would warn generically later,
+                // without naming the file the child referenced.
+                if (!grandparent.isJsonPrimitive()
+                        || !grandparent.getAsJsonPrimitive().isString()) {
+                    throw new IOException("parent reference " + ref
+                            + " ignored: invalid parent field");
+                }
+                String grandparentRef = grandparent.getAsString();
+                if (grandparentRef.equals("builtin/slideshow")
+                        || grandparentRef.equals("builtin/panorama")) {
+                    throw new IOException("parent reference " + ref
+                            + " ignored: unsupported render parent: "
+                            + grandparentRef);
+                }
+                if (!grandparentRef.startsWith("builtin/")) {
+                    parent = inheritParent(parent, parentSeen);
+                }
             }
         } else {
             throw new IOException("parent reference " + ref + " ignored: not an element");
