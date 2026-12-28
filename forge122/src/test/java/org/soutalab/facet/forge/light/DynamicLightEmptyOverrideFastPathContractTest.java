@@ -211,5 +211,15 @@ class DynamicLightEmptyOverrideFastPathContractTest {
         assertEquals(base, MinecraftDynamicLightService.policyCacheKey(
                 true, true, true, true, true, List.of("minecraft:torch=5"), List.of("minecraft:zombie=4")),
                 "equal list content keeps the cached policy");
+
+        // Combined toggle + list edits must never cancel into the same key.
+        int combinedA = MinecraftDynamicLightService.policyCacheKey(
+                true, true, true, true, true, List.of("minecraft:torch=10"), List.of());
+        int combinedB = MinecraftDynamicLightService.policyCacheKey(
+                false, true, true, true, true, List.of("minecraft:torch=20"), List.of());
+        assertNotEquals(combinedA, combinedB);
+        assertEquals(java.util.Objects.hash(true, true, true, true, true,
+                        List.of("minecraft:torch=10"), List.of()),
+                combinedA, "cache key preserves the prior Objects.hash collision structure");
     }
 }

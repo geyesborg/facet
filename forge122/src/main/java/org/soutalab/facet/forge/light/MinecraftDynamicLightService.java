@@ -301,19 +301,20 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
     }
 
     /**
-     * The allocation-free policy cache key: the five category toggles folded into a bitmask
-     * and the two override lists' content hashes, so any toggle or list edit changes the key
-     * exactly as the previous {@code Objects.hash} call did without a varargs array.
+     * The allocation-free policy cache key: the same 31-fold hash chain as the previous
+     * {@code Objects.hash} call (Boolean.hashCode values and list content hashes), without
+     * allocating a varargs array, so combined edits keep the same collision structure.
      */
     static int policyCacheKey(boolean ownHand, boolean otherPlayers, boolean droppedItems,
                               boolean mobs, boolean burning,
                               java.util.List<String> itemOverrideEntries,
                               java.util.List<String> entityOverrideEntries) {
-        int key = (ownHand ? 1 : 0)
-                | (otherPlayers ? 1 << 1 : 0)
-                | (droppedItems ? 1 << 2 : 0)
-                | (mobs ? 1 << 3 : 0)
-                | (burning ? 1 << 4 : 0);
+        int key = 1;
+        key = 31 * key + Boolean.hashCode(ownHand);
+        key = 31 * key + Boolean.hashCode(otherPlayers);
+        key = 31 * key + Boolean.hashCode(droppedItems);
+        key = 31 * key + Boolean.hashCode(mobs);
+        key = 31 * key + Boolean.hashCode(burning);
         key = 31 * key + (itemOverrideEntries == null ? 0 : itemOverrideEntries.hashCode());
         key = 31 * key + (entityOverrideEntries == null ? 0 : entityOverrideEntries.hashCode());
         return key;
