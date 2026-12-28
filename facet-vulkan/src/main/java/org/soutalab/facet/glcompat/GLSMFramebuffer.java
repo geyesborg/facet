@@ -72,27 +72,27 @@ public final class GLSMFramebuffer {
 
     public static void glDrawBuffer(int mode) {
         rejectExitCapture();
-        // An undefined mode is GL_INVALID_ENUM with state unchanged.
-        // Recording it installed a value GL_DRAW_BUFFER then answered
-        // back, routed the bound framebuffer's draws to a buffer that
-        // does not exist, and replayed from any display list that
-        // recorded it.
-        if (!validBufferMode(mode, false)) {
-            // The refusal still records GL_INVALID_ENUM (except while
-            // merely compiling a display list, where the call is dropped
-            // unrecorded and never executes): returning silently would
-            // make glGetError report GL_NO_ERROR for an undefined mode.
-            if (DisplayListManager.getRecordMode() != RecordMode.COMPILE) {
-                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
-            }
-            return;
-        }
+        // Record first, then validate: a GL_COMPILE-only call records
+        // silently with no error at compile time, replay re-enters here
+        // and records the refusal error there, and
+        // GL_COMPILE_AND_EXECUTE errors at once and again on replay.
+        // Dropping a refused call before recording (the old shape) made
+        // replay silent, where every other recordable refusal in this
+        // front errors on replay.
         final RecordMode recordMode = DisplayListManager.getRecordMode();
         if (recordMode != RecordMode.NONE) {
             DisplayListManager.recordDrawBuffer(mode);
             if (recordMode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        // An undefined mode is GL_INVALID_ENUM with state unchanged.
+        // Installing it left a value GL_DRAW_BUFFER then answered back
+        // and routed the bound framebuffer's draws to a buffer that
+        // does not exist.
+        if (!validBufferMode(mode, false)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
         }
         if (DepthEcho.replaying()) return;
         if (!isCachingEnabled() || ctx().drawBuffer.getValue() != mode) beforeUncapturedStateChange();
@@ -151,20 +151,21 @@ public final class GLSMFramebuffer {
 
     public static void glReadBuffer(int mode) {
         rejectExitCapture();
-        // Same undefined-mode refusal as glDrawBuffer, with the read
-        // seat's narrower set (see validBufferMode).
-        if (!validBufferMode(mode, true)) {
-            if (DisplayListManager.getRecordMode() != RecordMode.COMPILE) {
-                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
-            }
-            return;
-        }
+        // Record first, then validate, as in glDrawBuffer above:
+        // GL_COMPILE records silently, replay records the refusal
+        // error, GL_COMPILE_AND_EXECUTE errors at once and on replay.
         final RecordMode recordMode = DisplayListManager.getRecordMode();
         if (recordMode != RecordMode.NONE) {
             DisplayListManager.recordReadBuffer(mode);
             if (recordMode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        // Same undefined-mode refusal as glDrawBuffer, with the read
+        // seat's narrower set (see validBufferMode).
+        if (!validBufferMode(mode, true)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
         }
         EXECUTOR.readBuffer(mode);
     }

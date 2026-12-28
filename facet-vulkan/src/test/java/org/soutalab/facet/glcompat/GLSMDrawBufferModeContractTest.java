@@ -22,7 +22,11 @@ import org.junit.jupiter.api.Test;
  * draw seat's minus GL_FRONT_AND_BACK only: GL_LEFT/GL_RIGHT are valid
  * read buffers (aliases of GL_FRONT_LEFT/GL_FRONT_RIGHT), while
  * GL_FRONT_AND_BACK names a pair and cannot be read from. A refused
- * call records GL_INVALID_ENUM instead of reporting GL_NO_ERROR.
+ * call records GL_INVALID_ENUM instead of reporting GL_NO_ERROR. Both
+ * calls have display-list commands, so compile-only records silently
+ * and replay records the error, while compile-and-execute errors at
+ * once and again on replay; dropping the refused call before recording
+ * made replay silent.
  */
 final class GLSMDrawBufferModeContractTest {
 
@@ -36,6 +40,8 @@ final class GLSMDrawBufferModeContractTest {
     private static final int GL_NO_ERROR = 0;
     private static final int GL_COLOR_ATTACHMENT0 = 0x8CE0;
     private static final int GL_COMPILE = 0x1300;
+    private static final int GL_COMPILE_AND_EXECUTE = 0x1301;
+    private static final int GL_READ_BUFFER = 0x0C02;
     private static final int BAD = 0x1234;
     // Id no other test in this module compiles, so the shared static cache cannot collide.
     private static final int LIST_ID = 780216;
@@ -60,14 +66,86 @@ final class GLSMDrawBufferModeContractTest {
     }
 
     @Test
-    void undefinedDrawBufferModeIsNotRecordedIntoADisplayList() {
+    void undefinedDrawBufferModeRecordsSilentlyAndErrorsOnReplay() {
         int before = GLStateManager.ctx().drawBuffer.getValue();
+        DirectGlExecutor.EXECUTOR.getError();
+        final int generation = GLStateManager.ctx().batchStateGeneration;
         DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
         assertDoesNotThrow(() -> GLSMFramebuffer.glDrawBuffer(BAD));
+        assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                "GL_COMPILE records no error at compile time");
         DisplayListManager.glEndList();
+        assertEquals(before, GLStateManager.ctx().drawBuffer.getValue(),
+                "compiling a refused call moves no recorded buffer");
         assertDoesNotThrow(() -> DisplayListManager.glCallList(LIST_ID));
+        assertEquals(GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                "replay validates and records the refusal error");
         assertEquals(before, GLStateManager.ctx().drawBuffer.getValue(),
                 "display-list replay must not install an undefined mode");
+        assertEquals(generation, GLStateManager.ctx().batchStateGeneration,
+                "a refused call moves no generation at compile or replay");
+    }
+
+    @Test
+    void undefinedBufferModesErrorAtOnceAndAgainOnReplayInCompileAndExecute() {
+        int beforeDraw = GLStateManager.ctx().drawBuffer.getValue();
+        int beforeRead = GLSMQueries.glGetInteger(GL_READ_BUFFER);
+        try {
+            GLSMFramebuffer.glReadBuffer(GL_BACK);
+            DirectGlExecutor.EXECUTOR.getError();
+            final int generation = GLStateManager.ctx().batchStateGeneration;
+
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE_AND_EXECUTE);
+            GLSMFramebuffer.glDrawBuffer(BAD);
+            assertEquals(GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "COMPILE_AND_EXECUTE records the draw refusal error at once");
+            GLSMFramebuffer.glReadBuffer(GL_FRONT_AND_BACK);
+            assertEquals(GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "COMPILE_AND_EXECUTE records the read refusal error at once");
+            DisplayListManager.glEndList();
+            assertEquals(beforeDraw, GLStateManager.ctx().drawBuffer.getValue(),
+                    "compile-and-execute refusal moves no recorded draw buffer");
+            assertEquals(GL_BACK, GLSMQueries.glGetInteger(GL_READ_BUFFER),
+                    "compile-and-execute refusal moves no recorded read buffer");
+
+            DisplayListManager.glCallList(LIST_ID);
+            assertEquals(GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "replaying the list records a refusal error again");
+            assertEquals(beforeDraw, GLStateManager.ctx().drawBuffer.getValue(),
+                    "replayed refusal moves no recorded draw buffer");
+            assertEquals(GL_BACK, GLSMQueries.glGetInteger(GL_READ_BUFFER),
+                    "replayed refusal moves no recorded read buffer");
+            assertEquals(generation, GLStateManager.ctx().batchStateGeneration,
+                    "a refused call moves no generation in either record mode");
+        } finally {
+            GLSMFramebuffer.glDrawBuffer(beforeDraw);
+            GLSMFramebuffer.glReadBuffer(beforeRead);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
+
+    @Test
+    void undefinedReadBufferModeRecordsSilentlyAndErrorsOnReplay() {
+        int beforeRead = GLSMQueries.glGetInteger(GL_READ_BUFFER);
+        try {
+            GLSMFramebuffer.glReadBuffer(GL_BACK);
+            DirectGlExecutor.EXECUTOR.getError();
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+            GLSMFramebuffer.glReadBuffer(BAD);
+            assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "GL_COMPILE records no error at compile time");
+            DisplayListManager.glEndList();
+            assertEquals(GL_BACK, GLSMQueries.glGetInteger(GL_READ_BUFFER),
+                    "compiling a refused call moves no recorded read buffer");
+            DisplayListManager.glCallList(LIST_ID);
+            assertEquals(GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "replay validates and records the refusal error");
+            assertEquals(GL_BACK, GLSMQueries.glGetInteger(GL_READ_BUFFER),
+                    "replaying a refused call moves no recorded read buffer");
+        } finally {
+            GLSMFramebuffer.glReadBuffer(beforeRead);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
     }
 
     @Test
@@ -107,7 +185,7 @@ final class GLSMDrawBufferModeContractTest {
     void readBufferAcceptsLeftAndRight() {
         // GL_LEFT/GL_RIGHT are valid read buffers (front-left/front-right
         // aliases). The pin here is display-list recording: an accepted
-        // call records a READ_BUFFER command, a refused one records nothing.
+        // call records a READ_BUFFER command and replays with no error.
         DirectGlExecutor.EXECUTOR.getError();
         for (int mode : new int[] {GL_LEFT, GL_RIGHT}) {
             DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
