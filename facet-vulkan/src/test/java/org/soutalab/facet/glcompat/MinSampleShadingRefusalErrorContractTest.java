@@ -4,10 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.system.MemoryUtil;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
 import org.soutalab.facet.glcompat.capture.GlFn;
@@ -34,7 +36,7 @@ final class MinSampleShadingRefusalErrorContractTest {
     private static final int GL_COMPILE_AND_EXECUTE = 0x1301;
     private static final int GL_MIN_SAMPLE_SHADING_VALUE = 0x8C37;
     // Id no other test in this module compiles, so the shared static cache cannot collide.
-    private static final int LIST_ID = 780262;
+    private static final int LIST_ID = 791207;
 
     private final boolean savedBypassCache = GLStateManager.BYPASS_CACHE;
     private final float savedValue = GLStateManager.ctx().minSampleShadingValue;
@@ -147,6 +149,32 @@ final class MinSampleShadingRefusalErrorContractTest {
             assertBothSeats(1.0f, "a capture +Infinity clamps to 1 in both records");
             assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
                     "a capture infinite value clamps, it does not error");
+
+            // The capture float-query route answers the same seat, in both
+            // spellings, and writes exactly one component: it used to fall
+            // through to the default single zero whatever was set, like the
+            // bypass-cache query route.
+            GLSMRasterizer.glMinSampleShading(0.375f);
+            ByteBuffer buffer = MemoryUtil.memAlloc(16);
+            try {
+                long address = MemoryUtil.memAddress(buffer);
+                MemoryUtil.memPutFloat(address, -777.25f);
+                MemoryUtil.memPutFloat(address + 4L, -777.25f);
+                DirectGlCaptureEntry.getFloats(GL_MIN_SAMPLE_SHADING_VALUE, address, false);
+                assertEquals(0.375f, MemoryUtil.memGetFloat(address),
+                        "the capture float query answers the recorded rate");
+                assertEquals(-777.25f, MemoryUtil.memGetFloat(address + 4L),
+                        "a one-component answer writes no second component");
+                MemoryUtil.memPutDouble(address, -777.25);
+                MemoryUtil.memPutDouble(address + 8L, -777.25);
+                DirectGlCaptureEntry.getFloats(GL_MIN_SAMPLE_SHADING_VALUE, address, true);
+                assertEquals(0.375, MemoryUtil.memGetDouble(address),
+                        "the capture double query answers the recorded rate");
+                assertEquals(-777.25, MemoryUtil.memGetDouble(address + 8L),
+                        "a one-component double answer writes no second component");
+            } finally {
+                MemoryUtil.memFree(buffer);
+            }
         } finally {
             restoreEntry(previousEntry);
         }
