@@ -121,10 +121,36 @@ public final class GLSMVertexInput {
 
     /** DSA int getter seat: the value is read inside the named-VAO seat, then written out. */
     private static void readVertexArrayInt(int vaobj, long params, java.util.function.IntSupplier seatValue) {
+        if (refuseZeroVaobj(vaobj)) return;
         if (params == 0L) return;
         final int[] value = {0};
-        withVertexArray(vaobj, () -> value[0] = seatValue.getAsInt());
-        org.lwjgl.system.MemoryUtil.memPutInt(params, value[0]);
+        // A refused vaobj == 0 getter writes nothing; the recording-an-
+        // unbound-VAO drop keeps its previous 0 answer (withVertexArray
+        // returns false only for the refusal).
+        if (withVertexArray(vaobj, () -> value[0] = seatValue.getAsInt())) {
+            org.lwjgl.system.MemoryUtil.memPutInt(params, value[0]);
+        }
+    }
+
+    /**
+     * Whether {@code vaobj} is the zero name no DSA vertex-array call may
+     * name, recording {@code GL_INVALID_OPERATION} when it is. Zero is the
+     * default VAO for binding, but ARB_direct_state_access requires a
+     * generated VAO name for every named-object spelling, so the seat used
+     * to warn and return with {@code glGetError} reporting
+     * {@code GL_NO_ERROR} (and the int getters still wrote 0), after
+     * rejecting the exit capture. The guard runs before any of that, so a
+     * refused call moves no binding, attribute, element buffer or caller
+     * buffer. DSA state is not compiled into a display list here (a valid
+     * call executes at once), so the refusal likewise errors at once in
+     * every record mode and replay records nothing. An unbound generated
+     * name stays valid: it is bound for the call and restored after.
+     */
+    private static boolean refuseZeroVaobj(int vaobj) {
+        if (vaobj != 0) return false;
+        warnOnce("dsa-vao-zero", "DSA vertex-array call on vaobj 0 is invalid in GL; ignoring");
+        EXECUTOR.recordError(GL11.GL_INVALID_OPERATION);
+        return true;
     }
 
     // ---- cleanroom helpers (q-1353): interleaved layout table + VAO bind/delete plumbing ----
@@ -370,21 +396,19 @@ public final class GLSMVertexInput {
     // VAO, so a named target is bound for the duration of the call and the previous
     // binding restored -- configuring an unbound VAO and binding it later is the
     // whole point of DSA, and a refusal there would lose the setup silently.
-    private static void withVertexArray(int vaobj, Runnable seat) {
+    /** {@return false only when vaobj == 0 was refused; true when the seat ran or was dropped while recording} */
+    private static boolean withVertexArray(int vaobj, Runnable seat) {
+        if (refuseZeroVaobj(vaobj)) return false;
         rejectExitCapture();
-        if (vaobj == 0) {
-            warnOnce("dsa-vao-zero", "DSA vertex-array call on vaobj 0 is invalid in GL; ignoring");
-            return;
-        }
         final int previous = ctx().boundVAO;
         if (vaobj == previous) {
             seat.run();
-            return;
+            return true;
         }
         if (DisplayListManager.isRecording()) {
             warnOnce("dsa-vao-recording",
                     "DSA vertex-array call on unbound vaobj {} while recording a display list; ignoring", vaobj);
-            return;
+            return true;
         }
         glBindVertexArray(vaobj);
         try {
@@ -392,6 +416,7 @@ public final class GLSMVertexInput {
         } finally {
             glBindVertexArray(previous);
         }
+        return true;
     }
 
     public static void glVertexArrayElementBuffer(int vaobj, int buffer) {
@@ -405,6 +430,7 @@ public final class GLSMVertexInput {
 
     /** No double-attrib seat exists; refusing loudly beats filing it as an integer format. */
     public static void glVertexArrayAttribLFormat(int vaobj, int attribindex, int size, int type, int relativeoffset) {
+        if (refuseZeroVaobj(vaobj)) return;
         rejectExitCapture();
         warnOnce("dsa-vao-lformat",
                 "glVertexArrayAttribLFormat(vaobj {}, attrib {}) has no double-attrib seat; refusing", vaobj, attribindex);
@@ -412,6 +438,7 @@ public final class GLSMVertexInput {
 
     /** The divisor seat is per-attrib; a per-binding divisor has no faithful mapping yet. */
     public static void glVertexArrayBindingDivisor(int vaobj, int bindingindex, int divisor) {
+        if (refuseZeroVaobj(vaobj)) return;
         rejectExitCapture();
         warnOnce("dsa-vao-binding-divisor",
                 "glVertexArrayBindingDivisor(vaobj {}, binding {}, divisor {}) has no per-binding divisor seat; refusing",
@@ -431,6 +458,7 @@ public final class GLSMVertexInput {
     }
 
     public static void glGetVertexArrayIndexed64iv(int vaobj, int index, int pname, long params) {
+        if (refuseZeroVaobj(vaobj)) return;
         rejectExitCapture();
         if (params != 0L) org.lwjgl.system.MemoryUtil.memPutLong(params, 0L);
     }
