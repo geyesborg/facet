@@ -97,6 +97,21 @@ class TerrainCtmConnectListsContractTest {
                 ctm.overlay(row(STONE, GRASS), new FakeBlockData(), MIDDLE, SOUTH, SPRITE));
     }
 
+    @Test
+    void listsAreIgnoredOnMethodsThatConnectByConnectEquals() throws IOException {
+        // method=ctm connects by connect=state; connectBlocks=stone is
+        // warned-and-ignored there, so the tile must match the same
+        // rule written without the list, whatever the neighbours are.
+        TerrainCtm plain = pack("method=ctm\ntiles=0-46\nmatchBlocks=dirt\nconnect=state\n");
+        TerrainCtm listed = pack("method=ctm\ntiles=0-46\nmatchBlocks=dirt\n"
+                + "connect=state\nconnectBlocks=stone\n");
+        for (int[] neighbours : new int[][] {{DIRT, DIRT}, {STONE, STONE}, {DIRT, STONE}}) {
+            assertEquals(
+                    plain.replacement(row(neighbours[0], neighbours[1]), new FakeBlockData(), MIDDLE, SOUTH, SPRITE),
+                    listed.replacement(row(neighbours[0], neighbours[1]), new FakeBlockData(), MIDDLE, SOUTH, SPRITE));
+        }
+    }
+
     /** Full opaque cubes; the face sprite follows the state. */
     private static final class FakeBlockData implements BlockFaceData {
         @Override public boolean isAir(int state) { return state == 0; }
