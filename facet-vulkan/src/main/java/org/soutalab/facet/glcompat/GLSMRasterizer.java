@@ -632,15 +632,27 @@ public final class GLSMRasterizer {
                     return;
                 }
             }
-            beforeUncapturedStateChange();
-            // Only the two convention tokens are state; anything else is GL_INVALID_ENUM
-            // and must not overwrite the recorded mode. The sink still renders with
-            // Vulkan's FIRST convention (quad rotation compensates, see QuadConverter);
-            // pipeline consumption via VK_EXT_provoking_vertex is the successor seat.
-            if (mode == 0x8E4D || mode == 0x8E4E) {
-                ctx().provokingVertexMode = mode;
-                EXECUTOR.provokingVertex(mode);
+            // GL defines only GL_FIRST_VERTEX_CONVENTION and
+            // GL_LAST_VERTEX_CONVENTION; anything else is GL_INVALID_ENUM and
+            // leaves the recorded mode unchanged. The refusal still records
+            // GL_INVALID_ENUM: dropping it silently would make glGetError
+            // report GL_NO_ERROR for an undefined mode. Validation sits
+            // before beforeUncapturedStateChange(), so a refused call moves
+            // no state and does not bump the batch-state generation.
+            // Recorded display-list calls re-enter here on replay, so a
+            // refused call stays refused there too: compile-only records
+            // silently, compile-and-execute errors at once, and replay
+            // records the error again. The sink still renders with Vulkan's
+            // FIRST convention (quad rotation compensates, see
+            // QuadConverter); pipeline consumption via
+            // VK_EXT_provoking_vertex is the successor seat.
+            if (mode != 0x8E4D && mode != 0x8E4E) {
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+                return;
             }
+            beforeUncapturedStateChange();
+            ctx().provokingVertexMode = mode;
+            EXECUTOR.provokingVertex(mode);
         }
 
     public static void glClampColor(int target, int mode) {
