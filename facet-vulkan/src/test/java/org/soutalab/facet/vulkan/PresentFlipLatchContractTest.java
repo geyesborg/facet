@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.vulkan.hal.PresentEngine;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -203,6 +204,47 @@ class PresentFlipLatchContractTest {
         set(coordinator, "workerExpectedSlot", 0);
         assertTrue(coordinator.mainTargetFlipLatched(),
                 "the replayed frame keeps the direction captured at its own frame head");
+    }
+
+    @Test
+    void theImageTheWorkerAcquiresSettlesTheDirectionTheClientCouldOnlyGuess() throws Exception {
+        // The client queues frame N while frame N-1's image is on its way out: it sees no borrow, and the
+        // packet carries "not flipped". The worker then acquires frame N's own image and draws into it.
+        FrameCoordinator coordinator = new FrameCoordinator(null, null);
+        GllessFrameTarget target = TestInstances.allocate(GllessFrameTarget.class);
+        Lane2ImmediateRecorder recorder = TestInstances.allocate(Lane2ImmediateRecorder.class);
+        set(recorder, "frameTarget", target);
+        coordinator.funnel = recorder;
+        set(coordinator.fullFrameRenderThread, "worker", Thread.currentThread());
+        set(coordinator, "workerExpectedSlot", 0);
+
+        coordinator.mainTargetFlipLatch.beginSlotRecording(0, false);
+        borrow(target, true);
+        coordinator.latchRecordingDirection();
+        coordinator.frameBufferOpen = true;
+        assertTrue(coordinator.mainTargetFlipLatched(), "the frame draws into a borrowed image");
+
+        // The client moves on and arms the next frame: this recording keeps its direction.
+        coordinator.mainTargetFlipLatch.latch(9L, false);
+        assertTrue(coordinator.mainTargetFlipLatched());
+        coordinator.frameBufferOpen = false;
+
+        // The other way round: the client still saw a borrow, the worker's frame keeps its own image.
+        set(coordinator, "workerExpectedSlot", 1);
+        coordinator.mainTargetFlipLatch.beginSlotRecording(1, true);
+        borrow(target, false);
+        coordinator.latchRecordingDirection();
+        coordinator.frameBufferOpen = true;
+        assertFalse(coordinator.mainTargetFlipLatched(), "the frame draws into its own image");
+    }
+
+    private static void borrow(GllessFrameTarget target, boolean live) throws Exception {
+        PresentEngine engine = TestInstances.allocate(PresentEngine.class);
+        java.lang.reflect.Constructor<PresentEngine.BorrowedImage> lend =
+                PresentEngine.BorrowedImage.class.getDeclaredConstructor(PresentEngine.class,
+                        long.class, long.class, int.class, int.class, long.class);
+        lend.setAccessible(true);
+        set(target, "presentBorrow", live ? lend.newInstance(engine, 11L, 21L, 0, 0, engine.generation()) : null);
     }
 
     /** What the frame head does: decide the direction from the acquired image, then open the recording. */
