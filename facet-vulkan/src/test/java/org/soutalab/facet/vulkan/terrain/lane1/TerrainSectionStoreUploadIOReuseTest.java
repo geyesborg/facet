@@ -10,6 +10,8 @@ import org.soutalab.facet.vulkan.TestInstances;
 import org.soutalab.facet.vulkan.VulkanBuffer;
 import org.soutalab.facet.vulkan.VulkanContext;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -456,6 +458,29 @@ class TerrainSectionStoreUploadIOReuseTest {
         return field.get(target);
     }
 
+    private static Object residentOf(TerrainSectionStore store, int x, int y, int z)
+            throws ReflectiveOperationException {
+        Long2ObjectOpenHashMap<?> sections =
+                (Long2ObjectOpenHashMap<?>) field(store, "sections");
+        return sections.get(TerrainSectionStore.sectionKey(x, y, z));
+    }
+
+    /**
+     * Seeds the fake context's upload ring so a requirements-change materialization can
+     * enqueue its {@code uploadToBuffer} copies without touching Vulkan: the ring memory is
+     * a test arena segment and every slot starts free.
+     */
+    private static void seedUploadRing(VulkanContext context, long mappedAddress, long capacity)
+            throws ReflectiveOperationException {
+        setField(context, "uploadRingBuffer", 1L);
+        setField(context, "uploadRingCapacity", capacity);
+        setField(context, "uploadRingMapped", mappedAddress);
+        boolean[] slotFree = new boolean[16];
+        Arrays.fill(slotFree, true);
+        setField(context, "uploadSlotFree", slotFree);
+        setField(context, "uploadSlotCursor", new long[16]);
+    }
+
     private static long longField(Object target, String name) throws ReflectiveOperationException {
         return ((Number) field(target, name)).longValue();
     }
@@ -759,6 +784,119 @@ class TerrainSectionStoreUploadIOReuseTest {
             assertSame(stagedSeat, field(stagedStore, "stagedUploadIO"));
             assertSeatCleared(stagedSeat, "context", "staged", "axisDeviceSpace",
                     "generalDeviceSpace", "auxDeviceSpace");
+        }
+    }
+
+    @Test
+    void stagedUploadAdoptsItsFreshColumnsAndRematerializesRequirementsIdentically()
+            throws ReflectiveOperationException {
+        SectionGeometry geometry = richGeometry(13);
+        SectionGeometry bucketed = bucketedGeometry(geometry);
+        TerrainSectionStore objectStore = new TerrainSectionStore(
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        objectStore.upload(2, 3, 4, geometry, 1L);
+        SectionDesc objectUnarmed = objectStore.descriptor(2, 3, 4);
+        int[] prepared = faceCounts(objectStore, 2, 3, 4);
+
+        VulkanContext context = fakeContext();
+        VulkanBuffer axisBuffer = fakeBuffer(0x1011L, 1 << 20);
+        VulkanBuffer generalBuffer = fakeBuffer(0x1012L, 1 << 20);
+        VulkanBuffer auxBuffer = fakeBuffer(0x1013L, 1 << 16);
+        DeviceLocalSlabSpace axisSpace = fakeDeviceSpace(context, axisBuffer, 1 << 20);
+        DeviceLocalSlabSpace generalSpace = fakeDeviceSpace(context, generalBuffer, 1 << 20);
+        DeviceLocalSlabSpace auxSpace = fakeDeviceSpace(context, auxBuffer, 1 << 16);
+        TerrainSectionStore stagedStore = new TerrainSectionStore(axisSpace, generalSpace, auxSpace);
+        assertEquals(TerrainVertexRequirements.NONE, stagedStore.requirements());
+
+        try (Arena arena = Arena.ofConfined()) {
+            seedUploadRing(context, arena.allocate(1L << 20, 16L).address(), 1L << 20);
+            setField(auxSpace, "stagingSegments", new Long2ObjectOpenHashMap<>());
+            setField(auxSpace, "shadowArena", arena);
+            setField(auxSpace, "shadow", arena.allocate(1L << 16, 16L));
+
+            long chunkBytes = 1L << 16;
+            MemorySegment mapped = arena.allocate(chunkBytes, 8L);
+            StagingChunkPool pool = StagingChunkPool.overMemory(0x5EC2L, mapped, chunkBytes, 1,
+                    () -> {
+                    });
+            StagingChunk chunk = pool.acquire();
+            StagedSectionUpload staged = stageInto(rawOf(bucketed, prepared), chunk, prepared);
+            short[] stagedAux = staged.mcEntityIds();
+            float[] stagedMid = staged.midTexCoords();
+            int[] stagedMidBlock = staged.midBlock();
+            short[] expectedAux = stagedAux.clone();
+            float[] expectedMid = stagedMid.clone();
+            int[] expectedMidBlock = stagedMidBlock.clone();
+
+            // Upload with the columns not requested yet: the resident still retains the
+            // staged columns, and must adopt the producer's fresh arrays rather than clone.
+            SectionDesc unarmed = stagedStore.uploadStaged(2, 3, 4, staged, 1L);
+            assertEquals(objectUnarmed, unarmed, "unarmed staged descriptor equals the object path");
+            assertFalse(unarmed.hasAuxiliaryColumn());
+            assertFalse(unarmed.hasMidTexCoordColumn());
+            assertFalse(unarmed.hasMidBlockColumn());
+            Object resident = residentOf(stagedStore, 2, 3, 4);
+            assertSame(stagedAux, field(resident, "mcEntityIds"),
+                    "resident adopts the staged aux column without cloning");
+            assertSame(stagedMid, field(resident, "midTexCoords"),
+                    "resident adopts the staged mid-texcoord column without cloning");
+            assertSame(stagedMidBlock, field(resident, "midBlock"),
+                    "resident adopts the staged mid-block column without cloning");
+
+            // A pack switch materializes all three columns from those adopted arrays:
+            // descriptors and materialized slab bytes must equal the object-path reference.
+            objectStore.setRequirements(ALL_COLUMNS, 2L);
+            stagedStore.setRequirements(ALL_COLUMNS, 2L);
+            SectionDesc armed = stagedStore.descriptor(2, 3, 4);
+            assertEquals(objectStore.descriptor(2, 3, 4), armed,
+                    "requirements materialization descriptor equals the object path");
+            assertTrue(armed.hasAuxiliaryColumn());
+            assertTrue(armed.hasMidTexCoordColumn());
+            assertTrue(armed.hasMidBlockColumn());
+            assertEquals(unarmed.axisSlabOffset(), armed.axisSlabOffset(),
+                    "requirements changes never move the geometry");
+            assertEquals(unarmed.generalSlabOffset(), armed.generalSlabOffset());
+            assertEquals(unarmed.lightDataBase(), armed.lightDataBase(),
+                    "the light column base never moves");
+
+            assertArrayEquals(expectedAux, stagedAux, "adopted aux column is never mutated");
+            assertArrayEquals(expectedMid, stagedMid, "adopted mid column is never mutated");
+            assertArrayEquals(expectedMidBlock, stagedMidBlock,
+                    "adopted mid-block column is never mutated");
+            assertSame(stagedAux, field(resident, "mcEntityIds"));
+            assertSame(stagedMid, field(resident, "midTexCoords"));
+            assertSame(stagedMidBlock, field(resident, "midBlock"));
+
+            int quads = armed.totalQuadCount();
+            byte[][] expectedColumns = columnBytes(objectStore, objectStore.descriptor(2, 3, 4));
+            assertArrayEquals(expectedColumns[3],
+                    rangeBytes(auxSpace, (long) armed.mcEntityBase() * 2L, auxAllocBytes(quads)),
+                    "aux column materialized from the adopted staged column");
+            assertArrayEquals(expectedColumns[4],
+                    rangeBytes(auxSpace, (long) armed.midTexCoordBase() * 8L, (long) quads * 8L),
+                    "mid-texcoord column materialized from the adopted staged column");
+            assertArrayEquals(expectedColumns[5],
+                    rangeBytes(auxSpace, (long) armed.midBlockBase() * 4L, (long) quads * 16L),
+                    "mid-block column materialized from the adopted staged column");
+
+            // Releasing and re-arming the pack keeps the same adopted source arrays and
+            // matches the object path again.
+            objectStore.setRequirements(TerrainVertexRequirements.NONE, 3L);
+            stagedStore.setRequirements(TerrainVertexRequirements.NONE, 3L);
+            objectStore.collectCompleted(3L);
+            stagedStore.collectCompleted(3L);
+            assertEquals(objectStore.descriptor(2, 3, 4), stagedStore.descriptor(2, 3, 4),
+                    "requirements release parity");
+            objectStore.setRequirements(ALL_COLUMNS, 4L);
+            stagedStore.setRequirements(ALL_COLUMNS, 4L);
+            assertEquals(objectStore.descriptor(2, 3, 4), stagedStore.descriptor(2, 3, 4),
+                    "requirements re-materialization parity");
+            assertArrayEquals(expectedAux, stagedAux,
+                    "adopted aux column survives requirements release and re-arm");
+            assertArrayEquals(expectedMid, stagedMid,
+                    "adopted mid column survives requirements release and re-arm");
+            assertArrayEquals(expectedMidBlock, stagedMidBlock,
+                    "adopted mid-block column survives requirements release and re-arm");
         }
     }
 
