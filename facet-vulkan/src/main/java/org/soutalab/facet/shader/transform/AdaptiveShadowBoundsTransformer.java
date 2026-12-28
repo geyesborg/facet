@@ -196,7 +196,18 @@ final class AdaptiveShadowBoundsTransformer {
             yLess = body.contains(".y<");
         }
         if (centered || (xGreater && xLess && yGreater && yLess)) {
-            return true;
+            // An exact coordinate hit is only trusted for an ASCII
+            // coordinate: ASCII folds the same alone and inside the
+            // body, but a non-ASCII coordinate can fold differently
+            // in context (a final sigma in "A\u03a3" alone, a
+            // non-final one before ".x"), so an exact hit there does
+            // not prove the folded search hits. Those rule through
+            // the folded search, exactly as before. The ASCII
+            // helper-name hits above are safe for the same reason:
+            // ASCII letters fold context-free. Checking only on a
+            // would-be hit keeps unguarded bodies at the old cost.
+            return isAscii(coordinate)
+                || foldedChecksBounds(body, coordinate);
         }
         if (!needsFold(body) && !needsFold(coordinate)) {
             return body.contains("shadowbounds")
@@ -213,6 +224,15 @@ final class AdaptiveShadowBoundsTransformer {
             || lowerBody.contains("abs(" + coord + ".x)")
             || (lowerBody.contains(coord + ".x>") && lowerBody.contains(coord + ".x<")
                 && lowerBody.contains(coord + ".y>") && lowerBody.contains(coord + ".y<"));
+    }
+
+    private static boolean isAscii(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            if (value.charAt(i) > 0x7f) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether a fold could change this text: upper-case or non-ASCII present. */
