@@ -4179,11 +4179,10 @@ public final class FacetPackCompiler {
     // The location value is a GLSL integer constant, so hex (0x1), octal
     // (010 is 8) and the u suffix spell the same seat a decimal writes -
     // the grammar the layout-qualifier seats already read (#4587/#4589).
-    // Capturing only \d+ left those declarations unmatched here, so the
-    // write kept its program-local location inside the stage union and
-    // landed on a different attachment than the program declared.
-    private static final java.util.regex.Pattern FRAG_OUTPUT_DECLARATION = java.util.regex.Pattern.compile(
-            "layout\\s*\\(\\s*location\\s*=\\s*((?:0[xX][0-9a-fA-F]+|[0-9]+)[uU]?)\\s*\\)\\s*out\\s+(\\w+)\\s+(\\w+)\\s*;");
+    // Capturing only decimal digits left those declarations unmatched
+    // here, so the write kept its program-local location inside the stage
+    // union and landed on a different attachment than the program
+    // declared.
 
     /**
      * Rewrites a patched fragment's output locations from program-local draw-buffer
@@ -4214,66 +4213,205 @@ public final class FacetPackCompiler {
      */
     private static String remapFragOutputs(String fragment, int[] remap, int unionSize,
                                            String programName) {
-        java.util.regex.Matcher matcher = FRAG_OUTPUT_DECLARATION.matcher(fragment);
-        StringBuffer out = new StringBuffer(fragment.length());
+        // One indexOf candidate pass over the "layout" occurrences
+        // instead of a whole-fragment regex scan plus a synchronized
+        // StringBuffer copy of the entire fragment on every stage
+        // compile, matched or not. parseFragOutputDeclaration parses
+        // exactly the declaration grammar above where the literal
+        // already matched; a refused candidate advances by one, so a
+        // declaration starting inside it is still found, and a match
+        // resumes after its ';' exactly as the matcher did. Text is
+        // spliced into one presized builder only when a declaration
+        // actually rewrites - an untouched fragment (no declaration,
+        // an invalid-octal location left for the shader compiler, a
+        // location/index mismatch) comes back as the same instance.
+        // The discard-slot claim and both loud failures run in match
+        // order, unchanged.
+        int at = fragment.indexOf("layout");
         boolean[] claimed = new boolean[unionSize];
         for (int slot : remap) {
             claimed[slot] = true;
         }
         int nextFree = 0;
-        while (matcher.find()) {
-            int declared = fragOutputLocation(matcher.group(1));
-            if (declared < 0) {
-                // Not a GLSL integer constant (08/09 are invalid octal):
-                // leave the declaration for the shader compiler to reject
-                // instead of remapping it as a decimal seat it never named.
-                matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(matcher.group()));
+        StringBuilder out = null;
+        int copied = 0;
+        int[] bounds = new int[6];
+        while (at >= 0) {
+            int matchEnd = parseFragOutputDeclaration(fragment, at, bounds);
+            if (matchEnd < 0) {
+                at = fragment.indexOf("layout", at + 1);
                 continue;
             }
-            String type = matcher.group(2);
-            String name = matcher.group(3);
-            Integer fragDataIndex = irisFragDataIndex(name);
-            if (fragDataIndex != null) {
-                if (declared != fragDataIndex) {
-                    matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(matcher.group()));
-                    continue;
-                }
-                int slot;
-                if (fragDataIndex < remap.length) {
-                    slot = remap[fragDataIndex];
+            int declared = fragOutputLocation(fragment.substring(bounds[0], bounds[1]));
+            String name = null;
+            int slot = -1;
+            boolean rewrite = false;
+            if (declared >= 0) {
+                name = fragment.substring(bounds[4], bounds[5]);
+                Integer fragDataIndex = irisFragDataIndex(name);
+                if (fragDataIndex != null) {
+                    if (declared == fragDataIndex) {
+                        if (fragDataIndex < remap.length) {
+                            slot = remap[fragDataIndex];
+                        } else {
+                            // A write past the declared list is discarded, as GL
+                            // discards it (BH10-2): routed to a union slot outside
+                            // this program's remap, whose blend entry for the program
+                            // is noWrite by the scatter's construction, so the value
+                            // is never stored. Only a stage with no free slot left
+                            // fails loudly, rather than silently targeting a live
+                            // attachment.
+                            while (nextFree < unionSize && claimed[nextFree]) {
+                                nextFree++;
+                            }
+                            if (nextFree >= unionSize) {
+                                throw new IllegalStateException("program '" + programName + "' writes gl_FragData["
+                                        + fragDataIndex + "] but declares only " + remap.length
+                                        + " draw buffers and the stage union has no free slot to discard it into");
+                            }
+                            slot = nextFree;
+                            claimed[slot] = true;
+                        }
+                        rewrite = true;
+                    }
+                    // A location/index mismatch is left untouched.
                 } else {
-                    // A write past the declared list is discarded, as GL
-                    // discards it (BH10-2): routed to a union slot outside
-                    // this program's remap, whose blend entry for the program
-                    // is noWrite by the scatter's construction, so the value
-                    // is never stored. Only a stage with no free slot left
-                    // fails loudly, rather than silently targeting a live
-                    // attachment.
-                    while (nextFree < unionSize && claimed[nextFree]) {
-                        nextFree++;
+                    if (declared >= remap.length) {
+                        throw new IllegalStateException("program '" + programName + "' declares fragment output '"
+                                + name + "' at location " + declared + " but declares only " + remap.length
+                                + " draw buffers; no stage slot exists for that write");
                     }
-                    if (nextFree >= unionSize) {
-                        throw new IllegalStateException("program '" + programName + "' writes gl_FragData["
-                                + fragDataIndex + "] but declares only " + remap.length
-                                + " draw buffers and the stage union has no free slot to discard it into");
-                    }
-                    slot = nextFree;
-                    claimed[slot] = true;
+                    slot = remap[declared];
+                    rewrite = true;
                 }
-                matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(
-                        "layout (location = " + slot + ") out " + type + " " + name + ";"));
-                continue;
             }
-            if (declared >= remap.length) {
-                throw new IllegalStateException("program '" + programName + "' declares fragment output '"
-                        + name + "' at location " + declared + " but declares only " + remap.length
-                        + " draw buffers; no stage slot exists for that write");
+            // A negative declared is not a GLSL integer constant (08/09
+            // are invalid octal): the declaration stays for the shader
+            // compiler to reject instead of being remapped as a decimal
+            // seat it never named.
+            if (rewrite) {
+                if (out == null) {
+                    out = new StringBuilder(fragment.length() + 32);
+                }
+                out.append(fragment, copied, at)
+                        .append("layout (location = ").append(slot).append(") out ")
+                        .append(fragment, bounds[2], bounds[3]).append(' ').append(name).append(';');
+                copied = matchEnd;
             }
-            matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(
-                    "layout (location = " + remap[declared] + ") out " + type + " " + name + ";"));
+            at = fragment.indexOf("layout", matchEnd);
         }
-        matcher.appendTail(out);
-        return out.toString();
+        if (out == null) {
+            return fragment;
+        }
+        return out.append(fragment, copied, fragment.length()).toString();
+    }
+
+    /**
+     * Parses one fragment-output declaration at a {@code layout}
+     * occurrence: {@code layout\s*\(\s*location\s*=\s*TOKEN\s*\)\s*out\s+TYPE\s+NAME\s*;}
+     * where TOKEN is a hex ({@code 0x} plus hex digits) or decimal
+     * integer with an optional {@code u}/{@code U} suffix, and TYPE and
+     * NAME are ASCII word runs. Whitespace is the regex {@code \s} set
+     * (space, tab, newline, VT, FF, CR - a non-breaking-space gap never
+     * matches). Returns the offset just past the {@code ;}, or -1 when
+     * the candidate is not a declaration; on a match {@code bounds}
+     * holds the location, type and name start/end pairs. The grammar's
+     * runs are disjoint from what follows each of them, so this greedy
+     * parse rules exactly as the regex did, including {@code 0x} with
+     * no hex digit (the decimal reading then fails on the {@code x})
+     * and a doubled {@code u} suffix.
+     */
+    private static int parseFragOutputDeclaration(String fragment, int at, int[] bounds) {
+        int length = fragment.length();
+        int i = skipRegexWhitespace(fragment, at + "layout".length());
+        if (i >= length || fragment.charAt(i) != '(') {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i + 1);
+        if (!fragment.startsWith("location", i)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i + "location".length());
+        if (i >= length || fragment.charAt(i) != '=') {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i + 1);
+        bounds[0] = i;
+        if (i + 2 < length && fragment.charAt(i) == '0'
+                && (fragment.charAt(i + 1) == 'x' || fragment.charAt(i + 1) == 'X')
+                && isHexDigit(fragment.charAt(i + 2))) {
+            i += 2;
+            while (i < length && isHexDigit(fragment.charAt(i))) {
+                i++;
+            }
+        } else {
+            if (i >= length || fragment.charAt(i) < '0' || fragment.charAt(i) > '9') {
+                return -1;
+            }
+            while (i < length && fragment.charAt(i) >= '0' && fragment.charAt(i) <= '9') {
+                i++;
+            }
+        }
+        if (i < length && (fragment.charAt(i) == 'u' || fragment.charAt(i) == 'U')) {
+            i++;
+        }
+        bounds[1] = i;
+        i = skipRegexWhitespace(fragment, i);
+        if (i >= length || fragment.charAt(i) != ')') {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i + 1);
+        if (!fragment.startsWith("out", i)) {
+            return -1;
+        }
+        i += "out".length();
+        if (i >= length || !isRegexWhitespace(fragment.charAt(i))) {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i);
+        bounds[2] = i;
+        while (i < length && isAsciiWordChar(fragment.charAt(i))) {
+            i++;
+        }
+        bounds[3] = i;
+        if (bounds[3] == bounds[2] || i >= length || !isRegexWhitespace(fragment.charAt(i))) {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i);
+        bounds[4] = i;
+        while (i < length && isAsciiWordChar(fragment.charAt(i))) {
+            i++;
+        }
+        bounds[5] = i;
+        if (bounds[5] == bounds[4]) {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i);
+        if (i >= length || fragment.charAt(i) != ';') {
+            return -1;
+        }
+        return i + 1;
+    }
+
+    private static int skipRegexWhitespace(String text, int i) {
+        while (i < text.length() && isRegexWhitespace(text.charAt(i))) {
+            i++;
+        }
+        return i;
+    }
+
+    /** The regex {@code \s} set: space, tab, newline, VT, FF, CR. */
+    private static boolean isRegexWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == 0x0B || c == '\f' || c == '\r';
+    }
+
+    /** The regex {@code \w} set: ASCII letters, digits and underscore. */
+    private static boolean isAsciiWordChar(char c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    }
+
+    private static boolean isHexDigit(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     }
 
     /**
