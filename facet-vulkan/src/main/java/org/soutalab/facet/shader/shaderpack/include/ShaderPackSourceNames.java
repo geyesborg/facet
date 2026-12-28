@@ -60,13 +60,7 @@ public class ShaderPackSourceNames {
 			// the stem-exact extension-case spelling is the same program, so
 			// it enumerates as a fallback. The canonical lowercase spelling
 			// wins when several ship, then the all-uppercase one.
-			String actual = null;
-			for (String spelling : extensionSpellings(candidate)) {
-				if (found.contains(spelling)) {
-					actual = spelling;
-					break;
-				}
-			}
+			String actual = presentSpelling(found, candidate);
 			if (actual == null) {
 				continue;
 			}
@@ -197,6 +191,80 @@ public class ShaderPackSourceNames {
 
 	private static char lowerAscii(char c) {
 		return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
+	}
+
+	/**
+	 * The first spelling of {@code candidate} present in {@code found},
+	 * in {@link #extensionSpellings(String)} preference order, or
+	 * {@code null}. Enumeration probes every candidate against every
+	 * pack directory, so building the whole spelling list per probe
+	 * paid for spellings past the hit (and a list nobody keeps on a
+	 * miss). Spellings are generated one at a time in the same order
+	 * and probed as they are built; when the extension carries no
+	 * ASCII uppercase the candidate itself is the first spelling, so
+	 * the canonical hit is one set probe and a miss does not probe it
+	 * twice. The no-letter and longer-extension forms keep the shared
+	 * list's ruling whole.
+	 */
+	static String presentSpelling(Set<String> found, String candidate) {
+		int dot = candidate.lastIndexOf('.');
+		if (dot < 0 || dot == candidate.length() - 1) {
+			return found.contains(candidate) ? candidate : null;
+		}
+		int letters = 0;
+		boolean candidateFirst = true;
+		for (int i = dot + 1; i < candidate.length(); i++) {
+			char c = candidate.charAt(i);
+			if (c >= 'a' && c <= 'z') {
+				letters++;
+			} else if (c >= 'A' && c <= 'Z') {
+				letters++;
+				candidateFirst = false;
+			}
+		}
+		if (letters == 0) {
+			return found.contains(candidate) ? candidate : null;
+		}
+		if (letters > 4) {
+			for (String spelling : extensionSpellings(candidate)) {
+				if (found.contains(spelling)) {
+					return spelling;
+				}
+			}
+			return null;
+		}
+		if (candidateFirst && found.contains(candidate)) {
+			return candidate;
+		}
+		char[] template = candidate.toCharArray();
+		int allUpper = (1 << letters) - 1;
+		for (int pass = 0; pass <= allUpper; pass++) {
+			int mask = pass == 0 ? 0 : pass == 1 ? allUpper : pass - 1;
+			if (mask == 0 && candidateFirst) {
+				continue;
+			}
+			char[] spelling = template.clone();
+			int letter = 0;
+			for (int i = dot + 1; i < spelling.length; i++) {
+				char c = spelling[i];
+				if (c >= 'a' && c <= 'z') {
+					if ((mask & (1 << letter)) != 0) {
+						spelling[i] = (char) (c - ('a' - 'A'));
+					}
+					letter++;
+				} else if (c >= 'A' && c <= 'Z') {
+					if ((mask & (1 << letter)) == 0) {
+						spelling[i] = (char) (c + ('a' - 'A'));
+					}
+					letter++;
+				}
+			}
+			String spelled = new String(spelling);
+			if (found.contains(spelled)) {
+				return spelled;
+			}
+		}
+		return null;
 	}
 
 	/**
