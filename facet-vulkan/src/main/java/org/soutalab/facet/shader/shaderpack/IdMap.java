@@ -627,39 +627,47 @@ public class IdMap {
         // Devanagari), so a Properties-escaped Unicode-digit id
         // installed as the canonical id and a signed Unicode zero
         // slipped past the signed-zero refusal as id 0, instead of
-        // dropping as garbled like any other mistyped id. The optional
-        // ASCII sign and leading zeros parse as before, and overflow
-        // still throws into the malformed catch. The signed-zero
-        // refusal rides this same scan (a '-' sign over all-zero
-        // digits) instead of a substring copy and chars() stream ahead
-        // of it: every block./item./entity. key at pack load paid both
-        // scans. The scan also runs in place from the key-prefix
-        // offset: both callers used to substring the id out of the key
-        // first, so every such key paid that copy as well.
+        // dropping as garbled like any other mistyped id. The scan runs
+        // in place from the key-prefix offset and accumulates the value
+        // as it validates, so every block./item./entity. key at pack
+        // load no longer pays a second parseInt pass over the same
+        // digits (or its overflow exception). A magnitude past
+        // Integer.MIN_VALUE's drops at once: more digits only grow it
+        // and a non-digit is garbled either way, so the ruling is the
+        // same null the overflow catch returned. The optional ASCII
+        // sign and leading zeros parse as before, and a '-' sign over
+        // an accumulated zero is still the signed-zero refusal.
+        boolean negative = offset < text.length() && text.charAt(offset) == '-';
         int start = offset < text.length()
-                && (text.charAt(offset) == '+' || text.charAt(offset) == '-')
+                && (negative || text.charAt(offset) == '+')
                 ? offset + 1 : offset;
         if (start == text.length()) {
             return null;
         }
-        boolean allZero = true;
+        if (Integer.compareUnsigned(text.charAt(text.length() - 1) - '0', 9) > 0) {
+            return null;
+        }
+        long value = 0;
         for (int i = start; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (c < '0' || c > '9') {
+            int digit = text.charAt(i) - '0';
+            if (Integer.compareUnsigned(digit, 9) > 0) {
                 return null;
             }
-            if (c != '0') {
-                allZero = false;
+            value = value * 10 + digit;
+            if (value > 2147483648L) {
+                return null;
             }
         }
-        if (allZero && text.charAt(offset) == '-') {
+        if (negative) {
+            if (value == 0) {
+                return null;
+            }
+            return (int) -value;
+        }
+        if (value > Integer.MAX_VALUE) {
             return null;
         }
-        try {
-            return Integer.parseInt(text, offset, text.length(), 10);
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        return (int) value;
     }
 
     private static boolean hasKeyPrefix(String key, String keyPrefix) {
