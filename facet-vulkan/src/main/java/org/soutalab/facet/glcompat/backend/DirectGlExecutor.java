@@ -1742,7 +1742,12 @@ public final class DirectGlExecutor {
         this.runtime.stateTracker.queryCounter(id, target);
     }
 
-    public void sampleCoverage(float value, boolean invert) {}
+    public void sampleCoverage(float value, boolean invert) {
+        // Record the pair the GLSM seat already clamped/validated, so the
+        // bypass-cache GL_SAMPLE_COVERAGE_VALUE/INVERT queries answer the
+        // coverage that was set instead of the blanket 0/false.
+        this.runtime.stateTracker.sampleCoverage(value, invert);
+    }
 
     public int setupDebugOutput(DebugMessageHandler handler) { return 0; }
 

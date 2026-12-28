@@ -262,6 +262,10 @@ public final class GLSMAttribStack {
         EXECUTOR.colorMask(glCtx.colorMask.red, glCtx.colorMask.green, glCtx.colorMask.blue, glCtx.colorMask.alpha);
         EXECUTOR.clearColor(glCtx.clearColor.getRed(), glCtx.clearColor.getGreen(), glCtx.clearColor.getBlue(), glCtx.clearColor.getAlpha());
         EXECUTOR.logicOp(glCtx.logicOpMode.getValue());
+        // The tracker pair answers the bypass-cache coverage queries, so a
+        // context rebind must replay the bound context's pair or those
+        // queries keep answering the previous context's coverage.
+        EXECUTOR.sampleCoverage(glCtx.sampleCoverageValue, glCtx.sampleCoverageInvert);
     }
 
     private static void replayStencil(GLContextState glCtx) {

@@ -197,9 +197,10 @@ public class GLContextState {
     public final BooleanStateStack sampleAlphaToCoverageState = track(new BooleanStateStack(GL13.GL_SAMPLE_ALPHA_TO_COVERAGE));
     public final BooleanStateStack sampleAlphaToOneState = track(new BooleanStateStack(GL13.GL_SAMPLE_ALPHA_TO_ONE));
     public final BooleanStateStack sampleCoverageState = track(new BooleanStateStack(GL13.GL_SAMPLE_COVERAGE));
-    // glSampleCoverage's parameters live here and nowhere else: the executor's sampleCoverage is an
-    // empty sink, so without this seat GL_SAMPLE_COVERAGE_VALUE / GL_SAMPLE_COVERAGE_INVERT queries
-    // have no state to answer from. GL initial values are 1.0 and false.
+    // glSampleCoverage's parameters: the cached GL_SAMPLE_COVERAGE_VALUE /
+    // GL_SAMPLE_COVERAGE_INVERT queries answer from here, and the executor's
+    // tracker mirrors the same clamped pair for the bypass-cache route.
+    // GL initial values are 1.0 and false.
     public float sampleCoverageValue = 1.0f;
     public boolean sampleCoverageInvert;
     // Current colour index and fog coordinate (glIndex*/glFogCoord*): no vertex format here carries
