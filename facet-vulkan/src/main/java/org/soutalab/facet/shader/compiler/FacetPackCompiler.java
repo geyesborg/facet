@@ -2903,35 +2903,116 @@ public final class FacetPackCompiler {
         return org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.shadowOpaqueEarlyZ", true);
     }
 
-    private static final java.util.regex.Pattern ENTITY_ID_DECLARATION =
-            java.util.regex.Pattern.compile(
-                    "uniform\\s+(?:(?:highp|mediump|lowp)\\s+)?int\\s+entityId(?:\\s*=\\s*[^;,]+)?\\s*;");
-
-    private static final java.util.regex.Pattern CURRENT_RENDERED_ITEM_ID_DECLARATION =
-            java.util.regex.Pattern.compile(
-                    "uniform\\s+(?:(?:highp|mediump|lowp)\\s+)?int\\s+currentRenderedItemId(?:\\s*=\\s*[^;,]+)?\\s*;");
-
     /**
      * Replaces {@code entityId} and {@code currentRenderedItemId} uniform declarations
      * with compile-time {@code const int ... = -1;} constants for opaque terrain shadow
      * variants ({@code SHADOW_SOLID} and {@code SHADOW_CUTOUT}).
+     *
+     * <p>The old patterns were
+     * {@code uniform\s+(?:(?:highp|mediump|lowp)\s+)?int\s+<name>(?:\s*=\s*[^;,]+)?\s*;}
+     * run as a full-source regex {@code replaceAll} per name on every stage
+     * mentioning it. The splice below checks exactly those parts at each
+     * {@code uniform} anchor instead, in the same per-name order: regex
+     * whitespace only (a non-breaking space does not qualify), an optional
+     * precision qualifier, a glued anchor still matches, a longer name such
+     * as {@code entityIdExtra} never does, and an initializer runs to the
+     * first {@code ;} (a {@code ,} before it, as in a second declarator,
+     * refuses the match), so the rulings are the patterns' exactly.
      */
     static String bakeShadowTerrainIds(String source) {
         if (source == null) {
             return null;
         }
-        // Each declaration pattern requires its literal name, so a stage
-        // that never mentions it cannot match and skips the full-source scan.
+        // Each declaration requires its literal name, so a stage that never
+        // mentions it cannot match and skips the anchor scan.
         String baked = source;
         if (baked.contains("entityId")) {
-            baked = ENTITY_ID_DECLARATION.matcher(baked)
-                    .replaceAll("const int entityId = -1;");
+            baked = spliceShadowTerrainIdDeclaration(
+                    baked, "entityId", "const int entityId = -1;");
         }
         if (baked.contains("currentRenderedItemId")) {
-            baked = CURRENT_RENDERED_ITEM_ID_DECLARATION.matcher(baked)
-                    .replaceAll("const int currentRenderedItemId = -1;");
+            baked = spliceShadowTerrainIdDeclaration(
+                    baked, "currentRenderedItemId",
+                    "const int currentRenderedItemId = -1;");
         }
         return baked;
+    }
+
+    /**
+     * Splices {@code replacement} over every shadow-id declaration match for
+     * {@code name}, leftmost and non-overlapping exactly as
+     * {@code Matcher.replaceAll} did. A failed candidate resumes one
+     * character later, so an anchor glued inside a failed candidate is
+     * still found; no match returns the source itself.
+     */
+    private static String spliceShadowTerrainIdDeclaration(
+            String source, String name, String replacement) {
+        StringBuilder out = null;
+        int copied = 0;
+        int search = 0;
+        int anchor;
+        while ((anchor = source.indexOf("uniform", search)) >= 0) {
+            int end = shadowTerrainIdDeclarationEnd(source, anchor, name);
+            if (end < 0) {
+                search = anchor + 1;
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(source.length());
+            }
+            out.append(source, copied, anchor).append(replacement);
+            copied = end;
+            search = end;
+        }
+        return out == null ? source
+                : out.append(source, copied, source.length()).toString();
+    }
+
+    /** End index of the shadow-id declaration match at {@code anchor}, or -1. */
+    private static int shadowTerrainIdDeclarationEnd(
+            String source, int anchor, String name) {
+        int i = skipRegexWhitespace(source, anchor + "uniform".length());
+        if (i == anchor + "uniform".length()) {
+            return -1;
+        }
+        int precision = source.startsWith("highp", i) ? "highp".length()
+                : source.startsWith("mediump", i) ? "mediump".length()
+                : source.startsWith("lowp", i) ? "lowp".length() : 0;
+        if (precision > 0) {
+            int j = skipRegexWhitespace(source, i + precision);
+            if (j == i + precision) {
+                return -1;
+            }
+            i = j;
+        }
+        if (!source.startsWith("int", i)) {
+            return -1;
+        }
+        i += "int".length();
+        int j = skipRegexWhitespace(source, i);
+        if (j == i || !source.startsWith(name, j)) {
+            return -1;
+        }
+        i = j + name.length();
+        j = skipRegexWhitespace(source, i);
+        if (j < source.length() && source.charAt(j) == ';') {
+            return j + 1;
+        }
+        if (j < source.length() && source.charAt(j) == '=') {
+            // The initializer is [^;,]+ up to the closing semicolon: it
+            // needs at least one character (whitespace counts, as the
+            // pattern's \s* backtracks to give it one), and a comma first
+            // refuses the match.
+            int k = j + 1;
+            while (k < source.length()
+                    && source.charAt(k) != ',' && source.charAt(k) != ';') {
+                k++;
+            }
+            if (k < source.length() && source.charAt(k) == ';' && k > j + 1) {
+                return k + 1;
+            }
+        }
+        return -1;
     }
 
     /** The MC_RENDER_STAGE_* ordinal a terrain pass kind draws under, main and shadow alike. */
