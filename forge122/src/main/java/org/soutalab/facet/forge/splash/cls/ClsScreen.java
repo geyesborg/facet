@@ -490,22 +490,30 @@ final class ClsScreen {
     /**
      * Reads one render entry: an inline Render, a RenderingPart wrapper
      * whose {@code image} is a Render or a reference string, or a
-     * reference string itself. References resolve under the
-     * {@code image} folder (bare, namespaced and namespace/slash forms,
-     * the same route as factory references); a referenced file may hold
-     * a Render, a RenderingPart, or another reference string. The chain
-     * is capped and cycles are refused by the source file actually
-     * read, so alias spellings of one file cannot loop. Every wrapper
-     * {@code should_render} along the way applies, outermost first. A
-     * missing or invalid reference throws, naming the reference, and
-     * the caller warns and skips just that element.
+     * reference string itself. A {@code renders} or factory
+     * {@code to_create} entry string is a RenderingPart reference and
+     * resolves under the {@code imagemeta} folder, falling back to the
+     * {@code image} folder for the documented direct Render reference;
+     * a wrapper's {@code image} string is a Render reference and
+     * resolves under {@code image} only. Bare, namespaced and
+     * namespace/slash forms take the same route as factory references;
+     * a referenced file may hold a Render, a RenderingPart, or another
+     * reference string of the same kind. A file found under
+     * {@code imagemeta} is the element even when it then fails to read:
+     * the {@code image} fallback is for a missing RenderingPart file,
+     * never a mask for a broken one. The chain is capped and cycles
+     * are refused by the source file actually read, so alias spellings
+     * of one file cannot loop. Every wrapper {@code should_render}
+     * along the way applies, outermost first. A missing or invalid
+     * reference throws, naming the reference, and the caller warns and
+     * skips just that element.
      */
     private Element element(JsonElement value) throws IOException {
-        return element(value, List.of(), new HashSet<>(), null);
+        return element(value, List.of(), new HashSet<>(), null, true);
     }
 
     private Element element(JsonElement value, List<ClsExpression> conditions,
-            Set<String> seen, String lastRef) throws IOException {
+            Set<String> seen, String lastRef, boolean partReference) throws IOException {
         if (value == null) throw invalid("missing render");
         if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
             String ref = value.getAsString();
@@ -514,7 +522,8 @@ final class ClsScreen {
             }
             Resolved resolved;
             try {
-                resolved = resolveReference(assets, "image", ref);
+                resolved = partReference ? resolvePartReference(ref)
+                        : resolveReference(assets, "image", ref);
             } catch (IOException | RuntimeException error) {
                 throw new IOException("render reference " + ref + " ignored: " + error.getMessage(), error);
             }
@@ -530,7 +539,7 @@ final class ClsScreen {
             }
             checkIsReloading(referenced);
             try {
-                return element(referenced, conditions, seen, ref);
+                return element(referenced, conditions, seen, ref, partReference);
             } catch (IOException | RuntimeException error) {
                 String message = error.getMessage();
                 if (message != null && (message.startsWith("render reference ")
@@ -552,7 +561,7 @@ final class ClsScreen {
         nested.add(expression(wrapper, "should_render", ALWAYS));
         JsonElement image = wrapper.get("image");
         if (image != null && image.isJsonPrimitive() && image.getAsJsonPrimitive().isString()) {
-            return element(image, nested, seen, lastRef);
+            return element(image, nested, seen, lastRef, false);
         }
         return new Element(object(wrapper, "image"), nested, assets, fonts);
     }
@@ -753,6 +762,12 @@ final class ClsScreen {
                     folder + "/" + name.substring(slash + 1) + ".json");
         }
         return result;
+    }
+
+    /** A RenderingPart reference: {@code imagemeta} first, direct Render under {@code image} as fallback. */
+    private Resolved resolvePartReference(String ref) throws IOException {
+        Resolved resolved = resolveReference(assets, "imagemeta", ref);
+        return resolved != null ? resolved : resolveReference(assets, "image", ref);
     }
 
     boolean draw(BufferedImage frame, int width, int height, int scale, ClsSplash.Progress progress) {
