@@ -238,27 +238,25 @@ public final class GLSMBlend {
 
     public static void glLogicOp(int opcode) {
         rejectExitCapture();
-        // GL defines only the sixteen logic ops GL_CLEAR..GL_SET; any other
-        // opcode is GL_INVALID_ENUM with state unchanged. Recording it left
-        // the GL_LOGIC_OP_MODE query answering a refused opcode back and
-        // handed it to the executor, whose Vulkan mapping silently fell
-        // back to COPY. Dropping it before recording also keeps a compiling
-        // display list from replaying it.
-        if (opcode < GL11.GL_CLEAR || opcode > GL11.GL_SET) {
-            // The refusal still records GL_INVALID_ENUM (except while
-            // merely compiling a display list, where the call is dropped
-            // unrecorded and never executes): returning silently would
-            // make glGetError report GL_NO_ERROR for an undefined opcode,
-            // where the executor this front forwards to records 0x0500
-            // for the same call. The guard sits before display-list
-            // recording, the cache and the executor, so no state moves in
-            // either cache mode and replay cannot install the opcode.
-            if (DisplayListManager.getRecordMode() != RecordMode.COMPILE) {
-                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
-            }
+        // Record first, then validate: a GL_COMPILE-only call records
+        // silently with no error at compile time, replay re-enters here
+        // and records the refusal error there, and
+        // GL_COMPILE_AND_EXECUTE errors at once and again on replay.
+        // Dropping a refused call before recording (the old shape) made
+        // replay silent, where every other recordable refusal in this
+        // front errors on replay.
+        if (compileOnly(() -> DisplayListManager.recordLogicOp(opcode))) {
             return;
         }
-        if (compileOnly(() -> DisplayListManager.recordLogicOp(opcode))) {
+        // GL defines only the sixteen logic ops GL_CLEAR..GL_SET; any other
+        // opcode is GL_INVALID_ENUM with state unchanged. Installing it
+        // left the GL_LOGIC_OP_MODE query answering a refused opcode back
+        // and handed it to the executor, whose Vulkan mapping silently
+        // fell back to COPY. The guard sits before the cache and the
+        // executor, so no state moves in either cache mode and replay
+        // cannot install the opcode.
+        if (opcode < GL11.GL_CLEAR || opcode > GL11.GL_SET) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
             return;
         }
         final boolean caching = isCachingEnabled();
