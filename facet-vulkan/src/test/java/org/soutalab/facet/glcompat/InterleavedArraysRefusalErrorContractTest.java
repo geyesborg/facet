@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.nio.ByteBuffer;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
@@ -67,6 +68,27 @@ final class InterleavedArraysRefusalErrorContractTest {
             pointers[i] = a == null ? null : a.clientPointer;
         }
         return pointers.clone();
+    }
+
+    /**
+     * Seeding conventional slots needs an initialized VAO manager: the first
+     * conventional slot clones the current attrib array, which is null until
+     * {@code init} runs, so a test order where no earlier test initialized it
+     * (or a deleted bound VAO cleared it) failed in setup. Same guard the
+     * other VAO-touching contract tests use; the snapshots above are taken
+     * before this, so cleanup still restores the pre-test enabled bits and
+     * slot fields (all-clear defaults when nothing was initialized).
+     */
+    @BeforeEach
+    void ensureVaoManagerInitialized() {
+        final GLContextState ctx = GLStateManager.ctx();
+        if (ctx.defaultVAO == 0) {
+            ctx.defaultVAO = DirectGlExecutor.EXECUTOR.genVertexArrays();
+        }
+        if (!ctx.vaos.isInitialized()) {
+            ctx.boundVAO = ctx.defaultVAO;
+            ctx.vaos.init(ctx.defaultVAO);
+        }
     }
 
     @AfterEach
