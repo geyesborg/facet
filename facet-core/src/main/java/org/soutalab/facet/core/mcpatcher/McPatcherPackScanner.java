@@ -450,7 +450,13 @@ public final class McPatcherPackScanner {
                 // A blank connectTiles=/connectBlocks= read as absent, so
                 // the overlay connected by the default connect= test
                 // instead of to the named neighbours; refuse it whole.
-                String connectListsRefusal = CtmRule.connectListsRefusal(props);
+                // Only overlay/overlay_ctm read the lists: on any other
+                // method the keys are warned-and-ignored below, so a
+                // blank list must not refuse a rule that applies today.
+                boolean connectListsRead = parsed.method() == CtmRule.Method.OVERLAY
+                        || parsed.method() == CtmRule.Method.OVERLAY_CTM;
+                String connectListsRefusal = connectListsRead
+                        ? CtmRule.connectListsRefusal(props) : null;
                 if (connectListsRefusal != null) {
                     skipped.add(path);
                     refusals.put(path, connectListsRefusal);
@@ -532,15 +538,21 @@ public final class McPatcherPackScanner {
                     continue;
                 }
                 parsed = parsed.withMatchBlocks(matchBlocks.tokens());
-                var connectBlocks = LegacyNumericIdResolver.resolve(
-                        parsed.connectBlocks(), false, numericIds);
-                if (connectBlocks.refusedToken() != null) {
-                    skipped.add(path);
-                    refusals.put(path, "connectBlocks=" + connectBlocks.refusedToken()
-                            + " is a legacy numeric id that does not resolve");
-                    continue;
+                // Same scoping as the blank-list refusal: an unresolved
+                // legacy numeric connectBlocks= on a method that never
+                // reads the lists stays warned-and-ignored, not a refusal
+                // of the whole rule.
+                if (connectListsRead) {
+                    var connectBlocks = LegacyNumericIdResolver.resolve(
+                            parsed.connectBlocks(), false, numericIds);
+                    if (connectBlocks.refusedToken() != null) {
+                        skipped.add(path);
+                        refusals.put(path, "connectBlocks=" + connectBlocks.refusedToken()
+                                + " is a legacy numeric id that does not resolve");
+                        continue;
+                    }
+                    parsed = parsed.withConnectBlocks(connectBlocks.tokens());
                 }
-                parsed = parsed.withConnectBlocks(connectBlocks.tokens());
                 List<String> inferred = inferMatchBlocks(path);
                 Integer filenameId = filenameNumericId(path);
                 if (parsed.matchBlocks().isEmpty() && filenameId != null) {
@@ -583,9 +595,10 @@ public final class McPatcherPackScanner {
                 // overlay methods; on any other method no consumer reads
                 // them, so name that instead of dropping them silently
                 // now that they are known keys.
-                if (parsed.hasConnectLists()
-                        && parsed.method() != CtmRule.Method.OVERLAY
-                        && parsed.method() != CtmRule.Method.OVERLAY_CTM) {
+                if (!connectListsRead
+                        && (parsed.hasConnectLists()
+                            || CtmRule.contains(props, "connectTiles")
+                            || CtmRule.contains(props, "connectBlocks"))) {
                     unknownCtmKeys.add("connectTiles/connectBlocks in " + path
                             + " (ignored; only overlay/overlay_ctm connect to named neighbours)");
                 }
