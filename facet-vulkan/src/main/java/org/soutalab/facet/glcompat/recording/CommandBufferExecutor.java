@@ -37,6 +37,7 @@ import org.soutalab.facet.glcompat.GLSMLighting;
 import org.soutalab.facet.glcompat.GLSMMatrices;
 import org.soutalab.facet.glcompat.GLSMPrograms;
 import org.soutalab.facet.glcompat.GLSMRasterizer;
+import org.soutalab.facet.glcompat.GLSMTexEnvGen;
 import org.soutalab.facet.glcompat.GLSMTextures;
 import org.soutalab.facet.glcompat.GLSMVertexInput;
 import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
@@ -696,6 +697,93 @@ public final class CommandBufferExecutor {
                     }
                     PARAMS_BUFFER.flip();
                     GLSMLighting.glMaterial(face, pname, PARAMS_BUFFER);
+                }
+
+                case GLCommand.TEXENV_I -> {
+                    final int target = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int param = memGetInt(ptr + 8);
+                    ptr += 12;
+                    GLSMTexEnvGen.glTexEnvi(target, pname, param);
+                }
+                case GLCommand.TEXENV_F -> {
+                    final int target = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final float param = memGetFloat(ptr + 8);
+                    ptr += 12;
+                    GLSMTexEnvGen.glTexEnvf(target, pname, param);
+                }
+                case GLCommand.TEXENV_FV -> {
+                    final int target = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int count = memGetInt(ptr + 8);
+                    ptr += 12;
+                    PARAMS_BUFFER.clear();
+                    for (int i = 0; i < count; i++) {
+                        PARAMS_BUFFER.put(memGetFloat(ptr));
+                        ptr += 4;
+                    }
+                    PARAMS_BUFFER.flip();
+                    GLSMTexEnvGen.glTexEnv(target, pname, PARAMS_BUFFER);
+                }
+                case GLCommand.TEXENV_IV -> {
+                    final int target = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int count = memGetInt(ptr + 8);
+                    ptr += 12;
+                    DRAW_BUFFERS_BUFFER.clear();
+                    for (int i = 0; i < count; i++) {
+                        DRAW_BUFFERS_BUFFER.put(memGetInt(ptr));
+                        ptr += 4;
+                    }
+                    DRAW_BUFFERS_BUFFER.flip();
+                    GLSMTexEnvGen.glTexEnv(target, pname, DRAW_BUFFERS_BUFFER);
+                }
+                case GLCommand.TEXGEN_I -> {
+                    final int coord = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int param = memGetInt(ptr + 8);
+                    ptr += 12;
+                    GLSMTexEnvGen.glTexGeni(coord, pname, param);
+                }
+                case GLCommand.TEXGEN_FV -> {
+                    final int coord = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int count = memGetInt(ptr + 8);
+                    ptr += 12;
+                    PARAMS_BUFFER.clear();
+                    for (int i = 0; i < count; i++) {
+                        PARAMS_BUFFER.put(memGetFloat(ptr));
+                        ptr += 4;
+                    }
+                    PARAMS_BUFFER.flip();
+                    GLSMTexEnvGen.glTexGen(coord, pname, PARAMS_BUFFER);
+                }
+                case GLCommand.TEXGEN_DV -> {
+                    final int coord = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int count = memGetInt(ptr + 8);
+                    ptr += 12;
+                    PARAMS_DOUBLE_BUFFER.clear();
+                    for (int i = 0; i < count; i++) {
+                        PARAMS_DOUBLE_BUFFER.put(memGetDouble(ptr));
+                        ptr += 8;
+                    }
+                    PARAMS_DOUBLE_BUFFER.flip();
+                    GLSMTexEnvGen.glTexGen(coord, pname, PARAMS_DOUBLE_BUFFER);
+                }
+                case GLCommand.TEXGEN_IV -> {
+                    final int coord = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int count = memGetInt(ptr + 8);
+                    ptr += 12;
+                    DRAW_BUFFERS_BUFFER.clear();
+                    for (int i = 0; i < count; i++) {
+                        DRAW_BUFFERS_BUFFER.put(memGetInt(ptr));
+                        ptr += 4;
+                    }
+                    DRAW_BUFFERS_BUFFER.flip();
+                    GLSMTexEnvGen.glTexGen(coord, pname, DRAW_BUFFERS_BUFFER);
                 }
 
                 case GLCommand.CLIP_PLANE -> {

@@ -751,6 +751,54 @@ public final class DisplayListManager {
         currentRecorder.recordMaterial(face, pname, params);
     }
 
+    public static void recordTexEnvi(int target, int pname, int param) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexEnvi(target, pname, param);
+    }
+
+    public static void recordTexEnvf(int target, int pname, float param) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexEnvf(target, pname, param);
+    }
+
+    public static void recordTexEnv(int target, int pname, java.nio.FloatBuffer params) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexEnv(target, pname, params);
+    }
+
+    public static void recordTexEnv(int target, int pname, java.nio.IntBuffer params) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexEnv(target, pname, params);
+    }
+
+    public static void recordTexGeni(int coord, int pname, int param) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexGeni(coord, pname, param);
+    }
+
+    public static void recordTexGen(int coord, int pname, java.nio.FloatBuffer params) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexGen(coord, pname, params);
+    }
+
+    public static void recordTexGen(int coord, int pname, java.nio.DoubleBuffer params) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexGen(coord, pname, params);
+    }
+
+    public static void recordTexGen(int coord, int pname, java.nio.IntBuffer params) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexGen(coord, pname, params);
+    }
+
     public static void recordClipPlane(int plane, double a, double b, double c, double d) {
         if (currentRecorder == null) return;
         drawBarrier();

@@ -280,7 +280,10 @@ class DirectGlTexEnvSeedContractTest {
         assertEquals(1.0F, state1.envColorA);
         assertDefaultTexEnv(2);
 
-        // Query path reads the seeded state on the GLSM active unit.
+        // Query path reads the seeded state on the active unit: in
+        // single-table mode that is RenderStateTable's unit, so move it
+        // with the GLSM context unit (restore() puts both back).
+        RenderStateTable.current().setActiveTextureUnit(0);
         GLStateManager.ctx().activeTextureUnit.setValue(0);
         assertEquals(GL13.GL_COMBINE,
                 GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE));
@@ -290,6 +293,7 @@ class DirectGlTexEnvSeedContractTest {
                 GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_SOURCE0_RGB));
         assertEquals(2, GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_RGB_SCALE));
         assertEquals(4, GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_ALPHA_SCALE));
+        RenderStateTable.current().setActiveTextureUnit(1);
         GLStateManager.ctx().activeTextureUnit.setValue(1);
         assertEquals(GL13.GL_INTERPOLATE,
                 GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB));

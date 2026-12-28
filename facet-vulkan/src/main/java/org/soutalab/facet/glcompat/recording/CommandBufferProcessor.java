@@ -132,6 +132,15 @@ public final class CommandBufferProcessor {
             case GLCommand.LIGHT_MODEL -> out.writeLightModel(raw.readInt(), readFloats(raw));
             case GLCommand.MATERIAL -> out.writeMaterial(raw.readInt(), raw.readInt(), readFloats(raw));
 
+            case GLCommand.TEXENV_I -> out.writeTexEnvi(raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.TEXENV_F -> out.writeTexEnvf(raw.readInt(), raw.readInt(), raw.readFloat());
+            case GLCommand.TEXENV_FV -> out.writeTexEnv(raw.readInt(), raw.readInt(), readFloats(raw));
+            case GLCommand.TEXENV_IV -> out.writeTexEnv(raw.readInt(), raw.readInt(), readInts(raw));
+            case GLCommand.TEXGEN_I -> out.writeTexGeni(raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.TEXGEN_FV -> out.writeTexGen(raw.readInt(), raw.readInt(), readFloats(raw));
+            case GLCommand.TEXGEN_DV -> out.writeTexGen(raw.readInt(), raw.readInt(), readDoubles(raw));
+            case GLCommand.TEXGEN_IV -> out.writeTexGen(raw.readInt(), raw.readInt(), readInts(raw));
+
             case GLCommand.CLIP_PLANE -> out.writeClipPlane(
                 raw.readInt(), raw.readDouble(), raw.readDouble(), raw.readDouble(), raw.readDouble());
 
@@ -175,5 +184,21 @@ public final class CommandBufferProcessor {
         for (int i = 0; i < count; i++) fb.put(raw.readFloat());
         fb.flip();
         return fb;
+    }
+
+    private static java.nio.IntBuffer readInts(CommandBuffer raw) {
+        final int count = raw.readInt();
+        final java.nio.IntBuffer ib = java.nio.IntBuffer.allocate(count);
+        for (int i = 0; i < count; i++) ib.put(raw.readInt());
+        ib.flip();
+        return ib;
+    }
+
+    private static java.nio.DoubleBuffer readDoubles(CommandBuffer raw) {
+        final int count = raw.readInt();
+        final java.nio.DoubleBuffer db = java.nio.DoubleBuffer.allocate(count);
+        for (int i = 0; i < count; i++) db.put(raw.readDouble());
+        db.flip();
+        return db;
     }
 }

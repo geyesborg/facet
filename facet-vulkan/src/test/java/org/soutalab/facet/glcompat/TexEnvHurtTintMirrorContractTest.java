@@ -30,6 +30,7 @@ class TexEnvHurtTintMirrorContractTest {
     private static final int UNIT = 1;
 
     private int savedUnit;
+    private int savedTableUnit;
     private int savedMode;
     private int savedCombineRgb;
     private final float[] savedColour = new float[4];
@@ -37,6 +38,12 @@ class TexEnvHurtTintMirrorContractTest {
     @BeforeEach
     void snapshot() {
         savedUnit = GLStateManager.ctx().activeTextureUnit.getValue();
+        // Single-table mode derives the texenv unit from RenderStateTable,
+        // so selecting unit 1 means moving the table as well as the
+        // GLSM context; the context alone is the stale store.
+        savedTableUnit = org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                .activeTextureUnit();
+        org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setActiveTextureUnit(UNIT);
         GLStateManager.ctx().activeTextureUnit.setValue(UNIT);
         savedMode = GLSMTexEnvGen.glGetTexEnvi(ENV, GL11.GL_TEXTURE_ENV_MODE);
         savedCombineRgb = GLSMTexEnvGen.glGetTexEnvi(ENV, GL13.GL_COMBINE_RGB);
@@ -51,6 +58,8 @@ class TexEnvHurtTintMirrorContractTest {
         GLSMTexEnvGen.glTexEnvi(ENV, GL13.GL_COMBINE_RGB, savedCombineRgb);
         GLSMTexEnvGen.glTexEnv(ENV, GL11.GL_TEXTURE_ENV_COLOR, FloatBuffer.wrap(savedColour));
         GLStateManager.ctx().activeTextureUnit.setValue(savedUnit);
+        org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                .setActiveTextureUnit(savedTableUnit);
     }
 
     @Test

@@ -204,6 +204,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     // 92=#989 SEM_BLEND_COLOR, 93=#984 (renumbered), 94-98=#990 indexed raster (renumbered); 99-100 here (e93).
     public static final int SEM_POINT_SIZE = 99;     // (size) float bits -> the point-size seat (e86)
     public static final int SEM_SAMPLE_COVERAGE = 100; // (value,invert) -> the sample-coverage seat (e86)
+    public static final int SEM_TEX_GEN_I = 101;     // (coord,pname,param) -> texgen int seat
+    public static final int SEM_TEX_GEN_F = 102;     // (coord,pname,param) -> texgen float seat
+    public static final int SEM_TEX_GEN_D = 103;     // (coord,pname,param) -> texgen double seat
+    public static final int SEM_TEX_GEN_FV = 104;    // (coord,pname,values) -> texgen float array
+    public static final int SEM_TEX_GEN_IV = 105;    // (coord,pname,values) -> texgen int array
+    public static final int SEM_TEX_GEN_DV = 106;    // (coord,pname,values) -> texgen double array
 
     /**
      * Registers one function-table row; called only by {@link GlFunctionTable}
@@ -1174,26 +1180,65 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 return 0L;
             case SEM_TEX_ENV_I:
-                org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
-                        .parameter((int) c[0], (int) c[1], (int) c[2]);
+                // glTexEnviv carries a pointer, glTexEnvi a value; both
+                // converge on the GLSM seat first so a refusal records
+                // its GL error, and the native mirror runs only when
+                // the seat accepted the call.
+                if (fn.name.endsWith("iv")) {
+                    texEnvInts((int) c[0], (int) c[1], c[2]);
+                } else if (GLSMTexEnvGen.glTexEnvi((int) c[0], (int) c[1], (int) c[2])) {
+                    org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                            .parameter((int) c[0], (int) c[1], (int) c[2]);
+                }
                 return 0L;
             case SEM_TEX_ENV_F:
                 // An A_FLOAT slot carries the raw IEEE-754 bits; decode it the way the int form
                 // records, so both spellings land on the same value (the monolith's BH-34 note).
-                org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
-                        .parameter((int) c[0], (int) c[1], Math.round(Float.intBitsToFloat((int) c[2])));
+                if (GLSMTexEnvGen.glTexEnvf((int) c[0], (int) c[1], f(c[2]))) {
+                    org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                            .parameter((int) c[0], (int) c[1], Math.round(f(c[2])));
+                }
                 return 0L;
             case SEM_TEX_ENV_FV:
                 texEnvFloats((int) c[0], (int) c[1], c[2]);
                 return 0L;
             case SEM_GET_TEX_ENV_I:
                 if (c[2] != 0L) {
-                    MemoryUtil.memPutInt(c[2], org.soutalab.facet.vulkan.NativeTextureEnvironment
-                            .current().activeParameter((int) c[0], (int) c[1]));
+                    java.nio.IntBuffer scratch = java.nio.IntBuffer.allocate(4);
+                    if (GLSMTexEnvGen.glGetTexEnv((int) c[0], (int) c[1], scratch)) {
+                        MemoryUtil.memPutInt(c[2], (int) c[0] == 0x2300
+                                ? org.soutalab.facet.vulkan.NativeTextureEnvironment
+                                        .current().activeParameter((int) c[0], (int) c[1])
+                                : scratch.get(0));
+                    }
                 }
                 return 0L;
             case SEM_GET_TEX_ENV_FV:
                 getTexEnvFloats((int) c[0], (int) c[1], c[2]);
+                return 0L;
+            case SEM_TEX_GEN_I:
+                if (GLSMTexEnvGen.glTexGeni((int) c[0], (int) c[1], (int) c[2])) {
+                    texGenModeMirror((int) c[0], (int) c[1], (int) c[2]);
+                }
+                return 0L;
+            case SEM_TEX_GEN_F:
+                if (GLSMTexEnvGen.glTexGenf((int) c[0], (int) c[1], f(c[2]))) {
+                    texGenModeMirror((int) c[0], (int) c[1], Math.round(f(c[2])));
+                }
+                return 0L;
+            case SEM_TEX_GEN_D:
+                if (GLSMTexEnvGen.glTexGend((int) c[0], (int) c[1], d(c[2]))) {
+                    texGenModeMirror((int) c[0], (int) c[1], (int) Math.round(d(c[2])));
+                }
+                return 0L;
+            case SEM_TEX_GEN_FV:
+                texGenFloats((int) c[0], (int) c[1], c[2]);
+                return 0L;
+            case SEM_TEX_GEN_IV:
+                texGenInts((int) c[0], (int) c[1], c[2]);
+                return 0L;
+            case SEM_TEX_GEN_DV:
+                texGenDoubles((int) c[0], (int) c[1], c[2]);
                 return 0L;
             case SEM_VERTEX_POINTER:
                 vertexPointer(fn, c);
@@ -1994,7 +2039,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** The pointer form of the tex-env write: the colour pname reads four floats, the rest one. */
     private static void texEnvFloats(int target, int pname, long values) {
-        if (values == 0L || target != 0x2300) { // GL_TEXTURE_ENV
+        int components = pname == 0x2201 ? 4 : 1; // GL_TEXTURE_ENV_COLOR
+        boolean accepted = GLSMTexEnvGen.glTexEnv(target, pname,
+                values != 0L ? MemoryUtil.memFloatBuffer(values, components)
+                        : java.nio.FloatBuffer.allocate(0));
+        if (!accepted || values == 0L || target != 0x2300) { // GL_TEXTURE_ENV
             return;
         }
         org.soutalab.facet.vulkan.NativeTextureEnvironment env =
@@ -2007,9 +2056,28 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
     }
 
+    /** The int-pointer form of the tex-env write, converged the same way. */
+    private static void texEnvInts(int target, int pname, long values) {
+        int components = pname == 0x2201 ? 4 : 1; // GL_TEXTURE_ENV_COLOR
+        boolean accepted = GLSMTexEnvGen.glTexEnv(target, pname,
+                values != 0L ? MemoryUtil.memIntBuffer(values, components)
+                        : java.nio.IntBuffer.allocate(0));
+        if (!accepted || values == 0L || target != 0x2300 || pname == 0x2201) {
+            return;
+        }
+        org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                .parameter(target, pname, MemoryUtil.memGetInt(values));
+    }
+
     /** The float form of the tex-env read. */
     private static void getTexEnvFloats(int target, int pname, long out) {
-        if (out == 0L || target != 0x2300) { // GL_TEXTURE_ENV
+        java.nio.FloatBuffer scratch = java.nio.FloatBuffer.allocate(4);
+        boolean accepted = GLSMTexEnvGen.glGetTexEnv(target, pname, scratch);
+        if (!accepted || out == 0L) {
+            return;
+        }
+        if (target != 0x2300) { // GL_TEXTURE_ENV; POINT_SPRITE answers from the seat scratch
+            MemoryUtil.memPutFloat(out, scratch.get(0));
             return;
         }
         org.soutalab.facet.vulkan.NativeTextureEnvironment env =
@@ -2020,6 +2088,66 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             }
         } else {
             MemoryUtil.memPutFloat(out, env.activeParameter(target, pname));
+        }
+    }
+
+    // Capture texgen: the GLSM seat validates and records refusals
+    // first; the NativeTexGen rendering seat mirrors only accepted
+    // calls, so a non-finite plane cannot mutate it before refusal.
+    private static void texGenModeMirror(int coord, int pname, int mode) {
+        if (pname == 0x2500 && coord >= 0x2000 && coord <= 0x2003) { // GL_TEXTURE_GEN_MODE, GL_S..GL_Q
+            org.soutalab.facet.vulkan.NativeTexGen.current().setMode(coord - 0x2000, mode);
+        }
+    }
+
+    private static void texGenPlaneMirror(int coord, int pname, float a, float b, float c, float d) {
+        if (coord >= 0x2000 && coord <= 0x2003) {
+            org.soutalab.facet.vulkan.NativeTexGen.current().setPlane(coord - 0x2000, pname, a, b, c, d);
+        }
+    }
+
+    private static void texGenFloats(int coord, int pname, long values) {
+        int components = pname == 0x2500 ? 1 : 4; // GL_TEXTURE_GEN_MODE
+        boolean accepted = GLSMTexEnvGen.glTexGen(coord, pname,
+                values != 0L ? MemoryUtil.memFloatBuffer(values, components)
+                        : java.nio.FloatBuffer.allocate(0));
+        if (!accepted || values == 0L) {
+            return;
+        }
+        if (pname == 0x2500) {
+            texGenModeMirror(coord, pname, Math.round(MemoryUtil.memGetFloat(values)));
+        } else {
+            texGenPlaneMirror(coord, pname, MemoryUtil.memGetFloat(values),
+                    MemoryUtil.memGetFloat(values + 4L), MemoryUtil.memGetFloat(values + 8L),
+                    MemoryUtil.memGetFloat(values + 12L));
+        }
+    }
+
+    private static void texGenInts(int coord, int pname, long values) {
+        int components = pname == 0x2500 ? 1 : 4;
+        boolean accepted = GLSMTexEnvGen.glTexGen(coord, pname,
+                values != 0L ? MemoryUtil.memIntBuffer(values, components)
+                        : java.nio.IntBuffer.allocate(0));
+        if (accepted && values != 0L && pname == 0x2500) {
+            texGenModeMirror(coord, pname, MemoryUtil.memGetInt(values));
+        }
+    }
+
+    private static void texGenDoubles(int coord, int pname, long values) {
+        int components = pname == 0x2500 ? 1 : 4;
+        boolean accepted = GLSMTexEnvGen.glTexGen(coord, pname,
+                values != 0L ? MemoryUtil.memDoubleBuffer(values, components)
+                        : java.nio.DoubleBuffer.allocate(0));
+        if (!accepted || values == 0L) {
+            return;
+        }
+        if (pname == 0x2500) {
+            texGenModeMirror(coord, pname, (int) Math.round(MemoryUtil.memGetDouble(values)));
+        } else {
+            texGenPlaneMirror(coord, pname, (float) MemoryUtil.memGetDouble(values),
+                    (float) MemoryUtil.memGetDouble(values + 8L),
+                    (float) MemoryUtil.memGetDouble(values + 16L),
+                    (float) MemoryUtil.memGetDouble(values + 24L));
         }
     }
 

@@ -14,6 +14,7 @@ import org.joml.Matrix4f;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
+import java.nio.DoubleBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.List;
@@ -763,6 +764,98 @@ public final class CommandBuffer {
         final int pos = params.position();
         for (int i = 0; i < count; i++) {
             writeFloat(params.get(pos + i));
+        }
+    }
+
+    // Texenv/texgen buffer forms record only the components present
+    // (capped at the four any pname carries), so a short buffer replays
+    // short and the seat refuses it there, not at compile time.
+    public void writeTexEnvi(int target, int pname, int param) {
+        ensureCapacity(16);
+        writeInt(GLCommand.TEXENV_I);
+        writeInt(target);
+        writeInt(pname);
+        writeInt(param);
+    }
+
+    public void writeTexEnvf(int target, int pname, float param) {
+        ensureCapacity(16);
+        writeInt(GLCommand.TEXENV_F);
+        writeInt(target);
+        writeInt(pname);
+        writeFloat(param);
+    }
+
+    public void writeTexEnv(int target, int pname, FloatBuffer params) {
+        final int count = Math.min(params.remaining(), 4);
+        ensureCapacity(16 + count * 4);
+        writeInt(GLCommand.TEXENV_FV);
+        writeInt(target);
+        writeInt(pname);
+        writeInt(count);
+        final int pos = params.position();
+        for (int i = 0; i < count; i++) {
+            writeFloat(params.get(pos + i));
+        }
+    }
+
+    public void writeTexEnv(int target, int pname, IntBuffer params) {
+        final int count = Math.min(params.remaining(), 4);
+        ensureCapacity(16 + count * 4);
+        writeInt(GLCommand.TEXENV_IV);
+        writeInt(target);
+        writeInt(pname);
+        writeInt(count);
+        final int pos = params.position();
+        for (int i = 0; i < count; i++) {
+            writeInt(params.get(pos + i));
+        }
+    }
+
+    public void writeTexGeni(int coord, int pname, int param) {
+        ensureCapacity(16);
+        writeInt(GLCommand.TEXGEN_I);
+        writeInt(coord);
+        writeInt(pname);
+        writeInt(param);
+    }
+
+    public void writeTexGen(int coord, int pname, FloatBuffer params) {
+        final int count = Math.min(params.remaining(), 4);
+        ensureCapacity(16 + count * 4);
+        writeInt(GLCommand.TEXGEN_FV);
+        writeInt(coord);
+        writeInt(pname);
+        writeInt(count);
+        final int pos = params.position();
+        for (int i = 0; i < count; i++) {
+            writeFloat(params.get(pos + i));
+        }
+    }
+
+    public void writeTexGen(int coord, int pname, DoubleBuffer params) {
+        final int count = Math.min(params.remaining(), 4);
+        ensureCapacity(16 + count * 8);
+        writeInt(GLCommand.TEXGEN_DV);
+        writeInt(coord);
+        writeInt(pname);
+        writeInt(count);
+        final int pos = params.position();
+        for (int i = 0; i < count; i++) {
+            writeDouble(params.get(pos + i));
+        }
+    }
+
+    public void writeTexGen(int coord, int pname, IntBuffer params) {
+        final int count = Math.min(params.remaining(), 4);
+        ensureCapacity(16 + count * 4);
+        writeInt(GLCommand.TEXGEN_IV);
+        writeInt(coord);
+        writeInt(pname);
+        writeInt(count);
+        final int pos = params.position();
+        for (int i = 0; i < count; i++) {
+            writeInt(params.get(pos + i));
         }
     }
 
