@@ -394,10 +394,17 @@ final class DirectGlCaptureNoopRouter {
                 return 0L;
             }
             // fixed-function state with integer payloads
-            case "glDepthMask":
-                GLSMDepthStencilAlpha.glDepthMask(c[0] != 0L);
-                DirectGlCaptureEntry.noteDepthMask(c[0] != 0L);
+            case "glDepthMask": {
+                boolean mask = c[0] != 0L;
+                FacetBackend backend = FacetBackends.current();
+                if (backend != null) backend.setDepthMask(mask);
+                if (RenderStateTable.SINGLE_TABLE) {
+                    RenderStateTable.current().setDepthWriteEnabled(mask);
+                }
+                GLSMDepthStencilAlpha.glDepthMask(mask);
+                DirectGlCaptureEntry.noteDepthMask(mask);
                 return 0L;
+            }
             case "glDepthFunc":
                 GLSMDepthStencilAlpha.glDepthFunc((int) c[0]);
                 return 0L;
