@@ -106,9 +106,8 @@ final class GLSMDrawBufferModeContractTest {
     @Test
     void readBufferAcceptsLeftAndRight() {
         // GL_LEFT/GL_RIGHT are valid read buffers (front-left/front-right
-        // aliases). No recorded read state is queryable from here, so the
-        // pin is display-list recording: an accepted call records a
-        // READ_BUFFER command, a refused one records nothing.
+        // aliases). The pin here is display-list recording: an accepted
+        // call records a READ_BUFFER command, a refused one records nothing.
         DirectGlExecutor.EXECUTOR.getError();
         for (int mode : new int[] {GL_LEFT, GL_RIGHT}) {
             DisplayListManager.glNewList(LIST_ID, GL_COMPILE);

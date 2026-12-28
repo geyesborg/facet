@@ -1801,6 +1801,11 @@ final class DirectGlResourceStore {
         }
     }
 
+    /** {@return the sampler bound to {@code unit}, or 0 when the unit has none}. */
+    public int boundSampler(int unit) {
+        return this.boundSamplers.get(unit);
+    }
+
     public void samplerParameteri(int sampler, int pname, int param) {
         DirectGlRecords.Sampler rec = this.samplers.get(sampler);
         if (rec != null) {

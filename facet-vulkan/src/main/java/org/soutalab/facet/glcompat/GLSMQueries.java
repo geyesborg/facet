@@ -298,6 +298,7 @@ public final class GLSMQueries {
 
             case GL11.GL_LOGIC_OP_MODE -> ctx().logicOpMode.getValue();
             case GL11.GL_DRAW_BUFFER -> ctx().drawBuffer.getValue();
+            case GL11.GL_READ_BUFFER -> EXECUTOR.getInteger(GL11.GL_READ_BUFFER);
 
             case GL11.GL_STENCIL_FUNC -> ctx().stencilState.getFuncFront();
             case GL11.GL_STENCIL_REF -> ctx().stencilState.getRefFront();
@@ -607,6 +608,8 @@ public final class GLSMQueries {
             case GL11.GL_FOG_START -> ctx().fogState.getStart();
             case GL11.GL_FOG_END -> ctx().fogState.getEnd();
             case GL11.GL_DEPTH_CLEAR_VALUE -> (float) ctx().depthState.getClearValue();
+            case GL11.GL_DEPTH_WRITEMASK -> ctx().depthState.isMaskEnabled() ? 1.0f : 0.0f;
+            case GL11.GL_STENCIL_CLEAR_VALUE -> (float) ctx().stencilState.getClearValue();
             case GL11.GL_LINE_WIDTH -> ctx().lineState.getWidth();
             // The capture router answers the same constant for this pname; the two query stacks
             // must not disagree, and the device publication carries no line granularity.

@@ -62,10 +62,13 @@ final class DirectGlFramebufferController {
     private int boundReadFramebuffer;
     int boundRenderbuffer;
     int drawBufferMode = 0x8CE0;
-    int readBufferMode = 0x8CE0;
+    int readBufferMode = 0x0405; // GL_BACK: the default framebuffer's initial read buffer
+    // Read-buffer modes for raw/external framebuffer names that have no internal record.
+    private final Int2IntOpenHashMap externalReadBuffers = new Int2IntOpenHashMap();
 
     DirectGlFramebufferController(DirectGlRuntime shell) {
         this.shell = shell;
+        this.externalReadBuffers.defaultReturnValue(0x8CE0); // GL_COLOR_ATTACHMENT0
     }
 
     public void clear(int mask) {
@@ -204,7 +207,25 @@ final class DirectGlFramebufferController {
     }
 
     public void readBuffer(int mode) {
-        this.readBufferMode = mode;
+        if (this.boundReadFramebuffer == 0) {
+            this.readBufferMode = mode;
+            return;
+        }
+        DirectGlRecords.Framebuffer rec = this.framebuffers.get(this.boundReadFramebuffer);
+        if (rec != null) {
+            rec.readBuffer = mode;
+        } else {
+            this.externalReadBuffers.put(this.boundReadFramebuffer, mode);
+        }
+    }
+
+    /** {@return the mode of the current read framebuffer}: GL_BACK for the default framebuffer, GL_COLOR_ATTACHMENT0 before an FBO selects one. */
+    int readBuffer() {
+        if (this.boundReadFramebuffer == 0) {
+            return this.readBufferMode;
+        }
+        DirectGlRecords.Framebuffer rec = this.framebuffers.get(this.boundReadFramebuffer);
+        return rec != null ? rec.readBuffer : this.externalReadBuffers.get(this.boundReadFramebuffer);
     }
 
     DirectGlRecords.Framebuffer currentFramebuffer(int target) {
@@ -252,6 +273,7 @@ final class DirectGlFramebufferController {
     }
 
     public void deleteFramebuffers(int framebuffer) {
+        this.externalReadBuffers.remove(framebuffer);
         DirectGlRecords.Framebuffer rec = this.framebuffers.remove(framebuffer);
         if (rec != null && rec.sinkCreated && this.shell.sink() != null) {
             this.shell.sink().framebufferOps().destroyFramebuffer(rec.sinkId);
@@ -581,9 +603,15 @@ final class DirectGlFramebufferController {
     }
 
     public void namedFramebufferReadBuffer(int framebuffer, int mode) {
+        if (framebuffer == 0) {
+            this.readBufferMode = mode;
+            return;
+        }
         DirectGlRecords.Framebuffer rec = this.framebuffers.get(framebuffer);
         if (rec != null) {
             rec.readBuffer = mode;
+        } else {
+            this.externalReadBuffers.put(framebuffer, mode);
         }
     }
 

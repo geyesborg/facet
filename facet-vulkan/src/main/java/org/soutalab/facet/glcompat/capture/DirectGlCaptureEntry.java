@@ -3243,6 +3243,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             boolean vertexArrays = "glDeleteVertexArrays".equals(family);
             boolean renderbuffers = "glDeleteRenderbuffers".equals(family);
             boolean textures = "glDeleteTextures".equals(family);
+            boolean samplers = "glDeleteSamplers".equals(family);
             for (int i = 0; i < count; i++) {
                 int name = MemoryUtil.memGetInt(names + (long) i * 4L);
                 // Kind-aware: this delete retires only its own family's claim, so a
@@ -3264,6 +3265,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 if (framebuffers) {
                     forgetFramebuffer(name);
+                }
+                if (samplers) {
+                    GLSMTextures.glDeleteSamplers(name);
                 }
             }
             return;
@@ -3303,6 +3307,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 if ("glDeleteFramebuffers".equals(family)) {
                     forgetFramebuffer(name);
+                }
+                if ("glDeleteSamplers".equals(family)) {
+                    GLSMTextures.glDeleteSamplers(name);
                 }
             }
         }
