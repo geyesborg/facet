@@ -486,6 +486,25 @@ public final class DisplayListManager {
         currentRecorder.recordOrtho(left, right, bottom, top, zNear, zFar);
     }
 
+    /**
+     * Records a refused glTranslate as the raw TRANSLATE command (valid
+     * calls bake into the relative transform instead), so replay
+     * re-enters the GLSM guard and refuses again. The pending delta
+     * flushes first, keeping list order.
+     */
+    public static void recordTranslate(double x, double y, double z) {
+        if (currentRecorder == null) return;
+        flushMatrix();
+        currentRecorder.recordTranslate(x, y, z);
+    }
+
+    /** The glScale twin of {@link #recordTranslate}. */
+    public static void recordScale(double x, double y, double z) {
+        if (currentRecorder == null) return;
+        flushMatrix();
+        currentRecorder.recordScale(x, y, z);
+    }
+
     /** The glFrustum twin of {@link #recordOrtho}. */
     public static void recordFrustum(double left, double right, double bottom, double top,
                                      double zNear, double zFar) {

@@ -201,6 +201,14 @@ public final class CommandRecorder {
         track(() -> buffer.writeLoadMatrix(matrix));
     }
 
+    public void recordTranslate(double x, double y, double z) {
+        track(() -> buffer.writeTranslate(x, y, z));
+    }
+
+    public void recordScale(double x, double y, double z) {
+        track(() -> buffer.writeScale(x, y, z));
+    }
+
     public void recordOrtho(double left, double right, double bottom, double top, double zNear, double zFar) {
         track(() -> buffer.writeOrtho(left, right, bottom, top, zNear, zFar));
     }
