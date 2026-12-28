@@ -333,7 +333,7 @@ public final class GLSMQueries {
 
             case GL20.GL_CURRENT_PROGRAM -> ctx().activeProgram;
 
-            case GL30.GL_VERTEX_ARRAY_BINDING -> ctx().boundVAO;
+            case GL30.GL_VERTEX_ARRAY_BINDING -> ctx().boundVAO == ctx().defaultVAO ? 0 : ctx().boundVAO;
 
             case GL30.GL_DRAW_FRAMEBUFFER_BINDING -> ctx().drawFramebuffer;
             case GL30.GL_READ_FRAMEBUFFER_BINDING -> ctx().readFramebuffer;

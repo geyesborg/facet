@@ -173,7 +173,7 @@ public final class GLSMVertexInput {
      */
     private static void noteVertexArrayBound(GLContextState glCtx, int array, int glName) {
         org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindVertexArray(glName);
-        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindAttribs(array);
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindAttribs(glName);
         if (glCtx.boundVAO != array) {
             glCtx.boundVAO = array;
             glCtx.vaos.onBindVertexArrayPre(array);
@@ -188,7 +188,7 @@ public final class GLSMVertexInput {
         glCtx.boundVAO = glCtx.defaultVAO;
         glCtx.vaos.onBindVertexArrayPre(glCtx.defaultVAO);
         org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindVertexArray(0);
-        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindAttribs(glCtx.defaultVAO);
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindAttribs(0);
         EXECUTOR.bindVertexArray(glCtx.defaultVAO);
     }
 
