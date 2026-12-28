@@ -1,5 +1,6 @@
 package org.soutalab.facet.glcompat;
 
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.glcompat.dsa.DSAARB;
 
 import org.junit.jupiter.api.Test;
@@ -125,10 +126,15 @@ class GLSMTexParameterEnumContractTest {
 
     @Test
     void cacheHelpersRefuseUndefinedEnumsForEveryTargetAndForm() {
+        DirectGlExecutor.EXECUTOR.getError();
         assertFalse(GLSMTextures.updateTexParameteriCache(GL_TEXTURE_3D, 0, GL_TEXTURE_WRAP_S, BOGUS));
+        assertEquals(0x0500, DirectGlExecutor.EXECUTOR.getError(),
+                "the cache-helper refusal records GL_INVALID_ENUM");
         assertTrue(GLSMTextures.updateTexParameteriCache(GL_TEXTURE_3D, 0, GL_TEXTURE_WRAP_S, GL_REPEAT));
         assertFalse(GLSMTextures.updateTexParameterfCache(GL_TEXTURE_2D, 0, GL_TEXTURE_WRAP_S, BOGUS));
+        assertEquals(0x0500, DirectGlExecutor.EXECUTOR.getError());
         assertFalse(GLSMTextures.updateTexParameterfCache(GL_TEXTURE_3D, 0, GL_TEXTURE_WRAP_S, BOGUS));
+        assertEquals(0x0500, DirectGlExecutor.EXECUTOR.getError());
         assertTrue(GLSMTextures.updateTexParameterfCache(GL_TEXTURE_2D, 0, GL_TEXTURE_WRAP_S, GL_REPEAT));
         // A numeric pname stays untouched by the enum guard.
         assertTrue(GLSMTextures.updateTexParameterfCache(GL_TEXTURE_2D, 0, 0x813C, -3f));
