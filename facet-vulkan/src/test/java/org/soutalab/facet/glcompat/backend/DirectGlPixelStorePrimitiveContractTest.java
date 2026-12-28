@@ -18,7 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * each read paid two boxings. The record is now a primitive
  * {@link Int2IntOpenHashMap}; the one semantic that must not move is the
  * absent-vs-recorded distinction on the answer path: an unrecorded alignment
- * answers GL's initial 4, while a recorded 0 answers 0.
+ * answers GL's initial 4, while a recorded legal value answers that value.
+ * Illegal values are refused with GL_INVALID_VALUE and never recorded.
  */
 class DirectGlPixelStorePrimitiveContractTest {
 
@@ -47,11 +48,15 @@ class DirectGlPixelStorePrimitiveContractTest {
         assertEquals(0, tracker.getInteger(GL_UNPACK_ROW_LENGTH));
         assertFalse(store.containsKey(GL_PACK_ALIGNMENT));
 
-        // A recorded 0 is a real record, not the alignment default.
-        tracker.pixelStorei(GL_PACK_ALIGNMENT, 0);
+        // A recorded legal alignment is a real record, not the initial default.
+        tracker.pixelStorei(GL_PACK_ALIGNMENT, 8);
         assertTrue(store.containsKey(GL_PACK_ALIGNMENT));
-        assertEquals(0, tracker.getInteger(GL_PACK_ALIGNMENT),
-                "recorded 0 must not fall back to the initial 4");
+        assertEquals(8, tracker.getInteger(GL_PACK_ALIGNMENT),
+                "a recorded alignment answers instead of the initial 4");
+        tracker.pixelStorei(GL_PACK_ALIGNMENT, 0);
+        assertEquals(8, store.get(GL_PACK_ALIGNMENT));
+        assertEquals(8, tracker.getInteger(GL_PACK_ALIGNMENT),
+                "an illegal 0 must not overwrite the recorded alignment");
 
         tracker.pixelStorei(GL_UNPACK_ROW_LENGTH, 64);
         assertEquals(64, tracker.getInteger(GL_UNPACK_ROW_LENGTH));

@@ -27,7 +27,9 @@ import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL32;
 import org.lwjgl.opengl.GL40;
+import org.soutalab.facet.glcompat.states.PixelStoreState;
 import org.soutalab.facet.vulkan.GlDeviceLimits;
+import org.soutalab.facet.vulkan.GlsmBufferState;
 
 import java.nio.ByteBuffer;
 import java.nio.DoubleBuffer;
@@ -94,6 +96,9 @@ public final class GLSMQueries {
         }
         if (ClipPlaneBooleanState.isClipPlane(pname)) {
             return ctx().clipPlaneStates[pname - GL11.GL_CLIP_PLANE0].isEnabled();
+        }
+        if (PixelStoreState.isKnownPname(pname)) {
+            return glGetInteger(pname) != 0;
         }
 
         return switch (pname) {
@@ -265,22 +270,13 @@ public final class GLSMQueries {
             case GL11.GL_CULL_FACE_MODE -> ctx().polygonState.getCullFaceMode();
             case GL11.GL_FRONT_FACE -> ctx().polygonState.getFrontFace();
             case GL11.GL_POLYGON_MODE -> ctx().polygonState.getFrontMode();
-            case GL11.GL_UNPACK_ALIGNMENT -> ctx().pixelUnpackState.alignment();
-            case GL11.GL_UNPACK_ROW_LENGTH -> ctx().pixelUnpackState.rowLength();
-            case GL11.GL_UNPACK_SKIP_ROWS -> ctx().pixelUnpackState.skipRows();
-            case GL11.GL_UNPACK_SKIP_PIXELS -> ctx().pixelUnpackState.skipPixels();
-            case GL12.GL_UNPACK_IMAGE_HEIGHT -> ctx().pixelUnpackState.imageHeight();
-            case GL12.GL_UNPACK_SKIP_IMAGES -> ctx().pixelUnpackState.skipImages();
-            case GL11.GL_UNPACK_SWAP_BYTES -> ctx().pixelUnpackState.swapBytes() ? GL11.GL_TRUE : GL11.GL_FALSE;
-            case GL11.GL_UNPACK_LSB_FIRST -> ctx().pixelUnpackState.lsbFirst() ? GL11.GL_TRUE : GL11.GL_FALSE;
-            case GL11.GL_PACK_ALIGNMENT -> ctx().pixelPackState.alignment();
-            case GL11.GL_PACK_ROW_LENGTH -> ctx().pixelPackState.rowLength();
-            case GL11.GL_PACK_SKIP_ROWS -> ctx().pixelPackState.skipRows();
-            case GL11.GL_PACK_SKIP_PIXELS -> ctx().pixelPackState.skipPixels();
-            case GL12.GL_PACK_IMAGE_HEIGHT -> ctx().pixelPackState.imageHeight();
-            case GL12.GL_PACK_SKIP_IMAGES -> ctx().pixelPackState.skipImages();
-            case GL11.GL_PACK_SWAP_BYTES -> ctx().pixelPackState.swapBytes() ? GL11.GL_TRUE : GL11.GL_FALSE;
-            case GL11.GL_PACK_LSB_FIRST -> ctx().pixelPackState.lsbFirst() ? GL11.GL_TRUE : GL11.GL_FALSE;
+            case GL11.GL_UNPACK_ALIGNMENT, GL11.GL_UNPACK_ROW_LENGTH, GL11.GL_UNPACK_SKIP_ROWS,
+                 GL11.GL_UNPACK_SKIP_PIXELS, GL12.GL_UNPACK_IMAGE_HEIGHT, GL12.GL_UNPACK_SKIP_IMAGES,
+                 GL11.GL_UNPACK_SWAP_BYTES, GL11.GL_UNPACK_LSB_FIRST,
+                 GL11.GL_PACK_ALIGNMENT, GL11.GL_PACK_ROW_LENGTH, GL11.GL_PACK_SKIP_ROWS,
+                 GL11.GL_PACK_SKIP_PIXELS, GL12.GL_PACK_IMAGE_HEIGHT, GL12.GL_PACK_SKIP_IMAGES,
+                 GL11.GL_PACK_SWAP_BYTES, GL11.GL_PACK_LSB_FIRST ->
+                GlsmBufferState.current().pixelStore(pname);
 
             case GL12.GL_LIGHT_MODEL_COLOR_CONTROL -> ctx().lightModel.colorControl;
 
@@ -297,7 +293,7 @@ public final class GLSMQueries {
             case GL11.GL_BLEND_DST -> ctx().blendState.getDstRgb();
 
             case GL11.GL_LOGIC_OP_MODE -> ctx().logicOpMode.getValue();
-            case GL11.GL_DRAW_BUFFER -> ctx().drawBuffer.getValue();
+            case GL11.GL_DRAW_BUFFER -> EXECUTOR.getInteger(GL11.GL_DRAW_BUFFER);
             case GL11.GL_READ_BUFFER -> EXECUTOR.getInteger(GL11.GL_READ_BUFFER);
 
             case GL11.GL_STENCIL_FUNC -> ctx().stencilState.getFuncFront();
@@ -600,6 +596,9 @@ public final class GLSMQueries {
         }
         if (isEnableCap(pname)) {
             return glIsEnabled(pname) ? 1.0F : 0.0F;
+        }
+        if (PixelStoreState.isKnownPname(pname)) {
+            return (float) glGetInteger(pname);
         }
 
         return switch (pname) {

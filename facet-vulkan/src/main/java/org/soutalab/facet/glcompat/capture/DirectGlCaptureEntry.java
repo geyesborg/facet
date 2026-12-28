@@ -809,10 +809,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                         (int) c[3], (int) c[4], (int) c[5], uploadPixels(c[7], (int) c[6]));
                 return 0L;
             case SEM_PIXEL_STORE:
+                // The GLSM front owns validation/error recording and keeps the GLSM,
+                // capture and tracker pixel-store records in step; the raw route used to
+                // write only the capture record and accepted illegal values silently.
                 if (fn.name.indexOf('f') == fn.name.length() - 1) {
-                    PixelUnpackState.current().pixelStore((int) c[0], (int) f(c[1]));
+                    GLSMTextures.glPixelStoref((int) c[0], f(c[1]));
                 } else {
-                    PixelUnpackState.current().pixelStore((int) c[0], (int) c[1]);
+                    GLSMTextures.glPixelStorei((int) c[0], (int) c[1]);
                 }
                 return 0L;
             case SEM_POINT_SIZE:

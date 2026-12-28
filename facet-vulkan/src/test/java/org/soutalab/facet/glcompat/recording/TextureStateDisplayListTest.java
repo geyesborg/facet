@@ -104,10 +104,15 @@ class TextureStateDisplayListTest {
         assertEquals(activeUnitBefore, GLSMTextures.getActiveTextureUnit(),
                 "compile must not execute glBindMultiTextureEXT");
 
-        DisplayListManager.glCallList(LIST_ID);
+        try {
+            DisplayListManager.glCallList(LIST_ID);
 
-        assertEquals(1, ctx.pixelPackState.alignment());
-        assertEquals(activeUnitBefore, GLSMTextures.getActiveTextureUnit(),
-                "playback of glBindMultiTextureEXT must restore the previously active unit");
+            assertEquals(1, ctx.pixelPackState.alignment());
+            assertEquals(activeUnitBefore, GLSMTextures.getActiveTextureUnit(),
+                    "playback of glBindMultiTextureEXT must restore the previously active unit");
+        } finally {
+            GLSMTextures.glPixelStorei(GL_PACK_ALIGNMENT, alignmentBefore);
+            org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR.getError();
+        }
     }
 }

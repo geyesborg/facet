@@ -193,6 +193,7 @@ final class DirectGlRecords {
         int width;
         int height;
         final List<Integer> drawBuffers = new ArrayList<>();
+        int drawBuffer = 0x8CE0; // GL_COLOR_ATTACHMENT0
         int readBuffer = 0x8CE0; // GL_COLOR_ATTACHMENT0
         /** ARB_framebuffer_no_attachments defaults (glFramebufferParameteri); fixed-sample-locations starts TRUE. */
         int defaultWidth;

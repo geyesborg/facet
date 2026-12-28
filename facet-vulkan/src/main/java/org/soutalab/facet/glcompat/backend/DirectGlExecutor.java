@@ -1282,6 +1282,10 @@ public final class DirectGlExecutor {
         this.runtime.framebufferController.namedFramebufferTexture(framebuffer, attachment, texture, level);
     }
 
+    public void namedFramebufferDrawBuffer(int framebuffer, int mode) {
+        this.runtime.framebufferController.namedFramebufferDrawBuffer(framebuffer, mode);
+    }
+
     public void namedFramebufferReadBuffer(int framebuffer, int mode) {
         this.runtime.framebufferController.namedFramebufferReadBuffer(framebuffer, mode);
     }
