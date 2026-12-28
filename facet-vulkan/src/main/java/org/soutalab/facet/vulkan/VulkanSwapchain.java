@@ -605,6 +605,12 @@ public final class VulkanSwapchain {
     private boolean lastPresentSubmitDone;
     /** Whether the last present actually reached the presentation engine; GL's composite may only be cancelled then. */
     private boolean lastPresentSucceeded;
+    /**
+     * Scratch for {@code facet$presentImage}'s acquire-settle consumption report, cleared before every
+     * present: render thread only like the rest of this class, reused so a composed present allocates
+     * no {@code boolean[1]} per frame.
+     */
+    private final boolean[] settleConsumedAcquireScratch = new boolean[1];
     /** Direct presents whose diagnostics stage threw and was stepped over so the present could still run. */
     private long presentDiagnosticsFailures;
     private float lastPresentedMean = -1.0f;
@@ -2581,7 +2587,8 @@ public final class VulkanSwapchain {
             // and still holds the content it presented (see facet$settleBlackAuditsOnAcquire).
             // The settle readback waits this acquire itself when it fires; if it consumed the
             // wait, every later wait on the same signal in this call is dropped (the flag).
-            boolean[] settleConsumedAcquire = new boolean[1];
+            boolean[] settleConsumedAcquire = this.settleConsumedAcquireScratch;
+            settleConsumedAcquire[0] = false;
             facet$settleBlackAuditsOnAcquire(image, index.get(0),
                     this.imageInitialized != null && index.get(0) >= 0
                             && index.get(0) < this.imageInitialized.length
