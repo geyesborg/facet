@@ -244,12 +244,6 @@ public interface PackSpirvCompiler {
         return out.toString();
     }
 
-    java.util.regex.Pattern INVARIANT_POSITION_PATTERN = java.util.regex.Pattern.compile(
-            "\\binvariant\\s+gl_Position\\s*;");
-
-    java.util.regex.Pattern LEADING_DIRECTIVE_PATTERN = java.util.regex.Pattern.compile(
-            "(?m)^[ \\t]*#[ \\t]*(?:version|extension)\\b[^\\n]*\\n");
-
     /**
      * Declares {@code invariant gl_Position} in a lowered vertex source.
      *
@@ -261,16 +255,117 @@ public interface PackSpirvCompiler {
      * grass and leaves.
      */
     static String declareInvariantPosition(String loweredVertex) {
-        if (INVARIANT_POSITION_PATTERN.matcher(loweredVertex).find()) {
+        // Two candidate passes instead of the two whole-source regex scans
+        // this used to run on every lowered vertex shader: an unanchored
+        // invariant-declaration pattern retried at every character, then a
+        // multiline directive pattern doing the same to find where the
+        // declaration lands. Each pass only parses where its literal
+        // already matched (indexOf), with exactly the patterns' rulings.
+        if (invariantPositionDeclared(loweredVertex)) {
             return loweredVertex;
         }
-        java.util.regex.Matcher directives = LEADING_DIRECTIVE_PATTERN.matcher(loweredVertex);
-        int insertAt = 0;
-        while (directives.find()) {
-            insertAt = directives.end();
-        }
+        int insertAt = lastVersionOrExtensionDirectiveEnd(loweredVertex);
         return loweredVertex.substring(0, insertAt) + "invariant gl_Position;\n"
                 + loweredVertex.substring(insertAt);
+    }
+
+    // Exactly \\binvariant\\s+gl_Position\\s*;: the word boundary is the
+    // ASCII one (a non-ASCII neighbour is a boundary, a letter, digit or
+    // underscore is not) and \\s is space, tab, newline, vertical tab,
+    // form feed or carriage return - a non-breaking-space gap never
+    // matched. A refused occurrence advances by one, so a declaration
+    // starting inside it is still found.
+    private static boolean invariantPositionDeclared(String source) {
+        for (int at = source.indexOf("invariant"); at >= 0;
+                at = source.indexOf("invariant", at + 1)) {
+            if (at > 0 && isAsciiWord(source.charAt(at - 1))) {
+                continue;
+            }
+            int i = at + "invariant".length();
+            if (i >= source.length() || !isRegexWhitespace(source.charAt(i))) {
+                continue;
+            }
+            while (i < source.length() && isRegexWhitespace(source.charAt(i))) {
+                i++;
+            }
+            if (!source.startsWith("gl_Position", i)) {
+                continue;
+            }
+            int j = i + "gl_Position".length();
+            while (j < source.length() && isRegexWhitespace(source.charAt(j))) {
+                j++;
+            }
+            if (j < source.length() && source.charAt(j) == ';') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Exactly the end of the last (?m)^[ \\t]*#[ \\t]*(?:version|extension)
+    // \\b[^\\n]*\\n match, or 0 when none matches. A candidate word only
+    // counts when walking back from it crosses nothing but spaces and tabs,
+    // then the '#', then nothing but spaces and tabs to the start of the
+    // source or a line terminator (newline, carriage return, NEL, LS or
+    // PS - the multiline anchor's set); a glued word (versionx) fails the
+    // ASCII boundary after it, and a directive line with no newline after
+    // it never matched. A candidate inside an earlier match's line ends
+    // at that same newline, so taking the last candidate end lands where
+    // the matcher's last match ended.
+    private static int lastVersionOrExtensionDirectiveEnd(String source) {
+        int insertAt = 0;
+        int versionAt = source.indexOf("version");
+        int extensionAt = source.indexOf("extension");
+        while (versionAt >= 0 || extensionAt >= 0) {
+            int at;
+            int wordLength;
+            if (extensionAt < 0 || (versionAt >= 0 && versionAt < extensionAt)) {
+                at = versionAt;
+                wordLength = "version".length();
+                versionAt = source.indexOf("version", at + 1);
+            } else {
+                at = extensionAt;
+                wordLength = "extension".length();
+                extensionAt = source.indexOf("extension", at + 1);
+            }
+            int after = at + wordLength;
+            if (after < source.length() && isAsciiWord(source.charAt(after))) {
+                continue;
+            }
+            int newline = source.indexOf('\n', after);
+            if (newline < 0) {
+                break;
+            }
+            int i = at - 1;
+            while (i >= 0 && (source.charAt(i) == ' ' || source.charAt(i) == '\t')) {
+                i--;
+            }
+            if (i < 0 || source.charAt(i) != '#') {
+                continue;
+            }
+            i--;
+            while (i >= 0 && (source.charAt(i) == ' ' || source.charAt(i) == '\t')) {
+                i--;
+            }
+            if (i >= 0 && !isLineTerminator(source.charAt(i))) {
+                continue;
+            }
+            insertAt = newline + 1;
+        }
+        return insertAt;
+    }
+
+    private static boolean isAsciiWord(char c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9');
+    }
+
+    private static boolean isRegexWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == 0x0B || c == '\f' || c == '\r';
+    }
+
+    private static boolean isLineTerminator(char c) {
+        return c == '\n' || c == '\r' || c == 0x85 || c == 0x2028 || c == 0x2029;
     }
 
     private static boolean spirvHasDiscardOp(int[] words) {
