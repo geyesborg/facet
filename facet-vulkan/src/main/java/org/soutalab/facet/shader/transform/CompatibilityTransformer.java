@@ -90,15 +90,40 @@ public class CompatibilityTransformer {
         if (!fragment.contains("skyhole")) {
             return fragment;
         }
-        // Neutralize each skyhole factor in turn: rgb scale, alpha mix, sky color term.
-        Object[][] neutralizations = {
-            {CLOUD_RGB_SKYHOLE, "VolumetricClouds.rgb *= 1.0;"},
-            {CLOUD_ALPHA_SKYHOLE, "VolumetricClouds.a = mix(VolumetricClouds.a, 1.0, 0.0);"},
-            {SKY_COLOR_SKYHOLE, "isSky ? 0.0 : 0.0"},
-        };
+        // Neutralize each skyhole factor in turn: rgb scale, alpha mix, sky
+        // color term. The cloud patterns both start with the literal
+        // "VolumetricClouds" and the sky-color pattern starts with "isSky",
+        // so no match can begin before that anchor's first occurrence: a
+        // fragment mentioning skyhole without an anchor skips that regex
+        // scan entirely, and with one the matcher only scans from the anchor
+        // onward instead of replaceAll scanning and copying the whole
+        // fragment even when nothing matches. The patterns hold no boundary
+        // anchors or lookaround, so the region cannot change a ruling, and
+        // a fragment no pattern matches comes back as the same instance.
         String patched = fragment;
-        for (Object[] step : neutralizations) {
-            patched = ((Pattern) step[0]).matcher(patched).replaceAll((String) step[1]);
+        int cloudsAt = patched.indexOf("VolumetricClouds");
+        if (cloudsAt >= 0) {
+            Matcher rgbMatcher = CLOUD_RGB_SKYHOLE.matcher(patched);
+            rgbMatcher.region(cloudsAt, patched.length());
+            if (rgbMatcher.find()) {
+                patched = replaceFromFoundMatch(rgbMatcher, patched,
+                    "VolumetricClouds.rgb *= 1.0;");
+                cloudsAt = patched.indexOf("VolumetricClouds");
+            }
+            Matcher alphaMatcher = CLOUD_ALPHA_SKYHOLE.matcher(patched);
+            alphaMatcher.region(cloudsAt, patched.length());
+            if (alphaMatcher.find()) {
+                patched = replaceFromFoundMatch(alphaMatcher, patched,
+                    "VolumetricClouds.a = mix(VolumetricClouds.a, 1.0, 0.0);");
+            }
+        }
+        int skyAt = patched.indexOf("isSky");
+        if (skyAt >= 0) {
+            Matcher skyMatcher = SKY_COLOR_SKYHOLE.matcher(patched);
+            skyMatcher.region(skyAt, patched.length());
+            if (skyMatcher.find()) {
+                patched = replaceFromFoundMatch(skyMatcher, patched, "isSky ? 0.0 : 0.0");
+            }
         }
         return patched;
     }
