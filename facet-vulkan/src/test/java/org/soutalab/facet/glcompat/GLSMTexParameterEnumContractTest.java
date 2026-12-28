@@ -3,6 +3,7 @@ package org.soutalab.facet.glcompat;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.glcompat.dsa.DSAARB;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,6 +33,17 @@ class GLSMTexParameterEnumContractTest {
     private static final int GL_CLAMP_TO_EDGE = 0x812F;
     private static final int BOGUS = 0x1234;
 
+    /**
+     * Refusals record GL_INVALID_ENUM in the executor's single process-wide
+     * error flag. Drain it after every test so the recorded error cannot
+     * leak into whichever test runs next and fail its GL_NO_ERROR check;
+     * class order differs between CI legs, so the leak only showed on one.
+     */
+    @AfterEach
+    void drainRecordedError() {
+        DirectGlExecutor.EXECUTOR.getError();
+    }
+
     @Test
     void undefinedFilterAndWrapValuesLeaveTheParameterUnchanged() {
         GLSMTextures.glActiveTexture(GL_TEXTURE0);
@@ -48,6 +60,8 @@ class GLSMTexParameterEnumContractTest {
             GLSMTextures.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST_MIPMAP_LINEAR);
             GLSMTextures.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, BOGUS);
             GLSMTextures.glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, BOGUS);
+            assertEquals(0x0500, DirectGlExecutor.EXECUTOR.getError(),
+                    "the refusals record GL_INVALID_ENUM");
 
             assertEquals(GL_LINEAR, GLSMTextures.glGetTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER));
             assertEquals(GL_NEAREST, GLSMTextures.glGetTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER));
@@ -108,6 +122,9 @@ class GLSMTexParameterEnumContractTest {
             GLStateManager.glTextureParameterIiv(tex, GL_TEXTURE_WRAP_R, new int[]{BOGUS});
             assertEquals(GL_REPEAT, dsa.getTexParameteri(tex, GL_TEXTURE_3D, GL_TEXTURE_WRAP_R),
                     "vector DSA Iiv route recorded an undefined wrap mode");
+
+            assertEquals(0x0500, DirectGlExecutor.EXECUTOR.getError(),
+                    "the DSA refusals record GL_INVALID_ENUM");
 
             // Defined values still land on every route, legacy GL_CLAMP included.
             GLStateManager.glTextureParameteriv(tex, GL_TEXTURE_WRAP_R, new int[]{GL_CLAMP});
