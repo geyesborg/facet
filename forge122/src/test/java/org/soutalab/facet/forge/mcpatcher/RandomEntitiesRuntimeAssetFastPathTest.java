@@ -201,6 +201,233 @@ class RandomEntitiesRuntimeAssetFastPathTest {
     }
 
     @Test
+    void concurrentReloadNeverPairsTheNewIndexWithTheOldPacksAsset() throws Exception {
+        // install()/clear() clear the caches before publishing the new
+        // index, so a lock-free probe that read the new index can never
+        // obtain the previous pack's varied asset or cached miss. Both
+        // packs vary the SAME zombie texture, through different roots, so
+        // their answers are disjoint exact variants
+        // (mcpatcher/mob/zombie/zombie_N.png vs
+        // optifine/mob/zombie/zombie_N.png): a stale pairing is visible
+        // as the other pack's variant (or the base texture from a stale
+        // cached miss), never as a legitimate answer. The source-order
+        // pin in assetCacheCachedMissProbeIsLockFree is the deterministic
+        // guard; this race checks the behaviour around it.
+        MobPackScanner.Index packA = pack(
+                "assets/minecraft/mcpatcher/mob/zombie/zombie_2.png",
+                "assets/minecraft/mcpatcher/mob/zombie/zombie_3.png");
+        MobPackScanner.Index packB = pack(
+                "assets/minecraft/optifine/mob/zombie/zombie_2.png",
+                "assets/minecraft/optifine/mob/zombie/zombie_3.png");
+
+        // Racers whose seed picks a numbered variant under both packs, so
+        // every epoch has one exact expected answer per racer.
+        int racers = 4;
+        EntityZombie[] entities = new EntityZombie[racers];
+        ResourceLocation[] expectedA = new ResourceLocation[racers];
+        ResourceLocation[] expectedB = new ResourceLocation[racers];
+        int found = 0;
+        for (int id = 500; found < racers; id++) {
+            int seed = RandomEntitySeed.fromEntityId(id);
+            ResourceLocation a = expected(packA, ZOMBIE, seed);
+            ResourceLocation b = expected(packB, ZOMBIE, seed);
+            if (a.equals(ZOMBIE) || b.equals(ZOMBIE) || a.equals(b)) {
+                continue;
+            }
+            assertTrue(a.getPath().startsWith("mcpatcher/mob/zombie/zombie_"),
+                    "pack A variant path, got " + a);
+            assertTrue(b.getPath().startsWith("optifine/mob/zombie/zombie_"),
+                    "pack B variant path, got " + b);
+            entities[found] = zombie(id);
+            expectedA[found] = a;
+            expectedB[found] = b;
+            found++;
+        }
+
+        int epochs = 40;
+        int cleanPerRacerPerEpoch = 25;
+        java.util.concurrent.atomic.AtomicInteger epoch =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicBoolean installing =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        // Clean exact assertions counted per racer per epoch, so one
+        // racer delayed after caching a stale entry cannot be covered
+        // by the others satisfying a shared count before the next
+        // install clears the cache ahead of its readback.
+        java.util.concurrent.atomic.AtomicIntegerArray cleanByEpochAndRacer =
+                new java.util.concurrent.atomic.AtomicIntegerArray((epochs + 1) * racers);
+        java.util.concurrent.atomic.AtomicInteger observedInstalling =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicBoolean stop =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.CountDownLatch ready =
+                new java.util.concurrent.CountDownLatch(racers);
+        java.util.concurrent.CountDownLatch start =
+                new java.util.concurrent.CountDownLatch(1);
+
+        RandomEntitiesRuntime.install(packA);
+        for (int i = 0; i < racers; i++) {
+            assertEquals(expectedA[i], RandomEntitiesRuntime.resolve(entities[i], ZOMBIE),
+                    "seed pack A's varied asset for racer " + i);
+        }
+
+        Thread[] threads = new Thread[racers];
+        Throwable installerFailure = null;
+        try {
+            for (int i = 0; i < racers; i++) {
+                int racer = i;
+                threads[i] = new Thread(() -> {
+                    try {
+                        ready.countDown();
+                        start.await();
+                        while (!stop.get()) {
+                            int epochBefore = epoch.get();
+                            boolean installingBefore = installing.get();
+                            if (installingBefore) {
+                                observedInstalling.incrementAndGet();
+                            }
+                            ResourceLocation answer =
+                                    RandomEntitiesRuntime.resolve(entities[racer], ZOMBIE);
+                            int epochAfter = epoch.get();
+                            boolean installingAfter = installing.get();
+                            if (installingBefore || installingAfter || epochBefore != epochAfter) {
+                                // This resolve may have overlapped an install;
+                                // either pack's answer is legitimate for it.
+                                // A stale entry it may have cached is caught
+                                // by the exact assertions in the clean epoch
+                                // after. (The flag observation alone does not
+                                // prove the resolve itself overlapped the
+                                // install, so no overlap claim rests on it:
+                                // the deterministic guard is the source-order
+                                // pin in assetCacheCachedMissProbeIsLockFree.)
+                                continue;
+                            }
+                            // No install overlapped this resolve, so the
+                            // answer must be exactly the active epoch pack's
+                            // variant for this racer.
+                            ResourceLocation expected =
+                                    epochBefore % 2 == 0 ? expectedA[racer] : expectedB[racer];
+                            if (!expected.equals(answer)) {
+                                throw new AssertionError("epoch " + epochBefore
+                                        + " racer " + racer + " expected " + expected
+                                        + " but got " + answer);
+                            }
+                            cleanByEpochAndRacer.incrementAndGet(epochBefore * racers + racer);
+                        }
+                    } catch (Throwable t) {
+                        failure.compareAndSet(null, t);
+                        stop.set(true);
+                    }
+                }, "re-asset-reload-racer-" + i);
+                threads[i].start();
+            }
+            assertTrue(ready.await(10, java.util.concurrent.TimeUnit.SECONDS),
+                    "racer threads must start");
+            start.countDown();
+
+            // Alternate packs. The installing flag is published BEFORE the
+            // epoch changes and cleared only after the install, so a racer
+            // that reads the new epoch with the flag down is resolving
+            // against the already-installed pack, never the previous one.
+            // The installer waits until a racer has observed the flag (the
+            // racers are live inside the bracket; the deterministic overlap
+            // guard is the source-order pin, not this observation) and
+            // until EVERY racer has completed cleanPerRacerPerEpoch exact
+            // assertions in the new epoch, so a stale entry any racer
+            // cached during the reload is read back by that same racer
+            // before the next install clears it. Neither wait can pass
+            // vacuously.
+            for (int next = 1; next <= epochs && failure.get() == null; next++) {
+                int observedBefore = observedInstalling.get();
+                installing.set(true);
+                epoch.set(next);
+                long deadline = System.nanoTime()
+                        + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+                while (observedInstalling.get() == observedBefore && failure.get() == null) {
+                    assertTrue(System.nanoTime() < deadline,
+                            "racers must observe the installing flag in epoch " + next);
+                    Thread.yield();
+                }
+                RandomEntitiesRuntime.install(next % 2 == 0 ? packA : packB);
+                installing.set(false);
+                deadline = System.nanoTime()
+                        + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+                boolean everyRacerClean = false;
+                while (!everyRacerClean && failure.get() == null) {
+                    assertTrue(System.nanoTime() < deadline,
+                            "every racer must complete clean assertions in epoch " + next);
+                    everyRacerClean = true;
+                    for (int racer = 0; racer < racers; racer++) {
+                        if (cleanByEpochAndRacer.get(next * racers + racer)
+                                < cleanPerRacerPerEpoch) {
+                            everyRacerClean = false;
+                            break;
+                        }
+                    }
+                    if (!everyRacerClean) {
+                        Thread.yield();
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            installerFailure = t;
+        } finally {
+            // Whatever failed above (a deadline assertion, a racer
+            // failure, an interrupt), no non-daemon racer is left
+            // running and the installing flag never stays set: stop
+            // and release every started racer and join it before the
+            // failure is rethrown.
+            stop.set(true);
+            start.countDown();
+            installing.set(false);
+            for (Thread thread : threads) {
+                if (thread == null) {
+                    continue;
+                }
+                try {
+                    thread.join(10_000);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    if (installerFailure == null) {
+                        installerFailure = interrupted;
+                    }
+                }
+            }
+        }
+        if (installerFailure != null) {
+            throw new AssertionError("concurrent reload installer failed", installerFailure);
+        }
+        for (Thread thread : threads) {
+            assertFalse(thread.isAlive(), "racer thread must finish: " + thread.getName());
+        }
+        if (failure.get() != null) {
+            throw new AssertionError("concurrent reload racer failed", failure.get());
+        }
+        assertTrue(observedInstalling.get() >= epochs,
+                "racers observed the installing flag in every epoch, got "
+                        + observedInstalling.get());
+        for (int next = 1; next <= epochs; next++) {
+            for (int racer = 0; racer < racers; racer++) {
+                assertTrue(cleanByEpochAndRacer.get(next * racers + racer)
+                                >= cleanPerRacerPerEpoch,
+                        "epoch " + next + " racer " + racer + " clean assertions "
+                                + cleanByEpochAndRacer.get(next * racers + racer));
+            }
+        }
+
+        // Final pack (epoch 40, pack A) answers exactly, with no
+        // old-pack asset or cached miss surviving.
+        for (int i = 0; i < racers; i++) {
+            assertEquals(expectedA[i], RandomEntitiesRuntime.resolve(entities[i], ZOMBIE),
+                    "final pack answer for racer " + i);
+        }
+        assertSame(PIG, RandomEntitiesRuntime.resolve(entities[0], PIG),
+                "pig is unvaried in both packs");
+    }
+
+    @Test
     void unvariedTextureResolveDoesNotAllocatePerCall() throws IOException {
         java.lang.management.ThreadMXBean threads = java.lang.management.ManagementFactory.getThreadMXBean();
         Assumptions.assumeTrue(threads instanceof com.sun.management.ThreadMXBean,
@@ -274,19 +501,38 @@ class RandomEntitiesRuntimeAssetFastPathTest {
     }
 
     @Test
-    void assetCacheIsProbedOncePerResolve() throws IOException {
+    void assetCacheCachedMissProbeIsLockFree() throws IOException {
         // Structural pin (labelled as such): the cached-miss answer is a
-        // sentinel, so resolve needs one ASSET_CACHE get, not containsKey+get
-        // under the lock on every per-entity call. Behavioural pins above
-        // cover the answers; this pins the probe count the answers rely on.
+        // sentinel in a concurrent map, so resolve returns the unvaried
+        // texture from one lock-free get instead of entering LOCK for a
+        // containsKey+get on every per-entity call. Behavioural pins above
+        // cover the answers, including reinstall dropping them; this pins
+        // the probe shape those answers rely on.
         String source = java.nio.file.Files.readString(findRepoFile(
                 "forge122/src/main/java/org/soutalab/facet/forge/mcpatcher/RandomEntitiesRuntime.java",
                 "src/main/java/org/soutalab/facet/forge/mcpatcher/RandomEntitiesRuntime.java"));
         assertFalse(source.contains("ASSET_CACHE.containsKey"),
                 "resolve must not double-probe ASSET_CACHE");
-        assertEquals(1, source.split("ASSET_CACHE\\.get\\(", -1).length - 1,
-                "exactly one ASSET_CACHE get seat");
+        assertTrue(source.contains("ConcurrentHashMap<ResourceLocation, MobPackScanner.MobAsset> ASSET_CACHE"),
+                "ASSET_CACHE is concurrent so the cached-miss probe needs no lock");
         assertTrue(source.contains("NO_ASSET"), "cached misses are the NO_ASSET sentinel");
+        // Publication order: install()/clear() clear ASSET_CACHE before
+        // assigning mobIndex, so a probe that read the new index can never
+        // pair it with the previous pack's cached asset or cached miss.
+        for (String method : new String[] {"public static void clear()",
+                "public static void install("}) {
+            int at = source.indexOf(method);
+            assertTrue(at >= 0, method + " must exist");
+            int clear = source.indexOf("ASSET_CACHE.clear();", at);
+            int publish = source.indexOf("mobIndex =", at);
+            assertTrue(clear >= 0 && publish > clear,
+                    method + " clears ASSET_CACHE before publishing mobIndex");
+        }
+        int resolve = source.indexOf("public static ResourceLocation resolve");
+        int probe = source.indexOf("ASSET_CACHE.get(baseTexture)", resolve);
+        int lock = source.indexOf("synchronized (LOCK)", resolve);
+        assertTrue(probe >= 0 && probe < lock,
+                "the cached-miss probe runs before LOCK is entered");
     }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
