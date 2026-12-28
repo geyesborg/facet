@@ -169,6 +169,20 @@ public final class GLSMTextures {
     // ---- cleanroom helpers (q-1353): bind / image-unit / sampler / server-state plumbing ----
 
     /**
+     * The unit save/restore helpers must return to: the same authority
+     * texenv/texgen derive from. In single-table mode the manager route
+     * moves only RenderStateTable's unit, leaving the GLSM context unit
+     * stale, so saving the context unit and restoring through
+     * glActiveTexture overwrote the table with the stale value and the
+     * next texenv/bind landed on the wrong unit.
+     */
+    private static int authoritativeActiveTextureUnit() {
+        return org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE
+                ? org.soutalab.facet.vulkan.lane2.RenderStateTable.current().activeTextureUnit()
+                : getActiveTextureUnit();
+    }
+
+    /**
      * Active-unit switch kept out of any display list being recorded: pause,
      * switch to {@code unit}, run {@code seat}, restore the saved unit and
      * resume. The multi-texture EXT spelling deliberately does not use this:
@@ -176,7 +190,7 @@ public final class GLSMTextures {
      */
     private static void runWithPausedTextureUnit(int unit, Runnable seat) {
         final CommandRecorder paused = DisplayListManager.pauseRecording();
-        final int saved = getActiveTextureUnit();
+        final int saved = authoritativeActiveTextureUnit();
         try {
             glActiveTexture(GL13.GL_TEXTURE0 + unit);
             seat.run();
@@ -189,7 +203,7 @@ public final class GLSMTextures {
     /** Value-returning twin of {@link #runWithPausedTextureUnit}. */
     private static int readWithPausedTextureUnit(int unit, java.util.function.IntSupplier seat) {
         final CommandRecorder paused = DisplayListManager.pauseRecording();
-        final int saved = getActiveTextureUnit();
+        final int saved = authoritativeActiveTextureUnit();
         try {
             glActiveTexture(GL13.GL_TEXTURE0 + unit);
             return seat.getAsInt();
@@ -1228,7 +1242,7 @@ public final class GLSMTextures {
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordBindMultiTextureEXT(texunit, target, texture));
         if (mode == RecordMode.COMPILE) return;
         if (isValidTextureUnit(texunit - GL13.GL_TEXTURE0, texunit, "glBindMultiTextureEXT")) {
-            final int saved = getActiveTextureUnit();
+            final int saved = authoritativeActiveTextureUnit();
             glActiveTexture(texunit);
             glBindTexture(target, texture);
             glActiveTexture(GL13.GL_TEXTURE0 + saved);

@@ -12,6 +12,7 @@ import java.nio.IntBuffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL14;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
@@ -642,6 +643,65 @@ final class GLSMTexEnvGenRefusalErrorContractTest {
                 nativeEnv.parameter(unit, GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB,
                         savedNativeCombine[unit]);
             }
+            GLSMTextures.glActiveTexture(GL13.GL_TEXTURE0 + savedTableUnit);
+            GLStateManager.ctx().activeTextureUnit.setValue(savedCtxUnit);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
+
+    @Test
+    void pausedUnitHelpersRestoreTheTableUnitNotTheStaleContextUnit() {
+        // Single-table mode: the manager route moves only the table
+        // unit, so table=1 with context=0 is the normal state. The
+        // paused-unit helpers saved the context unit and restored
+        // through glActiveTexture, writing the stale 0 back over the
+        // table: after glBindTextureUnit / glBindMultiTextureEXT / a
+        // non-2D server-state query on unit 2, texenv and binds landed
+        // on unit 0 instead of the unit 1 the caller left active.
+        var table = org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+        assumeTrue(org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE,
+                "the table owns the unit only in single-table mode");
+        int savedTableUnit = table.activeTextureUnit();
+        int savedCtxUnit = GLStateManager.getActiveTextureUnit();
+        boolean savedBypass = GLStateManager.BYPASS_CACHE;
+        var unit2 = GLStateManager.ctx().textures.getTextureUnitBindings(2);
+        int savedBinding = unit2.getBinding();
+        int savedTarget = unit2.getTarget();
+        try {
+            GLStateManager.BYPASS_CACHE = false;
+            DirectGlExecutor.EXECUTOR.getError();
+
+            table.setActiveTextureUnit(1);
+            GLStateManager.ctx().activeTextureUnit.setValue(0);
+            GLSMTextures.glBindTextureUnit(2, 0);
+            assertEquals(1, table.activeTextureUnit(),
+                    "glBindTextureUnit restores the table unit, not the stale context unit");
+            assertEquals(1, GLStateManager.getActiveTextureUnit(),
+                    "the restore also heals the context unit to the table unit");
+
+            table.setActiveTextureUnit(1);
+            GLStateManager.ctx().activeTextureUnit.setValue(0);
+            GLSMTextures.glBindMultiTextureEXT(GL13.GL_TEXTURE2, GL11.GL_TEXTURE_2D, 0);
+            assertEquals(1, table.activeTextureUnit(),
+                    "glBindMultiTextureEXT restores the table unit");
+
+            // Non-2D slot forces the paused-unit read path.
+            unit2.setBinding(savedBinding, GL12.GL_TEXTURE_3D);
+            table.setActiveTextureUnit(1);
+            GLStateManager.ctx().activeTextureUnit.setValue(0);
+            GLSMTextures.getBoundTextureForServerState(2);
+            assertEquals(1, table.activeTextureUnit(),
+                    "the server-state query restores the table unit");
+
+            // Invalid units are refused before any save/switch/restore.
+            GLSMTextures.glBindTextureUnit(99, 0);
+            GLSMTextures.glBindMultiTextureEXT(BAD, GL11.GL_TEXTURE_2D, 0);
+            assertEquals(1, table.activeTextureUnit(),
+                    "a refused unit moves neither table nor context");
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+        } finally {
+            unit2.setBinding(savedBinding, savedTarget);
+            GLStateManager.BYPASS_CACHE = savedBypass;
             GLSMTextures.glActiveTexture(GL13.GL_TEXTURE0 + savedTableUnit);
             GLStateManager.ctx().activeTextureUnit.setValue(savedCtxUnit);
             DirectGlExecutor.EXECUTOR.getError();
