@@ -9,6 +9,7 @@ package org.soutalab.facet.glcompat.dsa;
  */
 
 
+import org.soutalab.facet.glcompat.GLSMFramebuffer;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.lwjgl.opengl.GL11;
 
@@ -80,7 +81,9 @@ public class DSAARB extends DSAUnsupported {
 
     @Override
     public void drawBuffers(int framebuffer, IntBuffer buffers) {
-        EXECUTOR.namedFramebufferDrawBuffers(framebuffer, buffers);
+        // Through the GLSM seat, so an undefined or duplicated buffer
+        // is refused with its GL error instead of reaching the executor.
+        GLSMFramebuffer.glNamedFramebufferDrawBuffers(framebuffer, buffers);
     }
 
     @Override
