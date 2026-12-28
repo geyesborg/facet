@@ -339,27 +339,62 @@ public class ProfileSet {
 	}
 
 	private static String canonicalNumericSpelling(StringOption option, String value) {
-		if (option.getAllowedValues().contains(value)) {
+		List<String> allowedValues = option.getAllowedValues();
+		if (allowedValues.contains(value)) {
 			return value;
 		}
-		BigDecimal numeric;
-		try {
-			numeric = new BigDecimal(value);
-		} catch (NumberFormatException notNumeric) {
+		// The old reading built a BigDecimal for the value and one for
+		// every allowed spelling, per profile entry, just to compare
+		// numeric equality. An ASCII decimal token is scanned in place
+		// instead: its first/last significant digit and that digit's
+		// decimal weight decide equality against each allowed spelling
+		// scanned the same way, so the common spelling builds no
+		// BigDecimal at all. A token the scan does not rule on --
+		// BigDecimal also reads non-ASCII decimal digits, and refuses
+		// a scale outside int range -- keeps the BigDecimal reading
+		// whole, so those rulings resolve exactly as before.
+		long[] key = new long[8];
+		int valueState = scanNumeric(value, key);
+		if (valueState == NUMERIC_INVALID) {
 			return value;
 		}
+		boolean valueFallback = valueState == NUMERIC_FALLBACK;
+		long valueFlags = key[0];
+		long valueFirst = key[1];
+		long valueSigLen = key[2];
+		long valueWeight = key[3];
+		long valueIntStart = key[4];
+		long valueIntLen = key[5];
+		long valueFracStart = key[6];
+		boolean valueNegative = value.startsWith("-");
+		BigDecimal numeric = null;
 		String match = null;
-		for (String allowed : option.getAllowedValues()) {
-			BigDecimal allowedNumeric;
-			try {
-				allowedNumeric = new BigDecimal(allowed);
-			} catch (NumberFormatException notNumeric) {
+		for (int index = 0; index < allowedValues.size(); index++) {
+			String allowed = allowedValues.get(index);
+			int state = valueFallback ? NUMERIC_FALLBACK : scanNumeric(allowed, key);
+			boolean equal;
+			if (state == NUMERIC_INVALID) {
 				continue;
+			} else if (state == NUMERIC_FALLBACK) {
+				if (numeric == null) {
+					try {
+						numeric = new BigDecimal(value);
+					} catch (NumberFormatException notNumeric) {
+						return value;
+					}
+				}
+				try {
+					equal = numeric.compareTo(new BigDecimal(allowed)) == 0;
+				} catch (NumberFormatException notNumeric) {
+					continue;
+				}
+			} else {
+				equal = sameNumeric(value, valueFlags, valueFirst, valueSigLen, valueWeight,
+						valueIntStart, valueIntLen, valueFracStart, allowed, key);
 			}
 			// BigDecimal reads -0 as 0; the sign of a zero define is the
 			// pack's to spell, so only same-signed spellings canonicalise.
-			if (numeric.compareTo(allowedNumeric) == 0
-					&& value.startsWith("-") == allowed.startsWith("-")) {
+			if (equal && valueNegative == allowed.startsWith("-")) {
 				if (match != null && !match.equals(allowed)) {
 					return value;
 				}
@@ -367,6 +402,147 @@ public class ProfileSet {
 			}
 		}
 		return match != null ? match : value;
+	}
+
+	private static final int NUMERIC_INVALID = 0;
+	private static final int NUMERIC_OK = 1;
+	private static final int NUMERIC_FALLBACK = 2;
+
+	// Scans one ASCII decimal token in place, the grammar BigDecimal
+	// reads: an optional sign, integer and/or fraction digits with an
+	// optional point, and an optional exponent. The key holds
+	// [0] flags (1 zero, 2 negative), [1] the first significant digit's
+	// index in the digit sequence (integer digits then fraction
+	// digits), [2] the significant digit count, [3] the first
+	// significant digit's decimal weight, [4] the integer digit start,
+	// [5] the integer digit count, [6] the fraction digit start and
+	// [7] the fraction digit count. A non-ASCII character or a scale
+	// (fraction digits - exponent) outside int range is not ruled on
+	// here: NUMERIC_FALLBACK keeps the BigDecimal reading for it.
+	private static int scanNumeric(String s, long[] key) {
+		int length = s.length();
+		int i = 0;
+		boolean negative = false;
+		if (i < length && (s.charAt(i) == '-' || s.charAt(i) == '+')) {
+			negative = s.charAt(i) == '-';
+			i++;
+		}
+		int intStart = i;
+		int first = -1;
+		int last = -1;
+		while (i < length && isAsciiDigit(s.charAt(i))) {
+			if (s.charAt(i) != '0') {
+				if (first < 0) {
+					first = i - intStart;
+				}
+				last = i - intStart;
+			}
+			i++;
+		}
+		int intLen = i - intStart;
+		int fracStart = i;
+		int fracLen = 0;
+		if (i < length && s.charAt(i) == '.') {
+			i++;
+			fracStart = i;
+			while (i < length && isAsciiDigit(s.charAt(i))) {
+				if (s.charAt(i) != '0') {
+					if (first < 0) {
+						first = intLen + (i - fracStart);
+					}
+					last = intLen + (i - fracStart);
+				}
+				i++;
+			}
+			fracLen = i - fracStart;
+		}
+		if (intLen + fracLen == 0) {
+			return i < length && s.charAt(i) > 0x7f ? NUMERIC_FALLBACK : NUMERIC_INVALID;
+		}
+		long exponent = 0;
+		if (i < length && (s.charAt(i) == 'e' || s.charAt(i) == 'E')) {
+			i++;
+			boolean exponentNegative = false;
+			if (i < length && (s.charAt(i) == '-' || s.charAt(i) == '+')) {
+				exponentNegative = s.charAt(i) == '-';
+				i++;
+			}
+			int exponentStart = i;
+			while (i < length && isAsciiDigit(s.charAt(i))) {
+				exponent = exponent * 10 + (s.charAt(i) - '0');
+				if (exponent > 10_000_000_000L) {
+					return NUMERIC_FALLBACK;
+				}
+				i++;
+			}
+			if (i == exponentStart) {
+				return i < length && s.charAt(i) > 0x7f ? NUMERIC_FALLBACK : NUMERIC_INVALID;
+			}
+			if (exponentNegative) {
+				exponent = -exponent;
+			}
+		}
+		if (i != length) {
+			return s.charAt(i) > 0x7f ? NUMERIC_FALLBACK : NUMERIC_INVALID;
+		}
+		if (exponent > fracLen + 2147483648L || exponent < fracLen - 2147483647L) {
+			return NUMERIC_FALLBACK;
+		}
+		key[4] = intStart;
+		key[5] = intLen;
+		key[6] = fracStart;
+		key[7] = fracLen;
+		if (first < 0) {
+			key[0] = 1 | (negative ? 2 : 0);
+			key[1] = 0;
+			key[2] = 0;
+			key[3] = 0;
+		} else {
+			key[0] = negative ? 2 : 0;
+			key[1] = first;
+			key[2] = last - first + 1;
+			key[3] = (intLen - 1L - first) + exponent;
+		}
+		return NUMERIC_OK;
+	}
+
+	private static boolean isAsciiDigit(char c) {
+		return c >= '0' && c <= '9';
+	}
+
+	// Numeric equality of two scanned tokens: zero equals zero at any
+	// scale, otherwise the sign, the first significant digit's weight
+	// and the significant digits themselves must all agree, which is
+	// exactly BigDecimal.compareTo == 0 for ASCII decimal tokens.
+	private static boolean sameNumeric(String a, long aFlags, long aFirst, long aSigLen,
+			long aWeight, long aIntStart, long aIntLen, long aFracStart, String b, long[] bKey) {
+		boolean aZero = (aFlags & 1) != 0;
+		boolean bZero = (bKey[0] & 1) != 0;
+		if (aZero || bZero) {
+			return aZero && bZero;
+		}
+		if ((aFlags & 2) != (bKey[0] & 2)) {
+			return false;
+		}
+		if (aWeight != bKey[3] || aSigLen != bKey[2]) {
+			return false;
+		}
+		int aPos = aFirst < aIntLen ? (int) (aIntStart + aFirst)
+				: (int) (aFracStart + (aFirst - aIntLen));
+		int bPos = bKey[1] < bKey[5] ? (int) (bKey[4] + bKey[1])
+				: (int) (bKey[6] + (bKey[1] - bKey[5]));
+		for (int p = 0; p < aSigLen; p++) {
+			if (a.charAt(aPos) == '.') {
+				aPos++;
+			}
+			if (b.charAt(bPos) == '.') {
+				bPos++;
+			}
+			if (a.charAt(aPos++) != b.charAt(bPos++)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	// Fixed ASCII words recognised in any ASCII case. equalsIgnoreCase and
