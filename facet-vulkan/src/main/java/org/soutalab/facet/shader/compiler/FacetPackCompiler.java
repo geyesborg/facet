@@ -4393,13 +4393,6 @@ public final class FacetPackCompiler {
         return i + 1;
     }
 
-    private static int skipRegexWhitespace(String text, int i) {
-        while (i < text.length() && isRegexWhitespace(text.charAt(i))) {
-            i++;
-        }
-        return i;
-    }
-
     /** The regex {@code \s} set: space, tab, newline, VT, FF, CR. */
     private static boolean isRegexWhitespace(char c) {
         return c == ' ' || c == '\t' || c == '\n' || c == 0x0B || c == '\f' || c == '\r';
