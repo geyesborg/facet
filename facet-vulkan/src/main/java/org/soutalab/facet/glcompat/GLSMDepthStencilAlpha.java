@@ -146,8 +146,11 @@ public final class GLSMDepthStencilAlpha {
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || mask != ctx().depthState.isMaskEnabled()) {
             if (caching) mod(ctx().depthState).setMaskEnabled(mask);
-            EXECUTOR.depthMask(mask);
         }
+        // Publish the requested mask even when the GLSM cache already matches: a raw
+        // direct-capture call can arrive inside a Lane 3 excursion whose tracker seeded
+        // an older register value, and the excursion exit publishes that tracker.
+        EXECUTOR.depthMask(mask);
     }
 
     public static void glClearDepth(double depth) {

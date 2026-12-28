@@ -206,14 +206,46 @@ final class DirectGlCaptureQueryAnswerContractTest {
         assertEquals(0, DirectGlCaptureEntry.getInteger(GL_DEPTH_WRITEMASK));
         DirectGlCaptureEntry.noteDepthMask(true);
         assertEquals(1, DirectGlCaptureEntry.getInteger(GL_DEPTH_WRITEMASK));
+        org.soutalab.facet.vulkan.FacetBackend previousBackend =
+                org.soutalab.facet.vulkan.FacetBackends.current();
+        boolean[] backendMask = {true};
+        org.soutalab.facet.vulkan.FacetBackends.install(
+                new org.soutalab.facet.vulkan.FacetBackend() {
+                    @Override
+                    public String getName() {
+                        return "depth-mask-contract";
+                    }
+
+                    @Override
+                    public void updateTimings() {
+                    }
+
+                    @Override
+                    public String getTransferQueueDebugString() {
+                        return "";
+                    }
+
+                    @Override
+                    public void delete() {
+                    }
+
+                    @Override
+                    public void setDepthMask(boolean mask) {
+                        backendMask[0] = mask;
+                    }
+                });
         try {
             dispatch("glDepthMask", 0L);
             assertEquals(0, DirectGlCaptureEntry.getInteger(GL_DEPTH_WRITEMASK),
                     "raw glDepthMask must feed the query fallback record");
+            assertTrue(!backendMask[0], "raw glDepthMask must mirror the backend");
             dispatch("glDepthMask", 1L);
             assertEquals(1, DirectGlCaptureEntry.getInteger(GL_DEPTH_WRITEMASK));
+            assertTrue(backendMask[0], "raw glDepthMask must mirror the backend");
         } catch (Exception e) {
             throw new AssertionError(e);
+        } finally {
+            org.soutalab.facet.vulkan.FacetBackends.install(previousBackend);
         }
 
         DirectGlCaptureEntry.setCapability(GL_COLOR_LOGIC_OP, true);
