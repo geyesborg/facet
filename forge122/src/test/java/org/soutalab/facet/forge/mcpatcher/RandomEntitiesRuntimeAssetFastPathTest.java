@@ -204,45 +204,109 @@ class RandomEntitiesRuntimeAssetFastPathTest {
     void concurrentReloadNeverPairsTheNewIndexWithTheOldPacksAsset() throws Exception {
         // install()/clear() clear the caches before publishing the new
         // index, so a lock-free probe that read the new index can never
-        // obtain the previous pack's varied asset or cached miss. Race
-        // resolvers against alternating installs: zombie is varied only
-        // by the first pack and pig only by the second, so every answer
-        // must be the base texture or that texture's own variant, and
-        // once the final install has returned and the racers have joined,
-        // answers are exactly the final pack's.
-        MobPackScanner.Index zombiePack = zombiePack();
-        MobPackScanner.Index pigPack = pack(
-                "assets/minecraft/mcpatcher/mob/pig/pig_2.png",
-                "assets/minecraft/mcpatcher/mob/pig/pig_3.png");
-        RandomEntitiesRuntime.install(zombiePack);
-        EntityZombie entity = zombie(5);
-        assertSame(PIG, RandomEntitiesRuntime.resolve(entity, PIG),
-                "seed the cached miss the reload must not pair with the pig pack");
-        assertNotEquals(ZOMBIE, RandomEntitiesRuntime.resolve(entity, ZOMBIE),
-                "seed the varied asset the reload must not pair with the pig pack");
+        // obtain the previous pack's varied asset or cached miss. Both
+        // packs vary the SAME zombie texture, through different roots, so
+        // their answers are disjoint exact variants
+        // (mcpatcher/mob/zombie/zombie_N.png vs
+        // optifine/mob/zombie/zombie_N.png): a stale pairing is visible
+        // as the other pack's variant (or the base texture from a stale
+        // cached miss), never as a legitimate answer. The source-order
+        // pin in assetCacheCachedMissProbeIsLockFree is the deterministic
+        // guard; this race checks the behaviour around it.
+        MobPackScanner.Index packA = pack(
+                "assets/minecraft/mcpatcher/mob/zombie/zombie_2.png",
+                "assets/minecraft/mcpatcher/mob/zombie/zombie_3.png");
+        MobPackScanner.Index packB = pack(
+                "assets/minecraft/optifine/mob/zombie/zombie_2.png",
+                "assets/minecraft/optifine/mob/zombie/zombie_3.png");
 
+        // Racers whose seed picks a numbered variant under both packs, so
+        // every epoch has one exact expected answer per racer.
         int racers = 4;
-        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
-        java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+        EntityZombie[] entities = new EntityZombie[racers];
+        ResourceLocation[] expectedA = new ResourceLocation[racers];
+        ResourceLocation[] expectedB = new ResourceLocation[racers];
+        int found = 0;
+        for (int id = 500; found < racers; id++) {
+            int seed = RandomEntitySeed.fromEntityId(id);
+            ResourceLocation a = expected(packA, ZOMBIE, seed);
+            ResourceLocation b = expected(packB, ZOMBIE, seed);
+            if (a.equals(ZOMBIE) || b.equals(ZOMBIE) || a.equals(b)) {
+                continue;
+            }
+            assertTrue(a.getPath().startsWith("mcpatcher/mob/zombie/zombie_"),
+                    "pack A variant path, got " + a);
+            assertTrue(b.getPath().startsWith("optifine/mob/zombie/zombie_"),
+                    "pack B variant path, got " + b);
+            entities[found] = zombie(id);
+            expectedA[found] = a;
+            expectedB[found] = b;
+            found++;
+        }
+
+        int epochs = 40;
+        int cleanPerEpoch = racers * 25;
+        java.util.concurrent.atomic.AtomicInteger epoch =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicBoolean installing =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicIntegerArray cleanByEpoch =
+                new java.util.concurrent.atomic.AtomicIntegerArray(epochs + 1);
+        java.util.concurrent.atomic.AtomicInteger overlapped =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger observedInstalling =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicBoolean stop =
+                new java.util.concurrent.atomic.AtomicBoolean();
         java.util.concurrent.atomic.AtomicReference<Throwable> failure =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.CountDownLatch ready =
+                new java.util.concurrent.CountDownLatch(racers);
+        java.util.concurrent.CountDownLatch start =
+                new java.util.concurrent.CountDownLatch(1);
+
+        RandomEntitiesRuntime.install(packA);
+        for (int i = 0; i < racers; i++) {
+            assertEquals(expectedA[i], RandomEntitiesRuntime.resolve(entities[i], ZOMBIE),
+                    "seed pack A's varied asset for racer " + i);
+        }
+
         Thread[] threads = new Thread[racers];
         for (int i = 0; i < racers; i++) {
-            EntityZombie racerEntity = zombie(500 + i);
+            int racer = i;
             threads[i] = new Thread(() -> {
                 try {
+                    ready.countDown();
                     start.await();
                     while (!stop.get()) {
-                        ResourceLocation zombie = RandomEntitiesRuntime.resolve(racerEntity, ZOMBIE);
-                        if (!zombie.equals(ZOMBIE)
-                                && !zombie.getPath().startsWith("textures/entity/zombie/zombie_")) {
-                            throw new AssertionError("zombie answered with " + zombie);
+                        int epochBefore = epoch.get();
+                        boolean installingBefore = installing.get();
+                        if (installingBefore) {
+                            observedInstalling.incrementAndGet();
                         }
-                        ResourceLocation pig = RandomEntitiesRuntime.resolve(racerEntity, PIG);
-                        if (!pig.equals(PIG)
-                                && !pig.getPath().startsWith("textures/entity/pig/pig_")) {
-                            throw new AssertionError("pig answered with " + pig);
+                        ResourceLocation answer =
+                                RandomEntitiesRuntime.resolve(entities[racer], ZOMBIE);
+                        int epochAfter = epoch.get();
+                        boolean installingAfter = installing.get();
+                        if (installingBefore || installingAfter || epochBefore != epochAfter) {
+                            // This resolve overlapped an install; either
+                            // pack's answer is legitimate for it. A stale
+                            // entry it may have cached is caught by the
+                            // exact assertions in the clean epoch after.
+                            overlapped.incrementAndGet();
+                            continue;
                         }
+                        // No install overlapped this resolve, so the
+                        // answer must be exactly the active epoch pack's
+                        // variant for this racer.
+                        ResourceLocation expected =
+                                epochBefore % 2 == 0 ? expectedA[racer] : expectedB[racer];
+                        if (!expected.equals(answer)) {
+                            throw new AssertionError("epoch " + epochBefore
+                                    + " racer " + racer + " expected " + expected
+                                    + " but got " + answer);
+                        }
+                        cleanByEpoch.incrementAndGet(epochBefore);
                     }
                 } catch (Throwable t) {
                     failure.compareAndSet(null, t);
@@ -251,11 +315,38 @@ class RandomEntitiesRuntimeAssetFastPathTest {
             }, "re-asset-reload-racer-" + i);
             threads[i].start();
         }
+        assertTrue(ready.await(10, java.util.concurrent.TimeUnit.SECONDS),
+                "racer threads must start");
         start.countDown();
-        for (int round = 0; round < 200 && failure.get() == null; round++) {
-            RandomEntitiesRuntime.install(round % 2 == 0 ? pigPack : zombiePack);
+
+        // Alternate packs. Each install is bracketed by the installing
+        // flag, and the installer waits until racers have both observed
+        // the flag (so resolves really overlap the reload) and completed
+        // cleanPerEpoch exact assertions in the new epoch (so a stale
+        // entry cached during the reload is read back before the next
+        // install clears it). Neither wait can pass vacuously.
+        for (int next = 1; next <= epochs && failure.get() == null; next++) {
+            int observedBefore = observedInstalling.get();
+            epoch.set(next);
+            installing.set(true);
+            long deadline = System.nanoTime()
+                    + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            while (observedInstalling.get() == observedBefore && failure.get() == null) {
+                assertTrue(System.nanoTime() < deadline,
+                        "racers must observe the installing flag in epoch " + next);
+                Thread.yield();
+            }
+            RandomEntitiesRuntime.install(next % 2 == 0 ? packA : packB);
+            installing.set(false);
+            deadline = System.nanoTime()
+                    + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            while (cleanByEpoch.get(next) < cleanPerEpoch && failure.get() == null) {
+                assertTrue(System.nanoTime() < deadline,
+                        "racers must complete clean assertions in epoch " + next
+                                + ", got " + cleanByEpoch.get(next));
+                Thread.yield();
+            }
         }
-        RandomEntitiesRuntime.install(pigPack);
         stop.set(true);
         for (Thread thread : threads) {
             thread.join(10_000);
@@ -264,12 +355,21 @@ class RandomEntitiesRuntimeAssetFastPathTest {
         if (failure.get() != null) {
             throw new AssertionError("concurrent reload racer failed", failure.get());
         }
+        assertTrue(overlapped.get() > 0,
+                "some resolves must overlap an install, got " + overlapped.get());
+        for (int next = 1; next <= epochs; next++) {
+            assertTrue(cleanByEpoch.get(next) >= cleanPerEpoch,
+                    "epoch " + next + " clean assertions " + cleanByEpoch.get(next));
+        }
 
-        int seed = RandomEntitySeed.fromEntityId(5);
-        assertSame(ZOMBIE, RandomEntitiesRuntime.resolve(entity, ZOMBIE),
-                "zombie is unvaried in the final pack, no old-pack asset survives");
-        assertEquals(expected(pigPack, PIG, seed), RandomEntitiesRuntime.resolve(entity, PIG),
-                "pig is varied in the final pack, no old-pack cached miss survives");
+        // Final pack (epoch 40, pack A) answers exactly, with no
+        // old-pack asset or cached miss surviving.
+        for (int i = 0; i < racers; i++) {
+            assertEquals(expectedA[i], RandomEntitiesRuntime.resolve(entities[i], ZOMBIE),
+                    "final pack answer for racer " + i);
+        }
+        assertSame(PIG, RandomEntitiesRuntime.resolve(entities[0], PIG),
+                "pig is unvaried in both packs");
     }
 
     @Test
