@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Field;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.util.Map;
@@ -82,6 +84,20 @@ final class DsaZeroVaobjRefusalContractTest {
         }
     }
 
+
+    // Direct native-order buffers: a heap buffer has no native address, so
+    // memAddress(heap) is a bogus small offset and a valid getter writing
+    // through it segfaults the JVM instead of answering.
+    private static IntBuffer directInt() {
+        return ByteBuffer.allocateDirect(Integer.BYTES)
+                .order(ByteOrder.nativeOrder()).asIntBuffer();
+    }
+
+    private static LongBuffer directLong() {
+        return ByteBuffer.allocateDirect(Long.BYTES)
+                .order(ByteOrder.nativeOrder()).asLongBuffer();
+    }
+
     private void assertRefused(String spelling) {
         assertEquals(GL11.GL_INVALID_OPERATION, DirectGlExecutor.EXECUTOR.getError(),
                 spelling + " on vaobj 0 records GL_INVALID_OPERATION");
@@ -122,7 +138,7 @@ final class DsaZeroVaobjRefusalContractTest {
             GLSMVertexInput.glVertexArrayVertexBuffer(0, 0, SENTINEL, 0L, 16);
             assertRefused("glVertexArrayVertexBuffer" + mode);
 
-            final IntBuffer params = IntBuffer.allocate(1);
+            final IntBuffer params = directInt();
             params.put(0, SENTINEL);
             GLSMVertexInput.glGetVertexArrayiv(0, GL_ELEMENT_ARRAY_BUFFER_BINDING,
                     MemoryUtil.memAddress(params));
@@ -137,7 +153,7 @@ final class DsaZeroVaobjRefusalContractTest {
             GLSMVertexInput.glGetVertexArrayiv(0, GL_ELEMENT_ARRAY_BUFFER_BINDING, 0L);
             assertRefused("glGetVertexArrayiv with no buffer" + mode);
 
-            final LongBuffer params64 = LongBuffer.allocate(1);
+            final LongBuffer params64 = directLong();
             params64.put(0, SENTINEL);
             GLSMVertexInput.glGetVertexArrayIndexed64iv(0, 15, GL_VERTEX_ATTRIB_ARRAY_ENABLED,
                     MemoryUtil.memAddress(params64));
@@ -170,7 +186,7 @@ final class DsaZeroVaobjRefusalContractTest {
         DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
         GLSMVertexInput.glEnableVertexArrayAttrib(0, 15);
         assertRefused("glEnableVertexArrayAttrib inside GL_COMPILE");
-        final IntBuffer params = IntBuffer.allocate(1);
+        final IntBuffer params = directInt();
         params.put(0, SENTINEL);
         GLSMVertexInput.glGetVertexArrayiv(0, GL_ELEMENT_ARRAY_BUFFER_BINDING,
                 MemoryUtil.memAddress(params));
@@ -202,7 +218,7 @@ final class DsaZeroVaobjRefusalContractTest {
         assertTrue(GLStateManager.ctx().vaos.isAttribEnabled(15),
                 "enabling location 15 through the DSA spelling lands");
 
-        final IntBuffer params = IntBuffer.allocate(1);
+        final IntBuffer params = directInt();
         params.put(0, SENTINEL);
         GLSMVertexInput.glGetVertexArrayIndexediv(bound, 15, GL_VERTEX_ATTRIB_ARRAY_ENABLED,
                 MemoryUtil.memAddress(params));
