@@ -60,11 +60,35 @@ public final class GLSMBlend {
         return BYPASS_CACHE || !caching;
     }
 
+    // GL clamps every glBlendColor / glClearColor component to [0, 1] before
+    // recording it, as it does the clear depth and alpha reference. The setters
+    // recorded the raw value, so GL_BLEND_COLOR / GL_COLOR_CLEAR_VALUE (and the
+    // Lane 2 ledgers) answered a colour no blend or clear ever used, and a NaN
+    // component -- which no clamp orders -- poisoned the recorded colour
+    // outright. Clamp once here so cache, executor/tracker and ledgers agree;
+    // a NaN in any component refuses the whole call with state standing (the
+    // glClearDepth/glAlphaFunc shape). Recording stays first with the raw
+    // values, so GL_COMPILE is silent and replay clamps/refuses again.
+    private static float clamp01(float value) {
+        return Math.max(0.0f, Math.min(1.0f, value));
+    }
+
+    private static boolean anyNaN(float red, float green, float blue, float alpha) {
+        return Float.isNaN(red) || Float.isNaN(green) || Float.isNaN(blue) || Float.isNaN(alpha);
+    }
+
     public static void glBlendColor(float red, float green, float blue, float alpha) {
         rejectExitCapture();
         if (compileOnly(() -> DisplayListManager.recordBlendColor(red, green, blue, alpha))) {
             return;
         }
+        if (anyNaN(red, green, blue, alpha)) {
+            return;
+        }
+        red = clamp01(red);
+        green = clamp01(green);
+        blue = clamp01(blue);
+        alpha = clamp01(alpha);
         final boolean caching = isCachingEnabled();
         if (bypassCache(caching) || red != ctx().blendState.getBlendColorR() || green != ctx().blendState.getBlendColorG() || blue != ctx().blendState.getBlendColorB() || alpha != ctx().blendState.getBlendColorA()) {
             beforeUncapturedStateChange();
@@ -222,6 +246,13 @@ public final class GLSMBlend {
         if (compileOnly(() -> DisplayListManager.recordClearColor(red, green, blue, alpha))) {
             return;
         }
+        if (anyNaN(red, green, blue, alpha)) {
+            return;
+        }
+        red = clamp01(red);
+        green = clamp01(green);
+        blue = clamp01(blue);
+        alpha = clamp01(alpha);
         org.soutalab.facet.vulkan.FramebufferClearState.current().clearColor(red, green, blue, alpha);
         final boolean caching = isCachingEnabled();
         if (bypassCache(caching) || red != ctx().clearColor.getRed() || green != ctx().clearColor.getGreen() || blue != ctx().clearColor.getBlue() || alpha != ctx().clearColor.getAlpha()) {

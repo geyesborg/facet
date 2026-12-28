@@ -134,7 +134,16 @@ public final class FramebufferClearState {
     }
 
     public void clearColor(float red, float green, float blue, float alpha) {
-        this.red = red; this.green = green; this.blue = blue; this.alpha = alpha;
+        // The latch clamps like the GLSM setter (GL clamps glClearColor to
+        // [0, 1], as the executor already clamps its clearDepth ledger write): the
+        // executor mirror and attrib restores reach this seat directly, and
+        // a NaN component refuses the whole write (no version bump) so the
+        // latch never diverges from GL_COLOR_CLEAR_VALUE.
+        if (Float.isNaN(red) || Float.isNaN(green) || Float.isNaN(blue) || Float.isNaN(alpha)) return;
+        this.red = Math.max(0.0f, Math.min(1.0f, red));
+        this.green = Math.max(0.0f, Math.min(1.0f, green));
+        this.blue = Math.max(0.0f, Math.min(1.0f, blue));
+        this.alpha = Math.max(0.0f, Math.min(1.0f, alpha));
         this.version++;
     }
 
