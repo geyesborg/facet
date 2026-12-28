@@ -3,6 +3,7 @@ package org.soutalab.facet.forge.terrain;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 
+import java.util.ArrayDeque;
 import java.util.Iterator;
 
 /**
@@ -20,7 +21,10 @@ import java.util.Iterator;
  * counted. Slices with no holds stay cached for reuse, bounded by
  * {@link #MAX_UNREFERENCED_SLICES} / {@link #MAX_UNREFERENCED_COLUMNS} with
  * least-recently-used eviction (the redesign verdict's bound against reference-count
- * leaks pinning the cache open); a held slice is never evicted.
+ * leaks pinning the cache open); a held slice is never evicted. Evicted, detached,
+ * or replaced slices that carry neither a cache entry nor any hold are reset and
+ * pooled up to {@link #MAX_POOLED_SLICES}, so a later miss reuses the slice and
+ * its palette/light/backing capacities instead of allocating fresh arrays.
  * <p>
  * Invalidation never mutates a slice: it detaches the entry from the map, so holders
  * keep their consistent snapshot and only future lookups miss. The driver invalidates
@@ -37,9 +41,15 @@ import java.util.Iterator;
 final class RawSectionCache {
     static final int MAX_UNREFERENCED_SLICES = 1024;
     static final int MAX_UNREFERENCED_COLUMNS = 256;
+    static final int MAX_POOLED_SLICES = 256;
 
     private final int maxUnreferencedSlices;
     private final int maxUnreferencedColumns;
+    private final int maxPooledSlices;
+    // Unreferenced, uncached slices whose captured arrays can be reused by a later
+    // miss instead of allocating a fresh ClonedSectionSlice (and its palette/light/
+    // backing arrays) while flying. LIFO keeps recently used buffers warm.
+    private final ArrayDeque<ClonedSectionSlice> sectionPool = new ArrayDeque<>();
     // Primitive-keyed linked tables: every neighbourhood build probes these per
     // section/column (27 + 9 lookups), and the boxed access-order LinkedHashMaps
     // boxed the packed long key on each probe, install and detach. The LRU order
@@ -53,13 +63,23 @@ final class RawSectionCache {
             new Long2ObjectLinkedOpenHashMap<>(64);
 
     RawSectionCache() {
-        this(MAX_UNREFERENCED_SLICES, MAX_UNREFERENCED_COLUMNS);
+        this(MAX_UNREFERENCED_SLICES, MAX_UNREFERENCED_COLUMNS, MAX_POOLED_SLICES);
     }
 
-    /** Test seam: the production bounds, shrunk so eviction is exercisable without a thousand slices. */
+    /**
+     * Test seam: the production bounds, shrunk so eviction is exercisable without a
+     * thousand slices; the reuse-pool bound shrinks with the shrunken cache bound.
+     */
     RawSectionCache(int maxUnreferencedSlices, int maxUnreferencedColumns) {
+        this(maxUnreferencedSlices, maxUnreferencedColumns,
+                Math.min(MAX_POOLED_SLICES, Math.max(0, maxUnreferencedSlices)));
+    }
+
+    /** Test seam with an explicit reuse-pool bound. */
+    RawSectionCache(int maxUnreferencedSlices, int maxUnreferencedColumns, int maxPooledSlices) {
         this.maxUnreferencedSlices = maxUnreferencedSlices;
         this.maxUnreferencedColumns = maxUnreferencedColumns;
+        this.maxPooledSlices = Math.max(0, maxPooledSlices);
     }
     private int unreferencedSlices;
     private int unreferencedColumns;
@@ -71,6 +91,8 @@ final class RawSectionCache {
     private long installs;
     private long evictions;
     private long invalidations;
+    /** Bumped by clear(): slices from an older session must not enter the pool. */
+    private long generation;
 
     /** The cache's own section packing; driver-side callers convert their keys to coordinates first. */
     static long packSection(int x, int y, int z) {
@@ -85,6 +107,31 @@ final class RawSectionCache {
     // ------------------------------------------------------------------
     // Lookup / install / release
     // ------------------------------------------------------------------
+
+    /**
+     * Hands out a slice for a cache miss: a reset slice from the bounded reuse pool
+     * when one is available, otherwise a fresh slice. The caller owns it until it is
+     * installed or recycled back through {@link #recycleUnusedSection}.
+     */
+    synchronized ClonedSectionSlice acquireSection() {
+        ClonedSectionSlice slice = sectionPool.pollLast();
+        if (slice == null) {
+            slice = new ClonedSectionSlice();
+        } else {
+            slice.pooled = false;
+            slice.reset();
+        }
+        slice.cacheGeneration = generation;
+        return slice;
+    }
+
+    /**
+     * Returns an acquired slice that was never installed (a declined capture) to
+     * the reuse pool; guarded like every recycle against held or cached slices.
+     */
+    synchronized void recycleUnusedSection(ClonedSectionSlice slice) {
+        recycleSection(slice);
+    }
 
     /**
      * Returns the cached slice for the key with a hold already taken, or {@code null}
@@ -143,6 +190,14 @@ final class RawSectionCache {
      * being findable).
      */
     synchronized void installSection(long key, ClonedSectionSlice slice) {
+        if (slice.pooled) {
+            sectionPool.remove(slice);
+            slice.pooled = false;
+        }
+        slice.cacheGeneration = generation;
+        // A manually built slice may not have gone through capture/buffer paths;
+        // mark it so a later detach resets every field before pooling.
+        slice.markDirty();
         ClonedSectionSlice previous = sections.putAndMoveToLast(key, slice);
         if (previous != null && previous != slice) {
             detachEntry(previous);
@@ -170,9 +225,13 @@ final class RawSectionCache {
         if (slice == null || slice.refs <= 0) {
             return;
         }
-        if (--slice.refs == 0 && slice.inCache) {
-            unreferencedSlices++;
-            trimSections();
+        if (--slice.refs == 0) {
+            if (slice.inCache) {
+                unreferencedSlices++;
+                trimSections();
+            } else {
+                recycleSection(slice);
+            }
         }
     }
 
@@ -276,6 +335,10 @@ final class RawSectionCache {
         }
         sections.clear();
         columns.clear();
+        sectionPool.clear();
+        // Any slice acquired, installed, or detached-held before this clear is
+        // from the retired session and must not repopulate the pool on release.
+        generation++;
         unreferencedSlices = 0;
         unreferencedColumns = 0;
     }
@@ -303,8 +366,30 @@ final class RawSectionCache {
             slice.inCache = false;
             if (slice.refs == 0) {
                 unreferencedSlices--;
+                recycleSection(slice);
             }
         }
+    }
+
+    /**
+     * Pools a slice only when no cache entry and no consumer hold references it.
+     * The reset moves reusable buffers behind the private scratch fields and puts
+     * every published field back to its fresh-instance value.
+     */
+    private void recycleSection(ClonedSectionSlice slice) {
+        if (slice == null || slice.inCache || slice.refs != 0
+                || slice.pooled || slice.cacheGeneration != generation) {
+            return;
+        }
+        if (maxPooledSlices <= 0 || sectionPool.size() >= maxPooledSlices) {
+            return;
+        }
+        // Force the clear even if the slice still claims to be pristine: external
+        // field writes are not allowed to survive into the next capture.
+        slice.markDirty();
+        slice.reset();
+        slice.pooled = true;
+        sectionPool.addLast(slice);
     }
 
     private void detachEntry(ClonedColumnSlice slice) {
@@ -329,6 +414,7 @@ final class RawSectionCache {
                 slice.inCache = false;
                 unreferencedSlices--;
                 evictions++;
+                recycleSection(slice);
             }
         }
     }
@@ -388,5 +474,9 @@ final class RawSectionCache {
 
     synchronized int unreferencedColumns() {
         return unreferencedColumns;
+    }
+
+    synchronized int pooledSections() {
+        return sectionPool.size();
     }
 }

@@ -1,5 +1,6 @@
 package org.soutalab.facet.forge.terrain;
 
+import net.minecraft.init.Blocks;
 import net.minecraft.init.Bootstrap;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -8,6 +9,7 @@ import org.soutalab.facet.vulkan.TestInstances;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -184,6 +186,151 @@ class RawSectionCacheContractTest {
         assertNotNull(cache.lookupSection(keys[4], null, 0L), "the newest survive");
         assertSame(held, cache.lookupSection(heldKey, null, 0L),
                 "a held slice is never evicted, however old");
+    }
+
+    @Test
+    void evictedUnreferencedSliceIsPooledResetAndReused() {
+        RawSectionCache cache = new RawSectionCache(1, 1, 1);
+        long key0 = RawSectionCache.packSection(10, 0, 0);
+        ClonedSectionSlice first = slice(null, 7L);
+        first.storagePresent = true;
+        first.storageNonEmpty = true;
+        first.bitsPerEntry = 4;
+        first.backingLongs = new long[] {1L, 2L};
+        first.backingLength = 2;
+        first.paletteStates[0] = Blocks.AIR.getDefaultState();
+        first.paletteDenseIds[0] = 9;
+        first.paletteDynamic[0] = true;
+        first.paletteLive[0] = true;
+        first.hasLive = true;
+        first.paletteLength = 5;
+        first.skyLight = new byte[ClonedSectionSlice.LIGHT_BYTES];
+        first.blockLight = new byte[ClonedSectionSlice.LIGHT_BYTES];
+        cache.installSection(key0, first);
+        cache.releaseSection(first);
+        assertEquals(1, cache.unreferencedSections());
+        assertEquals(0, cache.pooledSections(),
+                "an unreferenced slice still held by the cache is not pooled");
+
+        long key1 = RawSectionCache.packSection(11, 0, 0);
+        ClonedSectionSlice second = slice(null, 7L);
+        cache.installSection(key1, second);
+        cache.releaseSection(second);
+
+        assertFalse(first.inCache);
+        assertEquals(0, first.refs);
+        assertEquals(1, cache.pooledSections(), "LRU eviction returns the eldest slice to the pool");
+        assertEquals(0, first.epoch);
+        assertNull(first.table);
+        assertFalse(first.storagePresent);
+        assertFalse(first.storageNonEmpty);
+        assertEquals(0, first.bitsPerEntry);
+        assertEquals(0, first.backingLength);
+        assertNull(first.backingLongs);
+        assertEquals(0, first.paletteLength);
+        assertFalse(first.hasLive);
+        assertNull(first.skyLight);
+        assertNull(first.blockLight);
+        for (int i = 0; i < 256; i++) {
+            assertNull(first.paletteStates[i], "palette states reset to null at " + i);
+            assertEquals(0, first.paletteDenseIds[i]);
+            assertFalse(first.paletteDynamic[i]);
+            assertFalse(first.paletteLive[i]);
+        }
+
+        ClonedSectionSlice acquired = cache.acquireSection();
+        assertSame(first, acquired, "the next cache miss acquires the recycled slice");
+        assertEquals(0, cache.pooledSections());
+        assertNotNull(acquired.paletteStates, "the pooled slice keeps its palette arrays");
+        assertNotNull(acquired.paletteDenseIds);
+        assertNotNull(acquired.paletteDynamic);
+        assertNotNull(acquired.paletteLive);
+
+        cache.recycleUnusedSection(acquired);
+        assertEquals(1, cache.pooledSections(), "a declined capture can return its slice");
+        assertSame(acquired, cache.acquireSection(),
+                "the recycled declined slice is handed out again");
+        assertEquals(0, cache.pooledSections());
+    }
+
+    @Test
+    void heldAndStillCachedSlicesAreNeverPooled() {
+        RawSectionCache cache = new RawSectionCache(4, 2, 4);
+
+        long heldKey = RawSectionCache.packSection(20, 0, 0);
+        ClonedSectionSlice held = slice(null, 3L);
+        cache.installSection(heldKey, held);
+        cache.invalidateSection(heldKey);
+        assertEquals(0, cache.pooledSections(), "a detached slice with a live hold is not pooled");
+        ClonedSectionSlice firstAcquire = cache.acquireSection();
+        assertNotSame(held, firstAcquire, "a held slice is never handed out from the pool");
+        assertEquals(1, held.refs, "the holder's count is untouched");
+        assertEquals(3L, held.epoch, "a held slice is not reset while its holder reads it");
+        assertNull(cache.lookupSection(heldKey, null, 3L));
+
+        long cachedKey = RawSectionCache.packSection(21, 0, 0);
+        ClonedSectionSlice cached = slice(null, 5L);
+        cache.installSection(cachedKey, cached);
+        cache.releaseSection(cached);
+        assertEquals(0, cache.pooledSections(),
+                "an unreferenced slice that is still cached is not pooled");
+        ClonedSectionSlice secondAcquire = cache.acquireSection();
+        assertNotSame(cached, secondAcquire, "a cached slice is never handed out from the pool");
+        assertNotSame(held, secondAcquire);
+
+        cache.releaseSection(held);
+        assertEquals(1, cache.pooledSections(),
+                "only the last hold release makes a detached slice poolable");
+        ClonedSectionSlice pooled = cache.acquireSection();
+        assertSame(held, pooled, "the released slice is the one reused");
+    }
+
+    @Test
+    void poolIsBoundedAndClearedByClear() {
+        RawSectionCache cache = new RawSectionCache(4, 2, 1);
+        long keyA = RawSectionCache.packSection(30, 0, 0);
+        ClonedSectionSlice a = slice(null, 0L);
+        cache.installSection(keyA, a);
+        cache.releaseSection(a);
+        cache.invalidateSection(keyA);
+        assertEquals(1, cache.pooledSections());
+
+        long keyB = RawSectionCache.packSection(31, 0, 0);
+        ClonedSectionSlice b = slice(null, 0L);
+        cache.installSection(keyB, b);
+        cache.releaseSection(b);
+        cache.invalidateSection(keyB);
+        assertEquals(1, cache.pooledSections(), "the pool bound holds");
+
+        ClonedSectionSlice acquired = cache.acquireSection();
+        assertSame(a, acquired);
+        assertNotSame(b, acquired, "a slice over the pool bound is dropped, not pooled");
+        assertEquals(0, cache.pooledSections());
+
+        long keyC = RawSectionCache.packSection(32, 0, 0);
+        ClonedSectionSlice c = slice(null, 1L);
+        cache.installSection(keyC, c);
+        cache.releaseSection(c);
+        cache.invalidateSection(keyC);
+        assertEquals(1, cache.pooledSections());
+
+        long heldKey = RawSectionCache.packSection(33, 0, 0);
+        ClonedSectionSlice held = slice(null, 2L);
+        cache.installSection(heldKey, held);
+        long detachedKey = RawSectionCache.packSection(34, 0, 0);
+        ClonedSectionSlice detachedHeld = slice(null, 3L);
+        cache.installSection(detachedKey, detachedHeld);
+        cache.invalidateSection(detachedKey);
+        assertEquals(1, detachedHeld.refs, "detached but still held before clear");
+        cache.clear();
+        assertEquals(0, cache.pooledSections(), "clear() empties the reuse pool");
+        ClonedSectionSlice afterClear = cache.acquireSection();
+        assertNotSame(c, afterClear, "a cleared pooled slice is not handed out");
+
+        cache.releaseSection(held);
+        cache.releaseSection(detachedHeld);
+        assertEquals(0, cache.pooledSections(),
+                "neither a cached nor a detached-held slice repopulates the pool after clear()");
     }
 
     @Test
