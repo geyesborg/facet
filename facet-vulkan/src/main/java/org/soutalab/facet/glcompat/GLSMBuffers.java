@@ -157,6 +157,9 @@ public final class GLSMBuffers {
         // The raw/capture query owners read these shared records, so every bind
         // route (GLSM, hint, capture) has to land in them together with the context.
         GlsmBufferState.current().bind(target, buffer);
+        if (target == GL31.GL_UNIFORM_BUFFER || target == GL43.GL_SHADER_STORAGE_BUFFER) {
+            trackIndexedBufferBinding(ctx(), target, 0, buffer);
+        }
         if (target == GL15.GL_ARRAY_BUFFER) NativeGeometryBuffer.bindId(buffer);
         if (target == GL21.GL_PIXEL_UNPACK_BUFFER) PixelUnpackState.current().pixelUnpackBuffer(buffer);
         if (target == GL21.GL_PIXEL_PACK_BUFFER) {

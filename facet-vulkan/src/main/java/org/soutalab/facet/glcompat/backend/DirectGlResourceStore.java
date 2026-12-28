@@ -2050,6 +2050,15 @@ final class DirectGlResourceStore {
         } else {
             this.boundBuffers.put(target, buffer);
         }
+        if (target == 0x8A11 || target == 0x90D2) { // GL_UNIFORM_BUFFER / GL_SHADER_STORAGE_BUFFER
+            long indexZero = indexedKey(target, 0);
+            if (buffer == 0) {
+                this.boundIndexedBuffers.remove(indexZero);
+            } else {
+                this.boundIndexedBuffers.put(indexZero, buffer);
+            }
+            this.boundIndexedRanges.remove(indexZero);
+        }
         if (target == GL_ELEMENT_ARRAY_BUFFER) {
             DirectGlRecords.VertexArray vao = this.shell.drawAssembler.currentVertexArray();
             int previous = vao.elementBuffer;

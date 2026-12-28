@@ -1680,7 +1680,10 @@ public final class DirectGlStateTracker {
             case 0x0C02 -> this.shell.framebufferController.readBuffer(); // GL_READ_BUFFER
             case 0x8919 -> this.shell.resourceStore.boundSampler(this.shell.resourceStore.activeTextureUnit); // GL_SAMPLER_BINDING
             case 0x84E0 -> 0x84C0 + this.shell.resourceStore.activeTextureUnit; // GL_ACTIVE_TEXTURE
-            case 0x85B5 -> this.shell.drawAssembler.boundVertexArray; // GL_VERTEX_ARRAY_BINDING
+            case 0x85B5 -> { // GL_VERTEX_ARRAY_BINDING: the default VAO reports GL name 0
+                int bound = this.shell.drawAssembler.boundVertexArray;
+                yield bound == GLStateManager.ctx().defaultVAO ? 0 : bound;
+            }
             case 0x8CA6 -> this.shell.framebufferController.boundFramebufferId(0x8D40); // GL_FRAMEBUFFER_BINDING / GL_DRAW_FRAMEBUFFER_BINDING
             case 0x8CAA -> this.shell.framebufferController.boundFramebufferId(0x8CA8); // GL_READ_FRAMEBUFFER_BINDING
             case 0x8CA7 -> this.shell.framebufferController.boundRenderbuffer; // GL_RENDERBUFFER_BINDING

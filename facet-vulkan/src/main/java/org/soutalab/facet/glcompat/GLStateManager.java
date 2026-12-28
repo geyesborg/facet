@@ -3320,7 +3320,12 @@ public class GLStateManager {
     public static void glBindVertexBuffer(int bindingindex, int buffer, long offset, int stride) { EXECUTOR.bindVertexBuffer(bindingindex, buffer, offset, stride); }
     public static int glClientWaitSync(long sync, int flags, long timeout) { return EXECUTOR.clientWaitSync(sync, flags, timeout); }
     public static void glDeleteQueries(int id) { EXECUTOR.deleteQueries(id); }
-    public static void glDeleteRenderbuffers(int renderbuffer) { EXECUTOR.deleteRenderbuffers(renderbuffer); }
+    public static void glDeleteRenderbuffers(int renderbuffer) {
+        if (org.soutalab.facet.vulkan.GlsmClientArrayState.current().boundRenderbuffer() == renderbuffer) {
+            org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindRenderbuffer(0);
+        }
+        EXECUTOR.deleteRenderbuffers(renderbuffer);
+    }
     public static void glEndQuery(int target) { EXECUTOR.endQuery(target); }
     public static long glFenceSync(int condition, int flags) { return EXECUTOR.fenceSync(condition, flags); }
     public static String glGetObjectLabel(int identifier, int name, int bufSize) { return EXECUTOR.getObjectLabel(identifier, name); }
