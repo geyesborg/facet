@@ -7,6 +7,7 @@ import static org.soutalab.facet.forge.splash.cls.ClsExpression.truth;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.awt.image.RescaleOp;
 import java.io.IOException;
@@ -95,6 +96,7 @@ final class ClsScreen {
         final ClsExpression colour;
         final boolean explicitAlpha;
         final ClsExpression text;
+        final ClsExpression textScale;
         final ClsExpression shadow;
         final BufferedImage image;
         final ClsFont font;
@@ -113,6 +115,7 @@ final class ClsScreen {
             colour = expression(data, "colour", WHITE);
             explicitAlpha = explicitAlpha(property(data, "colour", ""));
             text = isText ? expression(data, "text", ClsExpression.literal("")) : null;
+            textScale = isText ? expression(data, "scale", ONE) : ONE;
             shadow = expression(data, "shadow", ALWAYS);
             String id = property(data, "image", isText ? ClsAssets.DEFAULT_FONT : "");
             image = isText ? null : assets.image(id);
@@ -863,9 +866,28 @@ final class ClsScreen {
             int y = coordinate(item.positionAnchor.y * screenH + dimension(item.position.y, env));
             if (item.text != null) {
                 String text = ClsExpression.string(value(item.text, env));
-                x -= coordinate(item.offsetAnchor.x * item.font.width(g, text));
-                y -= coordinate(item.offsetAnchor.y * ClsFont.HEIGHT);
-                item.font.draw(g, text, x, y, color, truth(value(item.shadow, env)));
+                double textScale = dimension(item.textScale, env);
+                // A non-positive scale cannot draw the documented
+                // glyphs (dimension already refuses non-finite
+                // values); refuse before touching the transform so
+                // later elements are unaffected.
+                if (textScale <= 0) {
+                    throw invalid("text scale must be a positive number");
+                }
+                x -= coordinate(item.offsetAnchor.x * item.font.width(g, text) * textScale);
+                y -= coordinate(item.offsetAnchor.y * ClsFont.HEIGHT * textScale);
+                if (textScale == 1) {
+                    item.font.draw(g, text, x, y, color, truth(value(item.shadow, env)));
+                } else {
+                    AffineTransform saved = g.getTransform();
+                    try {
+                        g.translate(x, y);
+                        g.scale(textScale, textScale);
+                        item.font.draw(g, text, 0, 0, color, truth(value(item.shadow, env)));
+                    } finally {
+                        g.setTransform(saved);
+                    }
+                }
             } else {
                 int w = coordinate(dimension(item.position.width, env));
                 int h = coordinate(dimension(item.position.height, env));
