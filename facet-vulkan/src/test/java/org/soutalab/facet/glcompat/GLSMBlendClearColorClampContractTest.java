@@ -90,16 +90,40 @@ final class GLSMBlendClearColorClampContractTest {
             assertArrayEquals(new float[] {1.0f, 0.0f, 0.5f, 1.0f},
                     query(GL14.GL_BLEND_COLOR), "NaN must not move the recorded blend colour");
 
-            // The latch seat itself, reached directly by the executor mirror
-            // and attrib restores.
-            long version = latch.version();
-            latch.clearColor(Float.NaN, 0.0f, 0.0f, 0.0f);
-            assertEquals(version, latch.version(), "a refused latch write bumps no version");
+            // The shared latch stays raw: glClearBufferfv stores its caller
+            // value there (float attachments clear unclamped, NaN included)
+            // and restores the glClearColor value after, so clamp/refusal
+            // must not live in the latch itself.
             latch.clearColor(2.5f, -0.5f, 0.5f, 1.5f);
             float[] latched = new float[4];
             latch.clearColor(latched);
+            assertArrayEquals(new float[] {2.5f, -0.5f, 0.5f, 1.5f}, latched,
+                    "the latch keeps a raw ClearBuffer value unclamped");
+            latch.clearColor(Float.NaN, 0.25f, 0.5f, 0.75f);
+            latch.clearColor(latched);
+            assertEquals(Float.NaN, latched[0], "the latch keeps a raw NaN ClearBuffer value");
+            assertEquals(0.25f, latched[1]);
+
+            // The executor state paths (attrib/GLStateManager restores bypass
+            // the GLSM setters) clamp/refuse instead, so tracker, ledger and
+            // latch agree with the recorded colours.
+            DirectGlExecutor.EXECUTOR.clearColor(2.5f, -0.5f, 0.5f, 1.5f);
+            latch.clearColor(latched);
             assertArrayEquals(new float[] {1.0f, 0.0f, 0.5f, 1.0f}, latched,
-                    "the latch clamps a direct write");
+                    "the executor clear-colour path clamps into the latch");
+            long version = latch.version();
+            DirectGlExecutor.EXECUTOR.clearColor(Float.NaN, 0.0f, 0.0f, 0.0f);
+            assertEquals(version, latch.version(),
+                    "a refused executor clear colour bumps no latch version");
+            latch.clearColor(latched);
+            assertArrayEquals(new float[] {1.0f, 0.0f, 0.5f, 1.0f}, latched,
+                    "a NaN executor clear colour leaves the latch standing");
+            DirectGlExecutor.EXECUTOR.blendColor(2.5f, -0.5f, 0.5f, 1.5f);
+            assertEquals(1.0f, raster.blendColorR(), "the executor blend path clamps the ledger");
+            assertEquals(0.0f, raster.blendColorG());
+            DirectGlExecutor.EXECUTOR.blendColor(0.0f, Float.NaN, 0.0f, 0.0f);
+            assertEquals(1.0f, raster.blendColorR(),
+                    "a NaN executor blend colour leaves the ledger standing");
 
             // Raw capture route: both spellings forward to the GLSM setters.
             var ctor = DirectGlCaptureEntry.class.getDeclaredConstructor();

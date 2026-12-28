@@ -203,11 +203,23 @@ public final class DirectGlExecutor {
     }
 
     public void blendColor(float red, float green, float blue, float alpha) {
-        this.runtime.stateTracker.blendColor(red, green, blue, alpha);
+        // Executor state path for glBlendColor (attrib/GLStateManager restores
+        // bypass the GLSM setter): GL clamps the recorded colour to [0, 1] and
+        // a NaN component refuses the whole call, so tracker and ledger agree
+        // with GL_BLEND_COLOR instead of one seat clamping alone.
+        if (Float.isNaN(red) || Float.isNaN(green) || Float.isNaN(blue) || Float.isNaN(alpha)) {
+            return;
+        }
+        float clampedRed = Math.max(0.0f, Math.min(1.0f, red));
+        float clampedGreen = Math.max(0.0f, Math.min(1.0f, green));
+        float clampedBlue = Math.max(0.0f, Math.min(1.0f, blue));
+        float clampedAlpha = Math.max(0.0f, Math.min(1.0f, alpha));
+        this.runtime.stateTracker.blendColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
         // Lane 2 ledger mirror (#1822), the stencilMask precedent below: attrib-stack
         // restores call the executor directly, bypassing the GLSM setters, and Lane 2's
         // group capture reads the colour from NativeRasterState alone.
-        org.soutalab.facet.vulkan.NativeRasterState.current().blendColor(red, green, blue, alpha);
+        org.soutalab.facet.vulkan.NativeRasterState.current()
+                .blendColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
     }
 
     public void depthFunc(int func) {
@@ -325,12 +337,26 @@ public final class DirectGlExecutor {
     }
 
     public void clearColor(float red, float green, float blue, float alpha) {
-        this.runtime.stateTracker.clearColor(red, green, blue, alpha);
+        // Executor state path for glClearColor (attrib/GLStateManager restores
+        // bypass the GLSM setter): GL clamps the recorded colour to [0, 1] and
+        // a NaN component refuses the whole call. The clamp/refusal lives here
+        // and in GLSMBlend, not in the shared latch: glClearBufferfv stores its
+        // raw caller value in that latch (float attachments clear unclamped),
+        // as the raw depth half already does through clearDepth below.
+        if (Float.isNaN(red) || Float.isNaN(green) || Float.isNaN(blue) || Float.isNaN(alpha)) {
+            return;
+        }
+        float clampedRed = Math.max(0.0f, Math.min(1.0f, red));
+        float clampedGreen = Math.max(0.0f, Math.min(1.0f, green));
+        float clampedBlue = Math.max(0.0f, Math.min(1.0f, blue));
+        float clampedAlpha = Math.max(0.0f, Math.min(1.0f, alpha));
+        this.runtime.stateTracker.clearColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
         // One GL clear-colour state, two ledgers: the Lane 3 tracker above and the
         // Lane 2 latch (FramebufferClearState) the queued/main clears snapshot.
         // Mirror here so every executor caller (GLSM setters, attrib restore)
         // keeps both in step, as glClearStencil already does (q-1162).
-        org.soutalab.facet.vulkan.FramebufferClearState.current().clearColor(red, green, blue, alpha);
+        org.soutalab.facet.vulkan.FramebufferClearState.current()
+                .clearColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
     }
 
     public void clearDepth(double depth) {
