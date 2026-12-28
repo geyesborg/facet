@@ -38,6 +38,12 @@ import java.util.Map;
  *       into table-index entries; the forge side swaps them into
  *       {@code MapColor}/{@code EnumDyeColor} at reload and restores
  *       the captured vanilla values on removal or failed reload.</li>
+ *   <li>{@code sheep.<name>} — the era sheep-wool colours (#2743),
+ *       parsed into dye-metadata entries beside {@code dye.*}; the
+ *       forge side swaps them into vanilla's separate fleece table
+ *       under the same reload contract. Sheep do not follow
+ *       {@code dye.*}: the era keys and defaults are separate.
+ *       {@code collar.*}/{@code text.*} stay unsupported.</li>
  *   <li>{@code lilypad} — the real OptiFine fixed hex colour for lily
  *       pads (round 23 F39, follow-up named in #2151), consumed at the
  *       existing block-colour seat, which the held/inventory item form
@@ -111,6 +117,7 @@ public final class CustomColors {
     // reload-time swap reads them once per install, never per frame.
     private Map<Integer, Integer> mapColors = Map.of();
     private Map<Integer, Integer> dyeColors = Map.of();
+    private Map<Integer, Integer> sheepColors = Map.of();
     private Integer sky;
     private Integer fog;
     private Integer lilypad;
@@ -178,6 +185,7 @@ public final class CustomColors {
         }
         out.mapColors = parseTableColors(props, "map", MAP_NAMES, MAP_ALIASES);
         out.dyeColors = parseTableColors(props, "dye", DYE_NAMES, DYE_ALIASES);
+        out.sheepColors = parseTableColors(props, "sheep", DYE_NAMES, DYE_ALIASES);
         out.sky = parseHex(value(props, "sky"));
         out.fog = parseHex(value(props, "fog"));
         out.lilypad = parseHex(value(props, "lilypad"));
@@ -808,6 +816,10 @@ public final class CustomColors {
             return tableIndex(key, 4, DYE_NAMES, DYE_ALIASES) >= 0
                     && parseHex(value) != null;
         }
+        if (startsWithAsciiIgnoreCase(key, "sheep.")) {
+            return tableIndex(key, 6, DYE_NAMES, DYE_ALIASES) >= 0
+                    && parseHex(value) != null;
+        }
         if (equalsAsciiIgnoreCase(key, "lilypad")) {
             return parseHex(value) != null;
         }
@@ -853,8 +865,14 @@ public final class CustomColors {
         return dyeColors;
     }
 
+    /** Pack {@code sheep.*} colours by dye metadata; empty when none ship. */
+    public Map<Integer, Integer> sheepColors() {
+        return sheepColors;
+    }
+
     public boolean isEmpty() {
         return channelEntries == 0 && mapColors.isEmpty() && dyeColors.isEmpty()
+                && sheepColors.isEmpty()
                 && sky == null && fog == null && lilypad == null;
     }
 }
