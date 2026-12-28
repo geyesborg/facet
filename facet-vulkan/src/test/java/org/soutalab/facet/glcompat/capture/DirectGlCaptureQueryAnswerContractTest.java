@@ -53,10 +53,21 @@ final class DirectGlCaptureQueryAnswerContractTest {
     private static final int GL_ALWAYS = GL11.GL_ALWAYS;
 
     private DirectGlCaptureEntry previousEntry;
+    private DirectGlCaptureEntry stub;
     private Thread savedHolder;
     private boolean savedBypass;
     private int savedActiveUnit;
     private int savedUnit0Texture;
+
+    private void dispatch(String name, long... callArgs) throws Exception {
+        var dispatch = DirectGlCaptureEntry.class.getDeclaredMethod(
+                "dispatchArgs", GlFn.class, long[].class);
+        dispatch.setAccessible(true);
+        long[] args = new long[16];
+        System.arraycopy(callArgs, 0, args, 0, callArgs.length);
+        dispatch.invoke(this.stub, DirectGlCaptureEntry.row(
+                DirectGlCaptureEntry.ids().get(name)), args);
+    }
 
     @BeforeEach
     void installEntryAndSnapshot() throws Exception {
@@ -73,7 +84,8 @@ final class DirectGlCaptureQueryAnswerContractTest {
         Field installed = DirectGlCaptureEntry.class.getDeclaredField("installed");
         installed.setAccessible(true);
         previousEntry = (DirectGlCaptureEntry) installed.get(null);
-        installed.set(null, ctor.newInstance());
+        this.stub = ctor.newInstance();
+        installed.set(null, this.stub);
     }
 
     @AfterEach
@@ -100,21 +112,23 @@ final class DirectGlCaptureQueryAnswerContractTest {
     }
 
     @Test
-    void textureParameterQueryAnswersBorderColorAndExactFloatValues() {
+    void textureParameterQueryAnswersBorderColorAndExactFloatValues() throws Exception {
         int texture = 616161;
         NativeTextureBindings.current().noteBoundTexture(GL_TEXTURE_2D, texture);
-        CaptureUploadContext.current().setTextureBorderColor(
-                texture, 0.25f, 0.5f, 0.75f, 1.0f, "contract");
-        CaptureUploadContext.current().setTextureParameterFloat(
-                texture, GL_TEXTURE_LOD_BIAS, -0.5f, "contract");
         ByteBuffer out = MemoryUtil.memAlloc(16);
         try {
             long address = MemoryUtil.memAddress(out);
+            MemoryUtil.memPutFloat(address, 0.25f);
+            MemoryUtil.memPutFloat(address + 4L, 0.5f);
+            MemoryUtil.memPutFloat(address + 8L, 0.75f);
+            MemoryUtil.memPutFloat(address + 12L, 1.0f);
+            dispatch("glTexParameterfv", GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, address);
+            CaptureUploadContext.current().setTextureParameterFloat(
+                    texture, GL_TEXTURE_LOD_BIAS, -0.5f, "contract");
             for (int i = 0; i < 4; i++) {
                 MemoryUtil.memPutFloat(address + (long) i * 4L, -777.0f);
             }
-            DirectGlCaptureEntry.getTexParameter(
-                    "glGetTexParameterfv", GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, address);
+            dispatch("glGetTexParameterfv", GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, address);
             assertEquals(0.25f, MemoryUtil.memGetFloat(address));
             assertEquals(0.5f, MemoryUtil.memGetFloat(address + 4L));
             assertEquals(0.75f, MemoryUtil.memGetFloat(address + 8L));
@@ -123,8 +137,7 @@ final class DirectGlCaptureQueryAnswerContractTest {
             for (int i = 0; i < 4; i++) {
                 MemoryUtil.memPutInt(address + (long) i * 4L, -777);
             }
-            DirectGlCaptureEntry.getTexParameter(
-                    "glGetTexParameteriv", GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, address);
+            dispatch("glGetTexParameteriv", GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, address);
             assertEquals((int) (0.25f * (double) Integer.MAX_VALUE), MemoryUtil.memGetInt(address));
             assertEquals((int) (0.5f * (double) Integer.MAX_VALUE), MemoryUtil.memGetInt(address + 4L));
             assertEquals((int) (0.75f * (double) Integer.MAX_VALUE), MemoryUtil.memGetInt(address + 8L));
@@ -165,6 +178,15 @@ final class DirectGlCaptureQueryAnswerContractTest {
         assertEquals(0, DirectGlCaptureEntry.getInteger(GL_DEPTH_WRITEMASK));
         DirectGlCaptureEntry.noteDepthMask(true);
         assertEquals(1, DirectGlCaptureEntry.getInteger(GL_DEPTH_WRITEMASK));
+        try {
+            dispatch("glDepthMask", 0L);
+            assertEquals(0, DirectGlCaptureEntry.getInteger(GL_DEPTH_WRITEMASK),
+                    "raw glDepthMask must feed the query fallback record");
+            dispatch("glDepthMask", 1L);
+            assertEquals(1, DirectGlCaptureEntry.getInteger(GL_DEPTH_WRITEMASK));
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
 
         DirectGlCaptureEntry.setCapability(GL_COLOR_LOGIC_OP, true);
         ByteBuffer out = MemoryUtil.memAlloc(4);

@@ -638,6 +638,23 @@ public final class FacetGllessHint {
         if (values == 0L) {
             return;
         }
+        if (pname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - the one four-component vector pname
+            if (floats) {
+                org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureBorderColorBound(target,
+                        org.lwjgl.system.MemoryUtil.memGetFloat(values),
+                        org.lwjgl.system.MemoryUtil.memGetFloat(values + 4L),
+                        org.lwjgl.system.MemoryUtil.memGetFloat(values + 8L),
+                        org.lwjgl.system.MemoryUtil.memGetFloat(values + 12L), "transformer");
+            } else {
+                org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureBorderColorBound(target,
+                        org.lwjgl.system.MemoryUtil.memGetInt(values) / (float) Integer.MAX_VALUE,
+                        org.lwjgl.system.MemoryUtil.memGetInt(values + 4L) / (float) Integer.MAX_VALUE,
+                        org.lwjgl.system.MemoryUtil.memGetInt(values + 8L) / (float) Integer.MAX_VALUE,
+                        org.lwjgl.system.MemoryUtil.memGetInt(values + 12L) / (float) Integer.MAX_VALUE,
+                        "transformer");
+            }
+            return;
+        }
         if (floats) {
             org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameterBoundFloat(target, pname,
                     org.lwjgl.system.MemoryUtil.memGetFloat(values), "transformer");

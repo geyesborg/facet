@@ -3536,10 +3536,16 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 getVertexAttribPointer(obj, pname, out);
                 return;
             case "glGetTexParameteriv":
-                MemoryUtil.memPutInt(out, GLSMTextures.glGetTexParameteri(obj, pname));
-                return;
             case "glGetTexParameterfv":
-                MemoryUtil.memPutFloat(out, GLSMTextures.glGetTexParameterf(obj, pname));
+            case "glGetTexParameterIiv":
+            case "glGetTexParameterIuiv":
+                if (pname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - four components
+                    getTexParameter(fn.name, obj, pname, out);
+                } else if (fn.name.endsWith("fv")) {
+                    MemoryUtil.memPutFloat(out, GLSMTextures.glGetTexParameterf(obj, pname));
+                } else {
+                    MemoryUtil.memPutInt(out, GLSMTextures.glGetTexParameteri(obj, pname));
+                }
                 return;
             case "glGetSamplerParameteriv": case "glGetSamplerParameterIiv": case "glGetSamplerParameterIuiv":
                 if (pname == 0x1004) {

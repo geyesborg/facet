@@ -396,6 +396,7 @@ final class DirectGlCaptureNoopRouter {
             // fixed-function state with integer payloads
             case "glDepthMask":
                 GLSMDepthStencilAlpha.glDepthMask(c[0] != 0L);
+                DirectGlCaptureEntry.noteDepthMask(c[0] != 0L);
                 return 0L;
             case "glDepthFunc":
                 GLSMDepthStencilAlpha.glDepthFunc((int) c[0]);
