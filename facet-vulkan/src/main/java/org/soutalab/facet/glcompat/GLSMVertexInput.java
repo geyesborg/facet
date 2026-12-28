@@ -229,13 +229,40 @@ public final class GLSMVertexInput {
         ctx().vaos.setAttribute(index, size, type, normalized, stride, pointer, 0);
     }
 
+    /**
+     * Whether {@code index} names no tracked generic attribute location, recording
+     * {@code GL_INVALID_VALUE} when it does not. The VAO table is
+     * {@link VAOManager#MAX_ATTRIBS} wide and its enable/disable/divisor seats
+     * already refuse an index outside it, but the executor seats behind them
+     * create a backend attribute record for any index they are handed (and bump
+     * its version), and {@code setDivisor} even reports an out-of-range index as
+     * effective, so an unguarded call left a phantom enabled/divisor attribute
+     * in the backend VAO with {@code glGetError} reporting {@code GL_NO_ERROR},
+     * after rejecting the exit capture. The guard runs before any of that, so a
+     * refused call moves no enable, divisor, backend record or capture.
+     * Client-array state is not compiled into a display list here (a valid call
+     * executes at once, compile included), so the refusal likewise errors at
+     * once in every record mode. The DSA spellings run this guard before
+     * {@code withVertexArray}, whose vaobj == 0 and recording-an-unbound-VAO
+     * early returns would otherwise drop the refusal silently.
+     */
+    private static boolean refuseAttribArrayIndex(int index, String verb) {
+        if (index >= 0 && index < VAOManager.MAX_ATTRIBS) return false;
+        warnOnce("vertex-attrib-array-index-" + index,
+                verb + " index {} is outside the tracked attribute locations; ignoring", index);
+        EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+        return true;
+    }
+
     public static void glEnableVertexAttribArray(int index) {
+        if (refuseAttribArrayIndex(index, "glEnableVertexAttribArray")) return;
         rejectExitCapture();
         if (ctx().vaos.enableAttribute(index)) ctx().vaos.repointAttrib(index);
         EXECUTOR.enableVertexAttribArray(index);
     }
 
     public static void glDisableVertexAttribArray(int index) {
+        if (refuseAttribArrayIndex(index, "glDisableVertexAttribArray")) return;
         rejectExitCapture();
         if (ctx().vaos.disableAttribute(index)) ctx().vaos.repointAttrib(index);
         if (!ctx().vaos.isAttribEnabled(index)) EXECUTOR.disableVertexAttribArray(index);
@@ -289,6 +316,7 @@ public final class GLSMVertexInput {
         }
 
     public static void glVertexAttribDivisor(int index, int divisor) {
+        if (refuseAttribArrayIndex(index, "glVertexAttribDivisor")) return;
         rejectExitCapture();
             if (ctx().vaos.setDivisor(index, divisor)) EXECUTOR.vertexAttribDivisor(index, divisor);
         }
@@ -422,10 +450,20 @@ public final class GLSMVertexInput {
     public static void glColorPointer(int size, int type, int stride, long pointer_buffer_offset) { ffpClientArrayPointer(VAOManager.CONV_COLOR, size, type, Usage.COLOR.isNormalized(), stride, pointer_buffer_offset); }
     public static void glDeleteVertexArrays(IntBuffer arrays) { forEachName(arrays, GLSMVertexInput::glDeleteVertexArrays); }
     public static void glDeleteVertexArrays(int[] arrays) { forEachName(arrays, GLSMVertexInput::glDeleteVertexArrays); }
-    public static void glDisableVertexArrayAttrib(int vaobj, int index) { withVertexArray(vaobj, () -> glDisableVertexAttribArray(index)); }
+    // DSA spellings validate the index before withVertexArray, like the direct
+    // seats: entering withVertexArray first rejected the exit capture, and its
+    // vaobj == 0 / recording-an-unbound-VAO early returns silently dropped an
+    // invalid index with no GL_INVALID_VALUE recorded.
+    public static void glDisableVertexArrayAttrib(int vaobj, int index) {
+        if (refuseAttribArrayIndex(index, "glDisableVertexArrayAttrib")) return;
+        withVertexArray(vaobj, () -> glDisableVertexAttribArray(index));
+    }
     public static void glEdgeFlagPointer(int stride, ByteBuffer pointer) { ffpClientArrayPointer(VAOManager.CONV_EDGE_FLAG, 1, GL11.GL_UNSIGNED_BYTE, false, stride, pointer); }
     public static void glEdgeFlagPointer(int stride, long pointer_buffer_offset) { ffpClientArrayPointer(VAOManager.CONV_EDGE_FLAG, 1, GL11.GL_UNSIGNED_BYTE, false, stride, pointer_buffer_offset); }
-    public static void glEnableVertexArrayAttrib(int vaobj, int index) { withVertexArray(vaobj, () -> glEnableVertexAttribArray(index)); }
+    public static void glEnableVertexArrayAttrib(int vaobj, int index) {
+        if (refuseAttribArrayIndex(index, "glEnableVertexArrayAttrib")) return;
+        withVertexArray(vaobj, () -> glEnableVertexAttribArray(index));
+    }
     public static void glFogCoordPointer(int type, DoubleBuffer data) { ffpClientArrayPointer(VAOManager.CONV_FOG_COORD, 1, GL11.GL_DOUBLE, false, 0, MemoryUtilities.memByteBuffer(data)); }
     public static void glFogCoordPointer(int type, FloatBuffer data) { ffpClientArrayPointer(VAOManager.CONV_FOG_COORD, 1, GL11.GL_FLOAT, false, 0, MemoryUtilities.memByteBuffer(data)); }
     public static void glFogCoordPointer(int type, int stride, long data_buffer_offset) { ffpClientArrayPointer(VAOManager.CONV_FOG_COORD, 1, type, false, stride, data_buffer_offset); }
