@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
+import org.soutalab.facet.glcompat.hooks.GLSMConfig;
 import org.soutalab.facet.glcompat.states.BooleanState;
 import org.soutalab.facet.vulkan.GlsmEnableState;
 import org.soutalab.facet.vulkan.ImmediateFogState;
@@ -61,11 +62,15 @@ class RawCapabilityGlsmEnableContractTest {
     private int savedClipPlaneGeneration;
     private Thread savedHolder;
     private boolean savedBypass;
+    private boolean savedHudCacheOverride;
+    private boolean savedHudCacheBlendEnabled;
 
     @BeforeEach
     void snapshotState() {
         savedHolder = GLStateManager.getDrawableGLHolder();
         savedBypass = GLStateManager.BYPASS_CACHE;
+        savedHudCacheOverride = GLSMConfig.hudCacheOverride;
+        savedHudCacheBlendEnabled = GLSMConfig.hudCacheBlendEnabled;
         GLStateManager.setDrawableGLHolder(Thread.currentThread());
         GLStateManager.BYPASS_CACHE = false;
         for (int i = 0; i < CAPS.length; i++) {
@@ -142,8 +147,20 @@ class RawCapabilityGlsmEnableContractTest {
         context.clipPlaneGeneration = savedClipPlaneGeneration;
 
         GLStateManager.BYPASS_CACHE = savedBypass;
+        GLSMConfig.hudCacheOverride = savedHudCacheOverride;
+        GLSMConfig.hudCacheBlendEnabled = savedHudCacheBlendEnabled;
         GLStateManager.setDrawableGLHolder(savedHolder);
         drainErrors();
+    }
+
+    @Test
+    void rawBlendToggleUpdatesHudCacheBlendFlag() {
+        GLSMConfig.hudCacheOverride = true;
+        GLSMConfig.hudCacheBlendEnabled = false;
+        DirectGlCaptureEntry.setCapability(GL_BLEND, true);
+        assertEquals(true, GLSMConfig.hudCacheBlendEnabled, "raw enable updates HUD blend flag");
+        DirectGlCaptureEntry.setCapability(GL_BLEND, false);
+        assertEquals(false, GLSMConfig.hudCacheBlendEnabled, "raw disable updates HUD blend flag");
     }
 
     @Test

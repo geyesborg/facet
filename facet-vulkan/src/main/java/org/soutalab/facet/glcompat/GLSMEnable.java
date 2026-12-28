@@ -258,7 +258,7 @@ public final class GLSMEnable {
         }
         switch (cap) {
             case GL11.GL_AUTO_NORMAL -> ctx().autoNormalState.setEnabled(enabled);
-            case GL11.GL_BLEND -> ctx().blendMode.setEnabled(enabled);
+            case GL11.GL_BLEND -> GLSMBlend.applyRawCapabilityState(enabled);
             case GL11.GL_COLOR_MATERIAL -> ctx().colorMaterial.setEnabled(enabled);
             case GL11.GL_COLOR_LOGIC_OP -> ctx().colorLogicOpState.setEnabled(enabled);
             case GL14.GL_COLOR_SUM -> ctx().colorSumState.setEnabled(enabled);

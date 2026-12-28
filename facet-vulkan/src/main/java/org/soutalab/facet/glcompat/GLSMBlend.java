@@ -306,6 +306,31 @@ public final class GLSMBlend {
         setBlendEnabled(false);
     }
 
+    /**
+     * Applies one raw capability toggle without display-list recording or the mirror
+     * broadcast (the raw capability door mirrors it itself), keeping the deferred handler,
+     * HUD cache flag, and vanilla blend-change side effects aligned with the GLSM wrapper.
+     */
+    public static void applyRawCapabilityState(boolean enabled) {
+        final boolean wasEnabled = ctx().blendMode.isEffectivelyEnabled();
+        final DeferredBlendHandler bh = GLSMHooks.blendHandler;
+        if (bh != null && bh.isBlendLocked()) {
+            ctx().exitCapture.capability(GL11.GL_BLEND, -1);
+            ctx().blendMode.beforeModify();
+            bh.deferBlendModeToggle(enabled);
+        } else if (enabled) {
+            ctx().blendMode.enable();
+        } else {
+            ctx().blendMode.disable();
+        }
+        if (GLSMConfig.hudCacheOverride) {
+            GLSMConfig.hudCacheBlendEnabled = enabled;
+        }
+        if (wasEnabled != enabled && ctx().blendMode.isEffectivelyEnabled() == enabled) {
+            postVanillaBlendChange();
+        }
+    }
+
     private static void setBlendEnabled(boolean enabled) {
         if (compileOnly(() -> {
             if (enabled) {
