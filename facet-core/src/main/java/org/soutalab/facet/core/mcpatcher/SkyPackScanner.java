@@ -495,33 +495,45 @@ public final class SkyPackScanner {
         } else {
             return null;
         }
-        String worldSeg = path.substring(slash4 + 1, slash5);
-        if (worldSeg.length() <= "world".length()
-                || !regionMatchesAsciiIgnoreCase(worldSeg, 0, "world")) {
+        // Read the world<dim> segment from its bounds in place instead
+        // of copying it out, copying the dimension digits out of that
+        // copy, validating them, then letting Integer.parseInt walk
+        // them again. One bounds scan accumulating the magnitude rules
+        // identically: plain digits only, with '-' only before a
+        // non-zero value (parseInt would also accept a leading '+'
+        // (world+1) and signed zero (world-0), landing both as the
+        // plain dimension folder), and the magnitude stops growing
+        // past the int limit so a long digit run cannot wrap the long
+        // before the overflow ruling below refuses it, while long
+        // leading-zero runs still land on their value.
+        int worldStart = slash4 + 1;
+        if (slash5 - worldStart <= "world".length()
+                || !regionMatchesAsciiIgnoreCase(path, worldStart, "world")) {
             return null;
         }
-        // Plain digits only, with '-' only before a non-zero value:
-        // parseInt would also accept a leading '+' (world+1) and signed
-        // zero (world-0), landing both as the plain dimension folder.
-        String dimText = worldSeg.substring("world".length());
-        int start = dimText.startsWith("-") ? 1 : 0;
+        int dimStart = worldStart + "world".length();
+        boolean negative = path.charAt(dimStart) == '-';
+        int digits = negative ? dimStart + 1 : dimStart;
+        if (digits == slash5) {
+            return null;
+        }
+        long magnitude = 0;
         boolean nonZero = false;
-        for (int i = start; i < dimText.length(); i++) {
-            char c = dimText.charAt(i);
+        for (int i = digits; i < slash5; i++) {
+            char c = path.charAt(i);
             if (c < '0' || c > '9') {
                 return null;
             }
             nonZero |= c != '0';
+            if (magnitude <= 2_147_483_648L) {
+                magnitude = magnitude * 10 + (c - '0');
+            }
         }
-        if (start == dimText.length() || (start == 1 && !nonZero)) {
+        if ((negative && !nonZero)
+                || magnitude > (negative ? 2_147_483_648L : Integer.MAX_VALUE)) {
             return null;
         }
-        int dim;
-        try {
-            dim = Integer.parseInt(dimText);
-        } catch (NumberFormatException e) {
-            return null;
-        }
+        int dim = negative ? (int) -magnitude : (int) magnitude;
         int rank = 0;
         if (!segmentEquals(path, 0, slash1, "assets")) {
             rank++;
@@ -532,7 +544,7 @@ public final class SkyPackScanner {
         if (!segmentEquals(path, slash3 + 1, slash4, "sky")) {
             rank++;
         }
-        if (!worldSeg.startsWith("world")) {
+        if (!path.regionMatches(false, worldStart, "world", 0, "world".length())) {
             rank++;
         }
         // Leading zeros in the dimension spelling (world01, world-01):
@@ -540,8 +552,8 @@ public final class SkyPackScanner {
         // non-canonical twin when the plain spelling also ships, so the
         // count ranks it behind the canonical folder in scan().
         int leadingZeros = 0;
-        while (start + leadingZeros < dimText.length() - 1
-                && dimText.charAt(start + leadingZeros) == '0') {
+        while (digits + leadingZeros < slash5 - 1
+                && path.charAt(digits + leadingZeros) == '0') {
             leadingZeros++;
         }
         // The directory path is the path up to the file segment, pack
