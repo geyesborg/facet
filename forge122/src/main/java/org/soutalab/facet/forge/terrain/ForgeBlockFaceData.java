@@ -1849,11 +1849,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     /** Vertex-format element signatures, cached per format instance. */
     private static final java.util.Map<VertexFormat, String> poolQuadFormatSignatures =
             new java.util.IdentityHashMap<>();
+    /** Signature keys cached per format instance and sprite identity (null sprite allowed). */
+    private static final java.util.Map<VertexFormat,
+            java.util.IdentityHashMap<TextureAtlasSprite, String[]>> poolQuadKeyCache =
+            new java.util.IdentityHashMap<>();
 
     static void resetPoolQuadCensus() {
         poolQuadCensusCounts.clear();
         poolQuadCensusSamples.clear();
         poolQuadFormatSignatures.clear();
+        poolQuadKeyCache.clear();
     }
 
     /** The pool quad census counts by signature key, for the contract test. */
@@ -1888,9 +1893,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static void recordPoolQuad(BakedQuad quad, String outcome, boolean hasUv,
                                        float centroidU, float centroidV) {
         TextureAtlasSprite sprite = quad.getSprite();
-        String spriteName = sprite == null ? "<null>" : sprite.getIconName();
-        String key = outcome + " sprite=" + spriteName
-                + " fmt=" + poolQuadFormatSignature(quad.getFormat());
+        String key = poolQuadCensusKey(quad, sprite, outcome);
         poolQuadCensusCounts.merge(key, 1, Integer::sum);
         if (!poolQuadCensusSamples.containsKey(key)) {
             String rect = sprite == null ? "[]"
@@ -1899,6 +1902,38 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             poolQuadCensusSamples.put(key, "rect=" + rect + " hasUv=" + hasUv
                     + " centroid=(" + centroidU + "," + centroidV + ")");
         }
+    }
+
+    private static String poolQuadCensusKey(BakedQuad quad, TextureAtlasSprite sprite, String outcome) {
+        int outcomeIndex;
+        if ("rejected".equals(outcome)) {
+            outcomeIndex = 0;
+        } else if ("flagged".equals(outcome)) {
+            outcomeIndex = 1;
+        } else if ("plain".equals(outcome)) {
+            outcomeIndex = 2;
+        } else {
+            String spriteName = sprite == null ? "<null>" : sprite.getIconName();
+            return outcome + " sprite=" + spriteName + " fmt=" + poolQuadFormatSignature(quad.getFormat());
+        }
+        VertexFormat format = quad.getFormat();
+        java.util.IdentityHashMap<TextureAtlasSprite, String[]> bySprite = poolQuadKeyCache.get(format);
+        if (bySprite == null) {
+            bySprite = new java.util.IdentityHashMap<>();
+            poolQuadKeyCache.put(format, bySprite);
+        }
+        String[] keys = bySprite.get(sprite);
+        if (keys == null) {
+            keys = new String[3];
+            bySprite.put(sprite, keys);
+        }
+        String key = keys[outcomeIndex];
+        if (key == null) {
+            String spriteName = sprite == null ? "<null>" : sprite.getIconName();
+            key = outcome + " sprite=" + spriteName + " fmt=" + poolQuadFormatSignature(format);
+            keys[outcomeIndex] = key;
+        }
+        return key;
     }
 
     private static void printPoolQuadCensus() {
