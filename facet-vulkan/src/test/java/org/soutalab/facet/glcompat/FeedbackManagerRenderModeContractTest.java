@@ -4,8 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.nio.FloatBuffer;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 /**
  * {@code glRenderMode} accepts only {@code GL_RENDER}, {@code GL_SELECT} and
@@ -15,6 +17,13 @@ import org.lwjgl.opengl.GL11;
  * call inside feedback mode reset the collected feedback count.
  */
 final class FeedbackManagerRenderModeContractTest {
+
+    @AfterEach
+    void drainRecordedRefusalErrors() {
+        // Refused modes record GL_INVALID_ENUM on the shared executor;
+        // drain it so no pending error leaks into a later test class.
+        DirectGlExecutor.EXECUTOR.getError();
+    }
 
     @Test
     void undefinedRenderModesAreRefusedAndFeedbackCountSurvives() {
