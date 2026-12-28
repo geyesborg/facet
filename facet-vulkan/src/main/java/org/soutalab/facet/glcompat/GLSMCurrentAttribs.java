@@ -17,6 +17,7 @@ import org.soutalab.facet.glcompat.stacks.BooleanStateStack;
 import org.soutalab.facet.glcompat.stacks.Color4Stack;
 import org.soutalab.facet.glcompat.DisplayListManager.RecordMode;
 import org.soutalab.facet.glcompat.ffp.ShaderManager;
+import org.soutalab.facet.glcompat.ffp.VAOManager;
 import org.soutalab.facet.glcompat.recording.ImmediateModeRecorder;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
@@ -163,7 +164,29 @@ public final class GLSMCurrentAttribs {
         dispatchTexCoord(s, t, r, q);
     }
 
+    /**
+     * Whether {@code index} names no tracked generic attribute location, recording
+     * {@code GL_INVALID_VALUE} when it does not. Every tracked table here is
+     * {@link VAOManager#MAX_ATTRIBS} wide (the VAO records, the client-array state and
+     * the executor's generic values), so an index outside it has nowhere to land:
+     * unguarded, the scalar setters indexed the executor's table directly and threw
+     * {@code ArrayIndexOutOfBoundsException} instead of recording the GL error, after
+     * the 4-component form had already rejected the exit capture and bumped the batch
+     * generation. The guard runs before any of that, so a refused call moves no
+     * generic value, generation or capture. A generic attribute value has no
+     * display-list command here (a valid call executes at once, compile included),
+     * so the refusal likewise errors at once in every record mode.
+     */
+    static boolean refuseVertexAttribIndex(int index) {
+        if (index >= 0 && index < VAOManager.MAX_ATTRIBS) return false;
+        warnOnce("vertex-attrib-index-" + index,
+                "glVertexAttrib index {} is outside the tracked attribute locations; ignoring", index);
+        EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+        return true;
+    }
+
     public static void glVertexAttrib2f(int index, float v0, float v1) {
+        if (refuseVertexAttribIndex(index)) return;
         EXECUTOR.vertexAttrib2f(index, v0, v1);
     }
 
@@ -172,6 +195,7 @@ public final class GLSMCurrentAttribs {
     }
 
     public static void glVertexAttrib4f(int index, float v0, float v1, float v2, float v3) {
+        if (refuseVertexAttribIndex(index)) return;
         beforeUncapturedStateChange();
         EXECUTOR.vertexAttrib4f(index, v0, v1, v2, v3);
     }
@@ -491,6 +515,7 @@ public final class GLSMCurrentAttribs {
         }
 
     public static void glVertexAttrib3f(int index, float v0, float v1, float v2) {
+            if (refuseVertexAttribIndex(index)) return;
             EXECUTOR.vertexAttrib3f(index, v0, v1, v2);
         }
 
