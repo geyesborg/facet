@@ -1921,10 +1921,13 @@ public final class FacetGllessHint {
 
     /** {@code nglGetClipPlane}: the eye-space plane equation, four doubles through the out pointer. */
     public static void glGetClipPlanePtr(int plane, long out) {
-        if (out != 0L) {
-            org.soutalab.facet.glcompat.GLSMRasterizer.glGetClipPlane(plane,
-                    org.lwjgl.system.MemoryUtil.memDoubleBuffer(out, 4));
-        }
+        // A null out pointer converges on the GLSM guard as an empty
+        // buffer instead of being dropped here, so an undefined plane
+        // still records GL_INVALID_ENUM and a defined one records
+        // GL_INVALID_VALUE.
+        org.soutalab.facet.glcompat.GLSMRasterizer.glGetClipPlane(plane,
+                out != 0L ? org.lwjgl.system.MemoryUtil.memDoubleBuffer(out, 4)
+                        : java.nio.DoubleBuffer.allocate(0));
     }
 
     /**

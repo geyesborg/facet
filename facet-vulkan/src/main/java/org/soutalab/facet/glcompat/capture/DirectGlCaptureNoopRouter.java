@@ -1,6 +1,7 @@
 package org.soutalab.facet.glcompat.capture;
 
 import java.nio.ByteBuffer;
+import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import org.lwjgl.system.MemoryUtil;
@@ -515,9 +516,12 @@ final class DirectGlCaptureNoopRouter {
                 return 0L;
             }
             case "glClipPlane":
-                if (c[1] != 0L) {
-                    GLSMRasterizer.glClipPlane((int) c[0], MemoryUtil.memDoubleBuffer(c[1], 4));
-                }
+                // A null equation pointer converges on the GLSM guard as an
+                // empty buffer instead of being dropped here, so an
+                // undefined plane still records GL_INVALID_ENUM and a
+                // defined one records GL_INVALID_VALUE.
+                GLSMRasterizer.glClipPlane((int) c[0],
+                        c[1] != 0L ? MemoryUtil.memDoubleBuffer(c[1], 4) : DoubleBuffer.allocate(0));
                 return 0L;
             case "glLoadIdentity":
                 GLSMMatrices.glLoadIdentity();
