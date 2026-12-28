@@ -556,12 +556,30 @@ public final class GLSMRasterizer {
                     return;
                 }
             }
-            beforeUncapturedStateChange();
-            // GL_PATCH_VERTICES is the only integer patch pname; anything else
-            // is GL_INVALID_ENUM and must not overwrite the recorded value.
-            if (pname == 0x8E72 && value > 0) {
-                ctx().patchVertices = value;
+            // GL_PATCH_VERTICES is the only integer patch pname; anything
+            // else is GL_INVALID_ENUM, and a non-positive vertex count is
+            // GL_INVALID_VALUE. Either refusal records its error and leaves
+            // the recorded value unchanged instead of being dropped
+            // silently, which would make glGetError report GL_NO_ERROR.
+            // Validation sits before beforeUncapturedStateChange(), so a
+            // refused call moves no state and does not bump the batch-state
+            // generation. Recorded display-list calls re-enter here on
+            // replay, so a refused call stays refused there too:
+            // compile-only records silently, compile-and-execute errors at
+            // once, and replay records the error again. A count above
+            // GL_MAX_PATCH_VERTICES is not refused yet: no route answers
+            // that limit query, so there is no honest bound to check
+            // against (successor seat).
+            if (pname != 0x8E72) {
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+                return;
             }
+            if (value <= 0) {
+                EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+                return;
+            }
+            beforeUncapturedStateChange();
+            ctx().patchVertices = value;
         }
 
     public static void glPatchParameterfv(int pname, FloatBuffer values) {
@@ -578,6 +596,21 @@ public final class GLSMRasterizer {
                 if (mode == RecordMode.COMPILE) {
                     return;
                 }
+            }
+            // GL_PATCH_DEFAULT_OUTER_LEVEL and GL_PATCH_DEFAULT_INNER_LEVEL
+            // are the only float patch pnames; anything else is
+            // GL_INVALID_ENUM. The refusal records its error and leaves
+            // both recorded level arrays unchanged instead of being
+            // dropped silently. Validation sits before
+            // beforeUncapturedStateChange(), so a refused call moves no
+            // state and does not bump the batch-state generation.
+            // Recorded display-list calls re-enter here on replay, so a
+            // refused call stays refused there too: compile-only records
+            // silently, compile-and-execute errors at once, and replay
+            // records the error again.
+            if (pname != 0x8E74 && pname != 0x8E75) {
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+                return;
             }
             beforeUncapturedStateChange();
             final GLContextState glCtx = ctx();
