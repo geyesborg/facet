@@ -9,17 +9,8 @@ import org.anarres.cpp.StringLexerSource;
 import org.anarres.cpp.Token;
 
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 public class JcppProcessor {
-	// The spaced directive normalisation in markVersionAndExtensionDirectives,
-	// compiled once instead of on every GLSL source preprocessed. Pattern is
-	// immutable and each call takes its own Matcher, so nothing here has to
-	// stay in sync with another system. The glued rewrites below are literal
-	// splices instead of regex scans (see markGluedDirective).
-	private static final Pattern SPACED_DIRECTIVE_PATTERN = Pattern.compile(
-			"(?m)^([ \\t]*)#[ \\t]+(version|extension)(?=[ \\t]|$)");
-
 	/**
 	 * Preprocesses a GLSL source identified by the content hash of the file and every file it includes.
 	 *
@@ -68,7 +59,7 @@ public class JcppProcessor {
 		// the word boundary keeps "# versionX" refused, and hoisting,
 		// inactive-branch and comment behaviour stay as they were.
 		if (source.contains("version") || source.contains("extension")) {
-			source = SPACED_DIRECTIVE_PATTERN.matcher(source).replaceAll("$1#$2");
+			source = normalizeSpacedDirectives(source);
 		}
 		// The glued rewrite needs the same word boundary the spaced
 		// normalisation above has: a plain prefix replace turned a
@@ -88,6 +79,84 @@ public class JcppProcessor {
 					GlslCollectingListener.EXTENSION_MARKER);
 		}
 		return source;
+	}
+
+	// One indexOf splice instead of the full-source regex replaceAll scan
+	// the spaced normalisation used to run on every source mentioning
+	// version or extension (nearly every shader, glued #version
+	// included): jumping straight to each '#' and checking exactly the
+	// old pattern's parts gives exactly its ruling. A '#' qualifies only
+	// at a line start (source start or after a line terminator, with
+	// only spaces/tabs before it on the line), followed by spaces/tabs,
+	// then version or extension, then a space/tab, a line terminator
+	// or the end of the source - so "# versionX", a mid-line
+	// "# version", a form feed or non-breaking space in any of those
+	// slots, and a longer name all stay verbatim, as they did. Only the
+	// spaces/tabs between '#' and the name are removed; the leading
+	// whitespace is kept, occurrences are consumed left to right
+	// without rescanning, and a source with no qualifying occurrence
+	// is returned unchanged.
+	private static String normalizeSpacedDirectives(String source) {
+		StringBuilder out = null;
+		int copied = 0;
+		int from = 0;
+		while (true) {
+			int at = source.indexOf('#', from);
+			if (at < 0) {
+				break;
+			}
+			int name = at + 1;
+			while (name < source.length()
+					&& (source.charAt(name) == ' ' || source.charAt(name) == '\t')) {
+				name++;
+			}
+			int nameLength = 0;
+			if (name > at + 1) {
+				if (source.startsWith("version", name)) {
+					nameLength = 7;
+				} else if (source.startsWith("extension", name)) {
+					nameLength = 9;
+				}
+			}
+			int after = name + nameLength;
+			if (nameLength > 0 && isSpacedDirectiveBoundary(source, after)
+					&& isAtLineStart(source, at)) {
+				if (out == null) {
+					out = new StringBuilder(source.length());
+				}
+				out.append(source, copied, at + 1)
+						.append(source, name, after);
+				copied = after;
+				from = after;
+			} else {
+				from = at + 1;
+			}
+		}
+		if (out == null) {
+			return source;
+		}
+		return out.append(source, copied, source.length()).toString();
+	}
+
+	private static boolean isAtLineStart(String source, int at) {
+		int i = at - 1;
+		while (i >= 0 && (source.charAt(i) == ' ' || source.charAt(i) == '\t')) {
+			i--;
+		}
+		return i < 0 || isLineTerminator(source.charAt(i));
+	}
+
+	private static boolean isSpacedDirectiveBoundary(String source, int after) {
+		if (after >= source.length()) {
+			return true;
+		}
+		char next = source.charAt(after);
+		return next == ' ' || next == '\t' || isLineTerminator(next);
+	}
+
+	private static boolean isLineTerminator(char c) {
+		return c == '\n' || c == '\r' || c == '\u0085'
+				|| c == '\u2028' || c == '\u2029';
 	}
 
 	// One indexOf splice instead of a full-source regex replaceAll scan
