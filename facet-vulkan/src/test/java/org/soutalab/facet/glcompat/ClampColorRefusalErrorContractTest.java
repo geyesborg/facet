@@ -58,6 +58,9 @@ final class ClampColorRefusalErrorContractTest {
     }
 
     private void seedModes() {
+        // Drain any error an earlier test left on the shared executor; the
+        // clean-state assertion below is about seeding defined modes.
+        DirectGlExecutor.EXECUTOR.getError();
         GLSMRasterizer.glClampColor(GL_CLAMP_VERTEX_COLOR, GL_FALSE);
         GLSMRasterizer.glClampColor(GL_CLAMP_FRAGMENT_COLOR, GL_FIXED_ONLY);
         GLSMRasterizer.glClampColor(GL_CLAMP_READ_COLOR, GL_TRUE);

@@ -3,6 +3,7 @@ package org.soutalab.facet.glcompat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 /**
  * {@code glClampColor} defines only {@code GL_TRUE}, {@code GL_FALSE} and
@@ -22,6 +23,9 @@ final class GLSMClampColorModeContractTest {
 
     @Test
     void undefinedClampModeIsRefusedAndQueriesKeepTheOldModes() {
+        final int savedVertex = GLSMQueries.glGetInteger(GL_CLAMP_VERTEX_COLOR);
+        final int savedFragment = GLSMQueries.glGetInteger(GL_CLAMP_FRAGMENT_COLOR);
+        final int savedRead = GLSMQueries.glGetInteger(GL_CLAMP_READ_COLOR);
         try {
             GLSMRasterizer.glClampColor(GL_CLAMP_VERTEX_COLOR, GL_FALSE);
             GLSMRasterizer.glClampColor(GL_CLAMP_FRAGMENT_COLOR, GL_FIXED_ONLY);
@@ -52,9 +56,12 @@ final class GLSMClampColorModeContractTest {
             assertEquals(GL_FIXED_ONLY, GLSMQueries.glGetInteger(GL_CLAMP_READ_COLOR),
                     "the defined modes still land");
         } finally {
-            GLSMRasterizer.glClampColor(GL_CLAMP_VERTEX_COLOR, GL_TRUE);
-            GLSMRasterizer.glClampColor(GL_CLAMP_FRAGMENT_COLOR, GL_TRUE);
-            GLSMRasterizer.glClampColor(GL_CLAMP_READ_COLOR, GL_FIXED_ONLY);
+            GLSMRasterizer.glClampColor(GL_CLAMP_VERTEX_COLOR, savedVertex);
+            GLSMRasterizer.glClampColor(GL_CLAMP_FRAGMENT_COLOR, savedFragment);
+            GLSMRasterizer.glClampColor(GL_CLAMP_READ_COLOR, savedRead);
+            // The refused modes above record GL_INVALID_ENUM on the shared
+            // executor; drain it so it cannot leak into another test.
+            DirectGlExecutor.EXECUTOR.getError();
         }
     }
 }
