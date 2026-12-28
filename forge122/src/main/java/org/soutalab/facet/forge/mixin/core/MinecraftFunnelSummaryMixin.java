@@ -7,8 +7,6 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.soutalab.facet.forge.FacetWorldCaches;
-import org.soutalab.facet.forge.terrain.FacetTerrainDriver;
-import org.soutalab.facet.forge.terrain.RenderGlobalDriverHolder;
 import org.soutalab.facet.impl.FacetLightCache;
 
 /**
@@ -24,9 +22,7 @@ import org.soutalab.facet.impl.FacetLightCache;
  * {@code funnelRaised} among them). Every load - a switch to a non-null world and the
  * null exit alike - also resets the process-wide world caches, so no old
  * {@code WorldClient} is retained and no old-world answer survives into the next world
- * even if the RenderGlobal boundary seat did not run. On the null exit the terrain
- * driver's final {@code FACET_BAKE_CENSUS} dump also runs here, ahead of the vanilla
- * teardown wait, idempotent with the driver's own {@code setWorld(null)} seat.
+ * even if the RenderGlobal boundary seat did not run.
  */
 @Mixin(Minecraft.class)
 public abstract class MinecraftFunnelSummaryMixin {
@@ -35,7 +31,6 @@ public abstract class MinecraftFunnelSummaryMixin {
     private void facet$printFunnelSummaryOnWorldExit(WorldClient world, CallbackInfo info) {
         if (world == null) {
             FacetLightCache.printFunnelSummaryOnWorldExit();
-            facet$printFinalBakeCensusOnWorldExit();
         }
         FacetWorldCaches.resetWorldState();
     }
@@ -44,24 +39,7 @@ public abstract class MinecraftFunnelSummaryMixin {
     private void facet$printFunnelSummaryOnWorldExitWithMessage(WorldClient world, String loadingMessage, CallbackInfo info) {
         if (world == null) {
             FacetLightCache.printFunnelSummaryOnWorldExit();
-            facet$printFinalBakeCensusOnWorldExit();
         }
         FacetWorldCaches.resetWorldState();
-    }
-
-    /** Prints the terrain driver's end-of-run bake census from the game's own exit sequence. */
-    private static void facet$printFinalBakeCensusOnWorldExit() {
-        Minecraft minecraft = Minecraft.getMinecraft();
-        if (minecraft == null) {
-            return;
-        }
-        Object renderGlobal = minecraft.renderGlobal;
-        if (renderGlobal instanceof RenderGlobalDriverHolder) {
-            FacetTerrainDriver driver =
-                    ((RenderGlobalDriverHolder) renderGlobal).facet$terrainDriver();
-            if (driver != null) {
-                driver.printFinalBakeCensus();
-            }
-        }
     }
 }

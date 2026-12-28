@@ -245,6 +245,18 @@ class BakeCensusAccumulationContractTest {
                 "a fresh table's final latch is unarmed: " + freshPrinted);
     }
 
+    /** After the final line is latched, a late row population must not emit a plain census reprint. */
+    @Test
+    void lateRowPopulationAfterFinalDumpEmitsNoPlainCensusLine() throws Exception {
+        ForgeBlockFaceData data = table(Blocks.STONE.getDefaultState());
+        setLong(data, "populatedRowsCount", ForgeBlockFaceData.BAKE_CENSUS_REPRINT_ROWS - 1L);
+        captureStdout(data::printFinalBakeCensus);
+
+        String late = captureStdout(() -> data.populateRow(0));
+        assertFalse(late.contains("FACET_BAKE_CENSUS"),
+                "a row landing after the final line must not emit another plain census line: " + late);
+    }
+
     /** Terrain-driver teardown, executed: one final dump per world lifecycle, re-armed on the next world. */
     @Test
     void driverTeardownDumpsFinalCensusOncePerWorldLifecycle() throws Exception {

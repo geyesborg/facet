@@ -994,18 +994,8 @@ public final class FacetTerrainDriver {
     // ------------------------------------------------------------------
 
     public void setWorld(WorldClient world) {
-        if (world == null) {
-            // World/run teardown: emit the accumulated bake census once, independent of
-            // the periodic/cadence gates. The shutdown hook in MinecraftFunnelSummaryMixin
-            // also calls this seat; the face table's latch makes one of the two a no-op.
-            printFinalBakeCensus();
-        }
         if (this.world == world) {
             return;
-        }
-        if (world != null && faceData != null) {
-            // A new world lifecycle on a surviving table: re-arm its final census seat.
-            faceData.resetFinalBakeCensusLatch();
         }
         // Any build issued for the old world must not stage into the new world's pool.
         geometryEpoch++;
@@ -1069,6 +1059,14 @@ public final class FacetTerrainDriver {
         eventSweepTicks = 0;
         pendingLodIngest.clear();
         tileEntityPopulationByColumn.clear();
+        if (world == null) {
+            // Post-teardown world/run exit: emit the accumulated bake census once,
+            // independent of the periodic/cadence gates.
+            printFinalBakeCensus();
+        } else if (faceData != null) {
+            // A new world lifecycle on a surviving table: re-arm its final census seat.
+            faceData.resetFinalBakeCensusLatch();
+        }
     }
 
     /** Prints the end-of-run FACET_BAKE_CENSUS for the current table, if one was built. */

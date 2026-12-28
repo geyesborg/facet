@@ -1257,7 +1257,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // a coarse cadence as rows populate, so a leg log's later lines carry
         // the real totals (the last line is within one cadence of the final
         // count, and the exact totals stay readable via the accessors below).
-        if (populatedRowsCount - bakeCensusLastPrintedPopulatedRows >= BAKE_CENSUS_REPRINT_ROWS) {
+        if (!bakeCensusFinalPrinted
+                && populatedRowsCount - bakeCensusLastPrintedPopulatedRows >= BAKE_CENSUS_REPRINT_ROWS) {
             boolean firstReprint = bakeCensusLastPrintedPopulatedRows == 0L;
             bakeCensusLastPrintedPopulatedRows = populatedRowsCount;
             // First reprint stays; periodic repeats are opt-in (PeriodicLog, default off).
