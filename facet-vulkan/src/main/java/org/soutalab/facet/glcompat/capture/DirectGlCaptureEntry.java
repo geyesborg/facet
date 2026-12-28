@@ -1466,6 +1466,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         if (capability < 0 || capability >= 0x10000) {
             return;
         }
+        GlsmEnableState.current().set(capability, enabled);
         switch (capability) {
             case 0x0BC0: // GL_ALPHA_TEST: the GLSM door updates the cache and mirrors the seats.
                 if (enabled) {
@@ -1790,10 +1791,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x2A02: return NativeRasterState.current().polygonOffsetLineEnabled(); // GL_POLYGON_OFFSET_LINE
             case 0x2A01: return NativeRasterState.current().polygonOffsetPointEnabled(); // GL_POLYGON_OFFSET_POINT
             case 0x0DE1: { // GL_TEXTURE_2D
+                NativeTextureBindings textures = NativeTextureBindings.current();
                 if (game != null) {
+                    int nativeUnit = textures.activeUnit();
+                    if (nativeUnit >= org.soutalab.facet.vulkan.lane2.RenderStateTable.TEXTURE_UNITS) {
+                        return textures.enabled2d(nativeUnit);
+                    }
                     return game.texture2dEnabled(game.activeTextureUnit());
                 }
-                NativeTextureBindings textures = NativeTextureBindings.current();
                 return textures.enabled2d(textures.activeUnit());
             }
             // The mirror is the authority for these three: vanilla's GlStateManager cache can skip the native
