@@ -20,8 +20,8 @@ import org.junit.jupiter.api.io.TempDir;
  * same names and nested objects merging field by field; chained
  * parents follow with the reference cap and cycle refusal, and a
  * missing or invalid parent warns naming the reference.
- * {@code builtin/slideshow} and {@code builtin/panorama} stay
- * refused by name for their own slices.
+ * {@code builtin/panorama} stays refused by name for its own
+ * slice.
  */
 class ClsScreenParentReferenceContractTest {
     @TempDir Path game;
@@ -106,7 +106,7 @@ class ClsScreenParentReferenceContractTest {
         // element: a missing parent, a two-file parent cycle, a
         // self-parent, a malformed parent file, a non-string
         // parent, a chain past the cap, and the still-unsupported
-        // builtin/slideshow. The valid inline band still draws.
+        // builtin/panorama. The valid inline band still draws.
         write("resources/customloadingscreen/imagemeta/cyclea.json",
                 "{\"parent\":\"cycleb\"}");
         write("resources/customloadingscreen/imagemeta/cycleb.json",
@@ -131,7 +131,7 @@ class ClsScreenParentReferenceContractTest {
                   {"parent":"broken"},
                   {"parent":7},
                   {"parent":"deep0"},
-                  {"parent":"builtin/slideshow"}
+                  {"parent":"builtin/panorama"}
                 ]}
                 """);
         pixel();
@@ -150,25 +150,25 @@ class ClsScreenParentReferenceContractTest {
         assertTrue(output.contains("invalid parent field"), output);
         assertTrue(output.contains("parent reference cycle or chain too deep: deep8"),
                 output);
-        assertTrue(output.contains("unsupported render parent: builtin/slideshow"),
+        assertTrue(output.contains("unsupported render parent: builtin/panorama"),
                 output);
     }
 
     @Test
     void invalidGrandparentWarnsNamingTheReferencedFile() throws IOException {
         // A parent file whose own parent is invalid — non-string,
-        // builtin/slideshow, builtin/panorama, or an alias file
-        // holding a slideshow reference — must warn naming the
+        // builtin/panorama, or an alias file holding a panorama
+        // reference — must warn naming the
         // file the child referenced, not generically. A parent
         // file with a valid builtin/image grandparent still draws.
         write("resources/customloadingscreen/imagemeta/badslides.json",
                 "{\"parent\":7}");
         write("resources/customloadingscreen/imagemeta/showparent.json",
-                "{\"parent\":\"builtin/slideshow\"}");
+                "{\"parent\":\"builtin/panorama\"}");
         write("resources/customloadingscreen/imagemeta/panoparent.json",
                 "{\"parent\":\"builtin/panorama\"}");
         write("resources/customloadingscreen/imagemeta/aliasshow.json",
-                "\"builtin/slideshow\"");
+                "\"builtin/panorama\"");
         write("resources/customloadingscreen/imagemeta/validparent.json",
                 band("0xff0000ff", "0", "screen_width"));
         root("""
@@ -191,11 +191,11 @@ class ClsScreenParentReferenceContractTest {
                 "parent reference badslides ignored: invalid parent field"),
                 output);
         assertTrue(output.contains("parent reference showparent ignored: "
-                + "unsupported render parent: builtin/slideshow"), output);
+                + "unsupported render parent: builtin/panorama"), output);
         assertTrue(output.contains("parent reference panoparent ignored: "
                 + "unsupported render parent: builtin/panorama"), output);
         assertTrue(output.contains("parent reference aliasshow ignored: "
-                + "unsupported render parent: builtin/slideshow"), output);
+                + "unsupported render parent: builtin/panorama"), output);
     }
 
     private String band(String colour, String x) {
