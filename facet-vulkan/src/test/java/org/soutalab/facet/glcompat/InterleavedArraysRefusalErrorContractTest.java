@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
+import java.util.Arrays;
 import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
@@ -133,7 +135,7 @@ final class InterleavedArraysRefusalErrorContractTest {
         ShaderManager.getInstance().setCurrentVertexFlags(savedVertexFlags);
         // After the VAO restore above, whose enable re-points also write
         // executor records: put the executor's per-VAO attrib records for
-        // the four conventional locations back exactly as captured
+        // every mapped conventional location back exactly as captured
         // (removing any this test created), then restore the gate.
         try {
             savedExecutorAttribs.restore();
@@ -250,6 +252,50 @@ final class InterleavedArraysRefusalErrorContractTest {
         assertEquals(offset, a.offset, "slot " + conv + " offset");
     }
 
+    /**
+     * Cleanup re-applies the saved enable for every conventional slot, and
+     * {@code applyConventionalEnabled} writes the executor record at each
+     * mapped location — including the secondary UV locations 3, 5 and 6,
+     * which no seeded slot uses. The executor snapshot must therefore
+     * cover every mapped location, not only the seeded slots': flip each
+     * mapped location's enabled bit, restore, and the original bit (or
+     * absence, which reads disabled) must be back.
+     */
+    @Test
+    void executorSnapshotRestoresEveryMappedConventionalLocation() {
+        final int[] locations = new int[VAOManager.CONV_COUNT];
+        int count = 0;
+        for (int conv = 0; conv < VAOManager.CONV_COUNT; conv++) {
+            final int location = VAOManager.conventionalLocation(conv);
+            if (location < 0) continue;
+            boolean seen = false;
+            for (int i = 0; i < count; i++) seen |= locations[i] == location;
+            if (!seen) locations[count++] = location;
+        }
+        final boolean[] enabledBefore = new boolean[count];
+        for (int i = 0; i < count; i++) enabledBefore[i] = executorEnabled(locations[i]);
+        final ExecutorAttribs snapshot = ExecutorAttribs.snapshot();
+        for (int i = 0; i < count; i++) {
+            if (enabledBefore[i]) {
+                DirectGlExecutor.EXECUTOR.disableVertexAttribArray(locations[i]);
+            } else {
+                DirectGlExecutor.EXECUTOR.enableVertexAttribArray(locations[i]);
+            }
+        }
+        snapshot.restore();
+        for (int i = 0; i < count; i++) {
+            assertEquals(enabledBefore[i], executorEnabled(locations[i]),
+                    "executor enabled bit at mapped location " + locations[i] + " restored");
+        }
+    }
+
+    private static boolean executorEnabled(int location) {
+        final IntBuffer params = IntBuffer.allocate(1);
+        // GL_VERTEX_ATTRIB_ARRAY_ENABLED
+        DirectGlExecutor.EXECUTOR.getVertexAttribi(location, 0x8622, params);
+        return params.get(0) != 0;
+    }
+
     private static void setShaderActive(boolean active) throws ReflectiveOperationException {
         final Field field = ShaderManager.class.getDeclaredField("active");
         field.setAccessible(true);
@@ -257,9 +303,12 @@ final class InterleavedArraysRefusalErrorContractTest {
     }
 
     /**
-     * Snapshot of the executor's per-VAO attrib records at the four
-     * conventional locations, taken by reflection because the records are
-     * package-private to the backend and no query seat exposes the offset
+     * Snapshot of the executor's per-VAO attrib records at every mapped
+     * conventional location (derived from {@code VAOManager.CONV_COUNT},
+     * so the secondary UV locations cleanup's enable loop writes are
+     * covered alongside the seeded slots), taken by reflection because
+     * the records are package-private to the backend and no query seat
+     * exposes the offset
      * or integer flag. A defined format writes these records through
      * {@code EXECUTOR.vertexAttribPointer} (and the enable re-points), so
      * cleanup restores every field exactly and removes a record this test
@@ -297,12 +346,19 @@ final class InterleavedArraysRefusalErrorContractTest {
                 final Object vao = vertexArrays.get(bound);
                 final Map<Integer, Object> attribs = vao == null ? null
                         : (Map<Integer, Object>) field(vao, "attribs");
-                final int[] locations = new int[SLOTS.length];
-                final Object[][] values = new Object[SLOTS.length][];
-                for (int i = 0; i < SLOTS.length; i++) {
-                    locations[i] = VAOManager.conventionalLocation(SLOTS[i]);
-                    final Object attrib = attribs == null || locations[i] < 0
-                            ? null : attribs.get(locations[i]);
+                final int[] mapped = new int[VAOManager.CONV_COUNT];
+                int count = 0;
+                for (int conv = 0; conv < VAOManager.CONV_COUNT; conv++) {
+                    final int location = VAOManager.conventionalLocation(conv);
+                    if (location < 0) continue;
+                    boolean seen = false;
+                    for (int i = 0; i < count; i++) seen |= mapped[i] == location;
+                    if (!seen) mapped[count++] = location;
+                }
+                final int[] locations = Arrays.copyOf(mapped, count);
+                final Object[][] values = new Object[count][];
+                for (int i = 0; i < count; i++) {
+                    final Object attrib = attribs == null ? null : attribs.get(locations[i]);
                     if (attrib != null) {
                         values[i] = new Object[FIELDS.length];
                         for (int f = 0; f < FIELDS.length; f++) {
