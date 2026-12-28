@@ -750,7 +750,7 @@ final class DirectGlCaptureQueryRouter {
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 return;
             case 0x0B22: // GL_LINE_WIDTH_RANGE - two values, not the point size
-                putFloatOrDouble(out, 0, 1.0f, asDouble);
+                putFloatOrDouble(out, 0, lineWidthRangeMin(), asDouble);
                 putFloatOrDouble(out, 1, lineWidthRangeMax(), asDouble);
                 return;
             case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - the float spelling of the int answer
@@ -768,7 +768,7 @@ final class DirectGlCaptureQueryRouter {
                 putFloatOrDouble(out, 2, 0.0f, asDouble);
                 return;
             case 0x846E: // GL_ALIASED_LINE_WIDTH_RANGE - the device's range, not the width currently set
-                putFloatOrDouble(out, 0, 1.0f, asDouble);
+                putFloatOrDouble(out, 0, lineWidthRangeMin(), asDouble);
                 putFloatOrDouble(out, 1, lineWidthRangeMax(), asDouble);
                 return;
             case 0x0B02: { // GL_CURRENT_NORMAL - the FFP owner's current normal (glNormal's only seat)
@@ -867,10 +867,14 @@ final class DirectGlCaptureQueryRouter {
         }
     }
 
-    /** {@return the max of the line-width range the queries answer}: the device's limit, or 1.0 before a backend exists. */
+    /** {@return the effective minimum of the published line-width range, matching GLSM and the state tracker. */
+    private static float lineWidthRangeMin() {
+        return org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMin();
+    }
+
+    /** {@return the effective maximum of the published line-width range, matching GLSM and the state tracker. */
     private static float lineWidthRangeMax() {
-        Lane2ImmediateRecorder vulkan = DirectGlCaptureEntry.vulkanBackend();
-        return vulkan != null ? vulkan.facet$lineWidthRangeMax() : 1.0f;
+        return org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMax();
     }
 
     /** {@return the min of the point-size range the queries answer}: the device's effective range, or 1.0 before a backend exists. */

@@ -50,7 +50,7 @@ class GlDeviceLimitsPublishRangeContractTest {
     }
 
     @Test
-    void stateTrackerRangeQueriesAnswerThePublishedLimits() {
+    void stateTrackerRangeQueriesAnswerThePublishedLimits() throws Exception {
         publish(1.0f, 64.0f, 0.25f, 1.5f, 7.5f);
 
         FloatBuffer lineRange = FloatBuffer.allocate(2);
@@ -64,6 +64,40 @@ class GlDeviceLimitsPublishRangeContractTest {
         assertEquals(7.5f, aliasedLineRange.get(1), "GL_ALIASED_LINE_WIDTH_RANGE answers the same maximum");
         assertEquals(1.5f, DirectGlExecutor.EXECUTOR.getFloat(0x0B22),
                 "the scalar form of the line-width range answers its first component");
+
+        Object previousEntry = null;
+        java.lang.reflect.Field installedField = null;
+        try {
+            var ctor = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.class
+                    .getDeclaredConstructor();
+            ctor.setAccessible(true);
+            installedField = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.class
+                    .getDeclaredField("installed");
+            installedField.setAccessible(true);
+            previousEntry = installedField.get(null);
+            installedField.set(null, ctor.newInstance());
+            long captureOut = org.lwjgl.system.MemoryUtil.nmemAlloc(8);
+            try {
+                org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.getFloats(0x0B22, captureOut, false);
+                assertEquals(1.5f, org.lwjgl.system.MemoryUtil.memGetFloat(captureOut),
+                        "capture GL_LINE_WIDTH_RANGE answers the published minimum");
+                assertEquals(7.5f, org.lwjgl.system.MemoryUtil.memGetFloat(captureOut + 4L),
+                        "capture GL_LINE_WIDTH_RANGE answers the published maximum");
+                org.lwjgl.system.MemoryUtil.memPutFloat(captureOut, -1.0f);
+                org.lwjgl.system.MemoryUtil.memPutFloat(captureOut + 4L, -1.0f);
+                org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.getFloats(0x846E, captureOut, false);
+                assertEquals(1.5f, org.lwjgl.system.MemoryUtil.memGetFloat(captureOut),
+                        "capture GL_ALIASED_LINE_WIDTH_RANGE answers the same minimum");
+                assertEquals(7.5f, org.lwjgl.system.MemoryUtil.memGetFloat(captureOut + 4L),
+                        "capture GL_ALIASED_LINE_WIDTH_RANGE answers the same maximum");
+            } finally {
+                org.lwjgl.system.MemoryUtil.nmemFree(captureOut);
+            }
+        } finally {
+            if (installedField != null) {
+                installedField.set(null, previousEntry);
+            }
+        }
 
         FloatBuffer pointRange = FloatBuffer.allocate(2);
         DirectGlExecutor.EXECUTOR.getFloat(0x0B12, pointRange);

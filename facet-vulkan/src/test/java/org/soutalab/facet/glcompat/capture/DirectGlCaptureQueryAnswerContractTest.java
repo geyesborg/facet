@@ -352,7 +352,7 @@ final class DirectGlCaptureQueryAnswerContractTest {
     }
 
     @Test
-    void samplerBindingQueriesAnswerTheBoundSamplerOnTheActiveUnit() {
+    void samplerBindingQueriesAnswerTheBoundSamplerOnTheActiveUnit() throws Exception {
         DirectGlExecutor.EXECUTOR.getError();
         int savedGlsmUnit = GLSMTextures.getActiveTextureUnit();
         int sampler = 0;
@@ -374,6 +374,13 @@ final class DirectGlCaptureQueryAnswerContractTest {
                     MemoryUtil.memPutInt(address, -777);
                     assertTrue(DirectGlCaptureEntry.getIntegers(GL33.GL_SAMPLER_BINDING, address));
                     assertEquals(sampler, MemoryUtil.memGetInt(address));
+                    MemoryUtil.memPutInt(address, sampler);
+                    dispatch("glDeleteSamplers", 1L, address);
+                    assertEquals(0, GLSMQueries.glGetInteger(GL33.GL_SAMPLER_BINDING),
+                            "raw sampler deletion unbinds the deleted sampler for GLSM queries");
+                    assertEquals(0, DirectGlCaptureEntry.getInteger(GL33.GL_SAMPLER_BINDING),
+                            "raw sampler deletion clears the capture query binding");
+                    sampler = 0;
                 } finally {
                     MemoryUtil.memFree(out);
                 }
