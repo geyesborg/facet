@@ -2059,7 +2059,7 @@ final class DirectGlResourceStore {
     /** Reserves a fresh buffer name from the shared raw-id window and advances the internal allocator past it. */
     int reserveBufferName() {
         for (;;) {
-            int name = RenderObjectIds.reserve(1);
+            int name = org.soutalab.facet.vulkan.RenderObjectIds.reserve(1);
             if (!this.buffers.containsKey(name)) {
                 this.buffers.put(name, new DirectGlRecords.Buffer());
                 if (name >= this.nextBuffer) {
