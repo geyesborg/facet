@@ -68,6 +68,7 @@ import org.soutalab.facet.vulkan.shader.ModGlslTranslator;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
@@ -3201,13 +3202,99 @@ public final class FacetPackCompiler {
         return i < source.length() && source.charAt(i) == ';' ? i + 1 : -1;
     }
 
-    /** A GLSL float literal for a compile-time constant: plain decimal, always with a point. */
-    private static String floatLiteral(float value) {
+    /**
+     * A GLSL float literal for a compile-time constant: plain decimal,
+     * always with a point. The spelling is read off the
+     * {@code Float.toString} token in place instead of building a
+     * {@code BigDecimal} per baked alpha-test reference: a plain token
+     * returns as-is (except -0.0, whose sign BigDecimal dropped), and
+     * an exponent token shifts its point into one exact-sized char
+     * array, keeping the trailing mantissa zeros BigDecimal's scale
+     * kept (1.0E-4 is 0.00010, 1.0E7 is 10000000.0 with the point the
+     * literal needs).
+     */
+    static String floatLiteral(float value) {
         if (!Float.isFinite(value)) {
             value = 0.0f;
         }
-        String plain = new java.math.BigDecimal(Float.toString(value)).toPlainString();
-        return plain.indexOf('.') >= 0 ? plain : plain + ".0";
+        String token = Float.toString(value);
+        int e = token.indexOf('E');
+        if (e < 0) {
+            return token.equals("-0.0") ? "0.0" : token;
+        }
+        int exponent = 0;
+        int i = e + 1;
+        boolean exponentNegative = false;
+        if (token.charAt(i) == '-') {
+            exponentNegative = true;
+            i++;
+        }
+        for (; i < token.length(); i++) {
+            exponent = exponent * 10 + (token.charAt(i) - '0');
+        }
+        if (exponentNegative) {
+            exponent = -exponent;
+        }
+        int dot = token.indexOf('.');
+        boolean negative = token.charAt(0) == '-';
+        int start = negative ? 1 : 0;
+        int intLength = dot - start;
+        int fracLength = e - dot - 1;
+        int digitsLength = intLength + fracLength;
+        int scale = fracLength - exponent;
+        int signLength = negative ? 1 : 0;
+        char[] out;
+        int p = 0;
+        if (scale <= 0) {
+            out = new char[signLength + digitsLength - scale + 2];
+            if (negative) {
+                out[p++] = '-';
+            }
+            token.getChars(start, dot, out, p);
+            p += intLength;
+            token.getChars(dot + 1, e, out, p);
+            p += fracLength;
+            Arrays.fill(out, p, out.length - 2, '0');
+            out[out.length - 2] = '.';
+            out[out.length - 1] = '0';
+        } else {
+            int point = digitsLength - scale;
+            if (point > 0) {
+                out = new char[signLength + digitsLength + 1];
+                if (negative) {
+                    out[p++] = '-';
+                }
+                if (point <= intLength) {
+                    token.getChars(start, start + point, out, p);
+                    p += point;
+                    out[p++] = '.';
+                    token.getChars(start + point, dot, out, p);
+                    p += intLength - point;
+                    token.getChars(dot + 1, e, out, p);
+                } else {
+                    token.getChars(start, dot, out, p);
+                    p += intLength;
+                    int take = point - intLength;
+                    token.getChars(dot + 1, dot + 1 + take, out, p);
+                    p += take;
+                    out[p++] = '.';
+                    token.getChars(dot + 1 + take, e, out, p);
+                }
+            } else {
+                out = new char[signLength + 2 - point + digitsLength];
+                if (negative) {
+                    out[p++] = '-';
+                }
+                out[p++] = '0';
+                out[p++] = '.';
+                Arrays.fill(out, p, p - point, '0');
+                p += -point;
+                token.getChars(start, dot, out, p);
+                p += intLength;
+                token.getChars(dot + 1, e, out, p);
+            }
+        }
+        return new String(out);
     }
 
     private Optional<PatchedSources> patchCatalogSource(
