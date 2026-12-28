@@ -41,6 +41,8 @@ class ClsScreenSlideshowContractTest {
                 "a frame past the end wraps to the next cycle");
         assertEquals(0xffff0000, centre(show("\"frame\":\"99\"")),
                 "99 wraps through 3 slides back to the first");
+        assertEquals(0xff0000ff, centre(show("\"frame\":\"2147483648\"")),
+                "a finite frame past 2^31 wraps by its true remainder, not Integer.MAX_VALUE");
         assertEquals(0xffff0000, centre(show("\"frame\":\"-5\"")),
                 "a negative frame is the first slide, not a wrap");
         assertEquals(0xff0000ff, centre(show("\"frame\":\"frame_count - 1\"")),
