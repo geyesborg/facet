@@ -7,6 +7,7 @@ import net.minecraft.client.renderer.vertex.VertexFormat;
 import net.minecraft.client.renderer.vertex.VertexFormatElement;
 import net.minecraft.util.EnumFacing;
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.geometry.GeneralQuad;
 
 import it.unimi.dsi.fastutil.bytes.ByteArrayList;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
@@ -215,6 +216,39 @@ class ForgeBlockFaceDataPoolQuadCensusTest {
         assertTrue(pool.append(noUvQuad(null)));
         String key = onlyKey(ForgeBlockFaceData.poolQuadCensusSnapshot());
         assertTrue(key.startsWith("flagged sprite=<null> fmt="), key);
+    }
+
+    @Test
+    void mixedUvAndNoUvQuadsKeepFreshCornerUvsAcrossAppends() {
+        ForgeBlockFaceData.resetPoolQuadCensus();
+        Pool pool = new Pool();
+        TextureAtlasSprite stone = spriteAt("minecraft:blocks/stone", 0, 0);
+        TextureAtlasSprite belt = spriteAt("immersiveengineering:blocks/conveyor", 256, 512);
+
+        assertTrue(pool.append(itemQuad(stone, stone)));
+        assertTrue(pool.append(noUvQuad(stone)));
+        assertTrue(pool.append(itemQuad(belt, belt)));
+
+        assertEquals(24, pool.atlasUvs.size());
+        float[][] stoneCorners = corners(stone);
+        for (int c = 0; c < 4; c++) {
+            assertEquals(stoneCorners[c][0], pool.atlasUvs.getFloat(c * 2), 0.0f);
+            assertEquals(stoneCorners[c][1], pool.atlasUvs.getFloat(c * 2 + 1), 0.0f);
+        }
+        for (int i = 8; i < 16; i++) {
+            assertTrue(Float.isNaN(pool.atlasUvs.getFloat(i)));
+        }
+        float[][] beltCorners = corners(belt);
+        for (int c = 0; c < 4; c++) {
+            assertEquals(beltCorners[c][0], pool.atlasUvs.getFloat(16 + c * 2), 0.0f);
+            assertEquals(beltCorners[c][1], pool.atlasUvs.getFloat(16 + c * 2 + 1), 0.0f);
+        }
+        assertEquals(12, pool.uvs.size());
+        for (int q = 0; q < 3; q++) {
+            for (int c = 0; c < 4; c++) {
+                assertEquals(GeneralQuad.fullSpriteUvPacked(c), pool.uvs.getInt(q * 4 + c));
+            }
+        }
     }
 
     @Test
