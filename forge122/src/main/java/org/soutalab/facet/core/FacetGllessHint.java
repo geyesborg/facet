@@ -978,7 +978,11 @@ public final class FacetGllessHint {
      * position the driver stored - already transformed by the modelview at set time - which is what the mirror holds.
      */
     public static void glGetLightfv(int light, int pname, long out) {
-        if (out == 0L) {
+        // Seat validation first: an invalid light/pname records
+        // GL_INVALID_ENUM and a null pointer GL_INVALID_VALUE, writing
+        // nothing, exactly as the GLSM getter; only a valid query is
+        // answered from the mirror below.
+        if (org.soutalab.facet.glcompat.GLSMLighting.refuseLightQuery(light, pname, out != 0L)) {
             return;
         }
         int index = light - 0x4000; // GL_LIGHT0
@@ -1020,7 +1024,7 @@ public final class FacetGllessHint {
         }
     }
 
-    /** How many floats a {@code glGetLightfv} pname writes; a pname this stub does not model answers one zero. */
+    /** How many floats a valid {@code glGetLightfv} pname writes (undefined pnames are refused before this). */
     private static int lightComponents(int pname) {
         switch (pname) {
             case 0x1200: // GL_AMBIENT
@@ -1108,7 +1112,7 @@ public final class FacetGllessHint {
 
     /** Raw {@code glGetLightiv}: the light record in integer components, the shape GL's int query writes. */
     public static void glGetLightiv(int light, int pname, long out) {
-        if (out == 0L) {
+        if (org.soutalab.facet.glcompat.GLSMLighting.refuseLightQuery(light, pname, out != 0L)) {
             return;
         }
         int index = light - 0x4000;
@@ -1139,7 +1143,7 @@ public final class FacetGllessHint {
 
     /** Raw {@code glGetMaterialiv}: the same zero components as the float form, in integer width. */
     public static void glGetMaterialiv(int face, int pname, long out) {
-        if (out == 0L) {
+        if (org.soutalab.facet.glcompat.GLSMLighting.refuseMaterialQuery(face, pname, out != 0L)) {
             return;
         }
         int components = pname == 0x1601 ? 1 : pname == 0x1603 ? 3 : 4;
@@ -1150,7 +1154,7 @@ public final class FacetGllessHint {
 
     /** Raw {@code glGetMaterialfv}: the material face this lighting model does not carry answers black/zero. */
     public static void glGetMaterialfv(int face, int pname, long out) {
-        if (out == 0L) {
+        if (org.soutalab.facet.glcompat.GLSMLighting.refuseMaterialQuery(face, pname, out != 0L)) {
             return;
         }
         int components;
@@ -1161,7 +1165,7 @@ public final class FacetGllessHint {
             case 0x1603: // GL_COLOR_INDEXES
                 components = 3;
                 break;
-            default: // AMBIENT, DIFFUSE, SPECULAR, EMISSION, AMBIENT_AND_DIFFUSE
+            default: // AMBIENT, DIFFUSE, SPECULAR, EMISSION (AMBIENT_AND_DIFFUSE is refused above)
                 components = 4;
                 break;
         }
@@ -1177,11 +1181,18 @@ public final class FacetGllessHint {
      */
     public static void glLightfv(int light, int pname, long address) {
         int components = org.soutalab.facet.glcompat.GLSMLighting.lightParamComponents(pname);
+        // No hint-level guard: an invalid light/pname or a null pointer goes
+        // to the seat (empty buffer when there is nothing safe to read),
+        // which records GL_INVALID_ENUM / GL_INVALID_VALUE exactly as the
+        // GLSM spelling does instead of vanishing here with GL_NO_ERROR.
+        // The backend mirror below still runs only for a valid call.
+        org.soutalab.facet.glcompat.GLSMLighting.glLight(light, pname,
+                components > 0 && address != 0L
+                        ? org.lwjgl.system.MemoryUtil.memFloatBuffer(address, components)
+                        : java.nio.FloatBuffer.allocate(0));
         if (components == 0 || address == 0L || light < 0x4000 || light >= 0x4008) {
             return;
         }
-        org.soutalab.facet.glcompat.GLSMLighting.glLight(light, pname,
-                org.lwjgl.system.MemoryUtil.memFloatBuffer(address, components));
         int index = light - 0x4000; // GL_LIGHT0
         if (index >= 2) {
             return;
@@ -1206,28 +1217,28 @@ public final class FacetGllessHint {
     /** Raw {@code glLightiv}: the integer spelling of {@link #glLightfv} (seat only). */
     public static void glLightiv(int light, int pname, long address) {
         int components = org.soutalab.facet.glcompat.GLSMLighting.lightParamComponents(pname);
-        if (components > 0 && address != 0L && light >= 0x4000 && light < 0x4008) {
-            org.soutalab.facet.glcompat.GLSMLighting.glLight(light, pname,
-                    org.lwjgl.system.MemoryUtil.memIntBuffer(address, components));
-        }
+        org.soutalab.facet.glcompat.GLSMLighting.glLight(light, pname,
+                components > 0 && address != 0L
+                        ? org.lwjgl.system.MemoryUtil.memIntBuffer(address, components)
+                        : java.nio.IntBuffer.allocate(0));
     }
 
     /** Raw {@code glMaterialfv}: ambient/diffuse/specular/emission/shininess to the seat. */
     public static void glMaterialfv(int face, int pname, long address) {
         int components = org.soutalab.facet.glcompat.GLSMLighting.materialParamComponents(pname);
-        if (components > 0 && address != 0L && (face == 0x0404 || face == 0x0405 || face == 0x0408)) {
-            org.soutalab.facet.glcompat.GLSMLighting.glMaterial(face, pname,
-                    org.lwjgl.system.MemoryUtil.memFloatBuffer(address, components));
-        }
+        org.soutalab.facet.glcompat.GLSMLighting.glMaterial(face, pname,
+                components > 0 && address != 0L
+                        ? org.lwjgl.system.MemoryUtil.memFloatBuffer(address, components)
+                        : java.nio.FloatBuffer.allocate(0));
     }
 
     /** Raw {@code glMaterialiv}: the integer spelling of {@link #glMaterialfv}. */
     public static void glMaterialiv(int face, int pname, long address) {
         int components = org.soutalab.facet.glcompat.GLSMLighting.materialParamComponents(pname);
-        if (components > 0 && address != 0L && (face == 0x0404 || face == 0x0405 || face == 0x0408)) {
-            org.soutalab.facet.glcompat.GLSMLighting.glMaterial(face, pname,
-                    org.lwjgl.system.MemoryUtil.memIntBuffer(address, components));
-        }
+        org.soutalab.facet.glcompat.GLSMLighting.glMaterial(face, pname,
+                components > 0 && address != 0L
+                        ? org.lwjgl.system.MemoryUtil.memIntBuffer(address, components)
+                        : java.nio.IntBuffer.allocate(0));
     }
 
     /**
@@ -1236,11 +1247,15 @@ public final class FacetGllessHint {
      */
     public static void glLightModelfv(int pname, long address) {
         int components = org.soutalab.facet.glcompat.GLSMLighting.lightModelParamComponents(pname);
+        // Seat first, unguarded, as in glLightfv; the ambient mirror below
+        // still runs only for a valid call with a real pointer.
+        org.soutalab.facet.glcompat.GLSMLighting.glLightModel(pname,
+                components > 0 && address != 0L
+                        ? org.lwjgl.system.MemoryUtil.memFloatBuffer(address, components)
+                        : java.nio.FloatBuffer.allocate(0));
         if (components == 0 || address == 0L) {
             return;
         }
-        org.soutalab.facet.glcompat.GLSMLighting.glLightModel(pname,
-                org.lwjgl.system.MemoryUtil.memFloatBuffer(address, components));
         if (pname != 0x0B53) { // GL_LIGHT_MODEL_AMBIENT
             return;
         }
@@ -1256,30 +1271,26 @@ public final class FacetGllessHint {
     /** Raw {@code glLightModeliv}: the integer spelling of {@link #glLightModelfv} (seat only). */
     public static void glLightModeliv(int pname, long address) {
         int components = org.soutalab.facet.glcompat.GLSMLighting.lightModelParamComponents(pname);
-        if (components > 0 && address != 0L) {
-            org.soutalab.facet.glcompat.GLSMLighting.glLightModel(pname,
-                    org.lwjgl.system.MemoryUtil.memIntBuffer(address, components));
-        }
+        org.soutalab.facet.glcompat.GLSMLighting.glLightModel(pname,
+                components > 0 && address != 0L
+                        ? org.lwjgl.system.MemoryUtil.memIntBuffer(address, components)
+                        : java.nio.IntBuffer.allocate(0));
     }
 
     // Raw lighting scalar setters + shade model (e99): each GLSM seat and its capture route
     // already existed; the transformer answered these names from its no-op set, so a mod
     // setting them straight through GL11 silently kept the last mirrored value. The hint
-    // forwards to the same seat the mirrored path writes. Guards mirror GL's error cases:
-    // the seats index lightDataStates[light - GL_LIGHT0] unchecked and throw on a bad face.
+    // forwards to the same seat the mirrored path writes, unguarded: a bad light/face/pname
+    // is refused by the seat with GL_INVALID_ENUM recorded, exactly as the GLSM spelling.
 
     /** A raw {@code GL11.glLightf}: spot exponent/cutoff and attenuation terms. */
     public static void glLightf(int light, int pname, float param) {
-        if (light >= 0x4000 && light < 0x4008) {
-            org.soutalab.facet.glcompat.GLSMLighting.glLightf(light, pname, param);
-        }
+        org.soutalab.facet.glcompat.GLSMLighting.glLightf(light, pname, param);
     }
 
     /** A raw {@code GL11.glLighti}: the integer spelling of {@link #glLightf}. */
     public static void glLighti(int light, int pname, int param) {
-        if (light >= 0x4000 && light < 0x4008) {
-            org.soutalab.facet.glcompat.GLSMLighting.glLighti(light, pname, param);
-        }
+        org.soutalab.facet.glcompat.GLSMLighting.glLighti(light, pname, param);
     }
 
     /** A raw {@code GL11.glLightModelf}: local-viewer / two-side lighting switches. */
@@ -1299,16 +1310,12 @@ public final class FacetGllessHint {
 
     /** A raw {@code GL11.glMaterialf}: shininess, the one scalar material term. */
     public static void glMaterialf(int face, int pname, float param) {
-        if (face == 0x0404 || face == 0x0405 || face == 0x0408) {
-            org.soutalab.facet.glcompat.GLSMLighting.glMaterialf(face, pname, param);
-        }
+        org.soutalab.facet.glcompat.GLSMLighting.glMaterialf(face, pname, param);
     }
 
     /** A raw {@code GL11.glMateriali}: the integer spelling of {@link #glMaterialf}. */
     public static void glMateriali(int face, int pname, int param) {
-        if (face == 0x0404 || face == 0x0405 || face == 0x0408) {
-            org.soutalab.facet.glcompat.GLSMLighting.glMateriali(face, pname, param);
-        }
+        org.soutalab.facet.glcompat.GLSMLighting.glMateriali(face, pname, param);
     }
 
     /** A raw {@code GL11.glShadeModel}: flat vs smooth interpolation (2.0e4 calls measured). */

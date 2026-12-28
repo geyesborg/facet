@@ -5,9 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.GLSMLighting;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 /**
  * Raw lighting scalar routing contract (e99): glLightf/glMaterialf and family sat in
@@ -22,6 +24,13 @@ final class RawLightingScalarCaptureContractTest {
     private static final int GL_SPOT_CUTOFF = 0x1206;
     private static final int GL_FRONT = 0x0404;
     private static final int GL_SHININESS = 0x1601;
+
+    // The refused calls below record GL_INVALID_ENUM in the shared error
+    // slot; drain it so later tests do not read this test's error.
+    @AfterEach
+    void drainErrorSlot() {
+        DirectGlExecutor.EXECUTOR.getError();
+    }
 
     @Test
     void captureRouteRecordsLightAndMaterialScalars() throws Exception {

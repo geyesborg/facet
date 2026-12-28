@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 /**
  * glColorMaterial guard contract: an invalid face or mode is GL_INVALID_ENUM
@@ -24,6 +25,9 @@ final class ColorMaterialInvalidPairContractTest {
     void cleanup() {
         DisplayListManager.glDeleteLists(LIST_ID, 1);
         DisplayListManager.abortIfLeaked();
+        // Refused lighting calls now record GL_INVALID_ENUM; drain it so
+        // it cannot leak into another test's glGetError.
+        DirectGlExecutor.EXECUTOR.getError();
     }
 
     @Test
