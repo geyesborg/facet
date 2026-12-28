@@ -48,8 +48,10 @@ class PixelStoreStateWarnOnceContractTest {
         assertFalse(PixelStoreState.rejectionWarnOnce(GL11.GL_UNPACK_ROW_LENGTH));
         assertSame(state, state.with(GL12.GL_PACK_SKIP_IMAGES, -2));
         assertFalse(PixelStoreState.rejectionWarnOnce(GL12.GL_PACK_SKIP_IMAGES));
-        assertSame(state, state.with(GL11.GL_PACK_SWAP_BYTES, 2));
-        assertFalse(PixelStoreState.rejectionWarnOnce(GL11.GL_PACK_SWAP_BYTES));
+        PixelStoreState normalized = state.with(GL11.GL_PACK_SWAP_BYTES, 2);
+        assertTrue(normalized.swapBytes(), "boolean pixel-store values normalize nonzero to true");
+        assertTrue(PixelStoreState.rejectionWarnOnce(GL11.GL_PACK_SWAP_BYTES),
+                "boolean normalization does not spend the rejection warning");
     }
 
     @Test

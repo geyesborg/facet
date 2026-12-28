@@ -88,8 +88,8 @@ public record PixelStoreState(int alignment, int rowLength, int skipRows, int sk
 
     /**
      * Whether {@code param} is a legal value for the pixel-store pname: alignments are
-     * 1, 2, 4 or 8; lengths and skips are non-negative; swap-bytes and lsb-first are 0 or 1.
-     * Unknown pnames accept any value (they are ignored rather than value-refused).
+     * 1, 2, 4 or 8; lengths and skips are non-negative; boolean pnames accept any integer
+     * and normalize nonzero to true (GL spec). Unknown pnames accept any value.
      */
     public static boolean isValidParam(int pname, int param) {
         return switch (pname) {
@@ -100,9 +100,16 @@ public record PixelStoreState(int alignment, int rowLength, int skipRows, int sk
                  GL11.GL_UNPACK_SKIP_PIXELS, GL11.GL_PACK_SKIP_PIXELS,
                  GL12.GL_UNPACK_IMAGE_HEIGHT, GL12.GL_PACK_IMAGE_HEIGHT,
                  GL12.GL_UNPACK_SKIP_IMAGES, GL12.GL_PACK_SKIP_IMAGES -> param >= 0;
-            case GL11.GL_UNPACK_SWAP_BYTES, GL11.GL_PACK_SWAP_BYTES,
-                 GL11.GL_UNPACK_LSB_FIRST, GL11.GL_PACK_LSB_FIRST -> param == 0 || param == 1;
             default -> true;
+        };
+    }
+
+    /** Whether {@code pname} is one of the four boolean pixel-store parameters. */
+    public static boolean isBooleanPname(int pname) {
+        return switch (pname) {
+            case GL11.GL_UNPACK_SWAP_BYTES, GL11.GL_PACK_SWAP_BYTES,
+                 GL11.GL_UNPACK_LSB_FIRST, GL11.GL_PACK_LSB_FIRST -> true;
+            default -> false;
         };
     }
 
@@ -160,10 +167,10 @@ public record PixelStoreState(int alignment, int rowLength, int skipRows, int sk
                 replaceInt(skipImages, pname, param, !(param < 0), "skip images must be non-negative",
                         () -> new PixelStoreState(alignment, rowLength, skipRows, skipPixels, imageHeight, param, swapBytes, lsbFirst));
             case GL11.GL_UNPACK_SWAP_BYTES, GL11.GL_PACK_SWAP_BYTES ->
-                replaceBool(swapBytes, pname, param, "boolean parameters must be 0 or 1",
+                replaceBool(swapBytes, param,
                         () -> new PixelStoreState(alignment, rowLength, skipRows, skipPixels, imageHeight, skipImages, param != 0, lsbFirst));
             case GL11.GL_UNPACK_LSB_FIRST, GL11.GL_PACK_LSB_FIRST ->
-                replaceBool(lsbFirst, pname, param, "boolean parameters must be 0 or 1",
+                replaceBool(lsbFirst, param,
                         () -> new PixelStoreState(alignment, rowLength, skipRows, skipPixels, imageHeight, skipImages, swapBytes, param != 0));
             default -> this;
         };
@@ -181,12 +188,8 @@ public record PixelStoreState(int alignment, int rowLength, int skipRows, int sk
         return replacement.get();
     }
 
-    private PixelStoreState replaceBool(boolean current, int pname, int param, String requirement,
+    private PixelStoreState replaceBool(boolean current, int param,
                                         java.util.function.Supplier<PixelStoreState> replacement) {
-        if (param != 0 && param != 1) {
-            reject(pname, param, requirement);
-            return this;
-        }
         return (param != 0) == current ? this : replacement.get();
     }
 

@@ -327,6 +327,9 @@ final class DirectGlCaptureNoopRouter {
             case "glDrawBuffer":
                 GLSMFramebuffer.glDrawBuffer((int) c[0]);
                 return 0L;
+            case "glNamedFramebufferDrawBuffer":
+                GLSMFramebuffer.glNamedFramebufferDrawBuffer((int) c[0], (int) c[1]);
+                return 0L;
             case "glDrawBuffers":
                 if (c[1] != 0L) {
                     GLSMFramebuffer.glDrawBuffers(MemoryUtil.memIntBuffer(c[1], (int) c[0]));

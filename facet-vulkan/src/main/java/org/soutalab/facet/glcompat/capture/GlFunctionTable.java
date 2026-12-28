@@ -420,7 +420,7 @@ public final class GlFunctionTable {
                 "glClearBufferuiv", "glStencilFunc", "glStencilFuncSeparate", "glStencilOp", "glStencilOpSeparate",
                 "glStencilMask", "glStencilMaskSeparate", "glPolygonMode",
                 "glPrimitiveRestartIndex", "glProvokingVertex",                "glSampleMaski", "glLogicOp", "glHint",
-                "glReadBuffer", "glDrawBuffer", "glDrawBuffers", "glClampColor",
+                "glReadBuffer", "glDrawBuffer", "glDrawBuffers", "glNamedFramebufferDrawBuffer", "glClampColor",
                 "glColorMaterial", "glMaterialf", "glMaterialfv", "glMateriali", "glLightf", "glLightfv",
                 "glLighti", "glLightiv", "glLightModelf", "glLightModelfv", "glLightModeli", "glLightModeliv",
                 "glShadeModel", "glTexGeni", "glTexGenf", "glTexGeniv", "glTexGenfv", "glAlphaFunc", "glNormal3f",

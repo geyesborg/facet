@@ -78,8 +78,8 @@ class DirectGlPixelStoreAnswerSingleProbeContractTest {
         assertEquals(GL_INVALID_VALUE, tracker.getError());
         assertEquals(64, tracker.getInteger(GL_UNPACK_ROW_LENGTH));
         tracker.pixelStorei(0x0CF0, 2); // GL_UNPACK_SWAP_BYTES
-        assertEquals(GL_INVALID_VALUE, tracker.getError());
-        assertEquals(0, tracker.getInteger(0x0CF0));
+        assertEquals(0, tracker.getError());
+        assertEquals(1, tracker.getInteger(0x0CF0), "boolean pixel-store values normalize nonzero to 1");
     }
 
     @Test

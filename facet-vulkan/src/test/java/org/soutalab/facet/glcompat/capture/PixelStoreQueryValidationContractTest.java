@@ -26,8 +26,9 @@ import org.soutalab.facet.vulkan.PixelUnpackState;
  * Contract for the sixteen GL pixel-store parameters across the GLSM, raw capture and
  * direct-GL entrances: valid values round-trip through every integer/float/boolean query,
  * defaults are GL's initials (alignment 4, everything else 0), and illegal values
- * (alignment not 1/2/4/8, negative lengths/skips, booleans not 0/1) are refused with
- * GL_INVALID_VALUE while the previously stored value keeps answering.
+ * (alignment not 1/2/4/8, negative lengths/skips) are refused with GL_INVALID_VALUE
+ * while the previously stored value keeps answering. Boolean pnames accept any integer
+ * and normalize nonzero to 1.
  */
 final class PixelStoreQueryValidationContractTest {
 
@@ -154,6 +155,9 @@ final class PixelStoreQueryValidationContractTest {
         DirectGlExecutor.EXECUTOR.getError();
 
         for (int pname : PNAMES) {
+            if (PixelStoreState.isBooleanPname(pname)) {
+                continue;
+            }
             int beforeGlsm = GLSMQueries.glGetInteger(pname);
             int beforeExecutor = DirectGlExecutor.EXECUTOR.getInteger(pname);
             int beforeCapture = DirectGlCaptureEntry.getInteger(pname);
@@ -165,6 +169,14 @@ final class PixelStoreQueryValidationContractTest {
 
             dispatch("glPixelStorei", pname, illegal);
             assertRefused(pname, illegal, "raw capture", beforeGlsm, beforeExecutor, beforeCapture, beforeBuffer);
+        }
+
+        for (int pname : new int[] {GL11.GL_PACK_SWAP_BYTES, GL11.GL_PACK_LSB_FIRST,
+                GL11.GL_UNPACK_SWAP_BYTES, GL11.GL_UNPACK_LSB_FIRST}) {
+            callGlsm(pname, 2);
+            assertAllQueries(pname, 1, "GLSM boolean normalization");
+            dispatch("glPixelStorei", pname, 3);
+            assertAllQueries(pname, 1, "raw capture boolean normalization");
         }
     }
 
@@ -179,8 +191,9 @@ final class PixelStoreQueryValidationContractTest {
         assertEquals(GL_INVALID_VALUE, fresh.getError());
         assertEquals(8, fresh.getInteger(GL11.GL_PACK_ALIGNMENT));
         fresh.pixelStorei(GL11.GL_PACK_SWAP_BYTES, 2);
-        assertEquals(GL_INVALID_VALUE, fresh.getError());
-        assertEquals(0, fresh.getInteger(GL11.GL_PACK_SWAP_BYTES));
+        assertEquals(0, fresh.getError());
+        assertEquals(1, fresh.getInteger(GL11.GL_PACK_SWAP_BYTES),
+                "boolean pixel-store values normalize nonzero to 1");
         fresh.pixelStorei(0x806D, -1); // GL_UNPACK_SKIP_IMAGES
         assertEquals(GL_INVALID_VALUE, fresh.getError());
         assertEquals(0, fresh.getInteger(0x806D));
@@ -191,9 +204,10 @@ final class PixelStoreQueryValidationContractTest {
         assertFalse(buffers.pixelStore(GL11.GL_UNPACK_ALIGNMENT, 3));
         assertEquals(GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError());
         assertEquals(before, buffers.pixelStore(GL11.GL_UNPACK_ALIGNMENT));
-        assertFalse(PixelUnpackState.current().pixelStore(GL11.GL_UNPACK_SWAP_BYTES, 2));
-        assertEquals(GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError());
-        assertEquals(0, PixelUnpackState.current().pixelStoreValue(GL11.GL_UNPACK_SWAP_BYTES));
+        assertTrue(PixelUnpackState.current().pixelStore(GL11.GL_UNPACK_SWAP_BYTES, 2));
+        assertEquals(0, DirectGlExecutor.EXECUTOR.getError());
+        assertEquals(1, PixelUnpackState.current().pixelStoreValue(GL11.GL_UNPACK_SWAP_BYTES),
+                "boolean pixel-store values normalize nonzero to 1");
     }
 
     private void assertAllQueries(int pname, int value, String context) {

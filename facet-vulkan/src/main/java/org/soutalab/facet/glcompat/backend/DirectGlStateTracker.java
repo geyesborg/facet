@@ -2098,6 +2098,6 @@ public final class DirectGlStateTracker {
             recordError(0x0501);
             return;
         }
-        this.pixelStore.put(pname, param);
+        this.pixelStore.put(pname, PixelStoreState.isBooleanPname(pname) ? (param != 0 ? 1 : 0) : param);
     }
 }

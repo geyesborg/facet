@@ -106,10 +106,10 @@ public final class GLSMFramebuffer {
             EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
             return;
         }
-        if (framebuffer == 0) {
-            if (!isCachingEnabled() || ctx().drawBuffer.getValue() != mode) beforeUncapturedStateChange();
-            if (isCachingEnabled()) mod(ctx().drawBuffer).setValue(mode);
+        if (framebuffer == ctx().drawFramebuffer && (!isCachingEnabled() || ctx().drawBuffer.getValue() != mode)) {
+            beforeUncapturedStateChange();
         }
+        if (framebuffer == 0 && isCachingEnabled()) mod(ctx().drawBuffer).setValue(mode);
         EXECUTOR.namedFramebufferDrawBuffer(framebuffer, mode);
     }
 
@@ -177,7 +177,7 @@ public final class GLSMFramebuffer {
             }
         }
         beforeUncapturedStateChange();
-        if (isCachingEnabled()) mod(ctx().drawBuffer).setValue(buffer);
+        if (ctx().drawFramebuffer == 0 && isCachingEnabled()) mod(ctx().drawBuffer).setValue(buffer);
         EXECUTOR.drawBuffers(buffer);
     }
 
@@ -190,7 +190,7 @@ public final class GLSMFramebuffer {
             }
         }
         beforeUncapturedStateChange();
-        if (bufs.hasRemaining() && isCachingEnabled()) {
+        if (bufs.hasRemaining() && ctx().drawFramebuffer == 0 && isCachingEnabled()) {
             mod(ctx().drawBuffer).setValue(bufs.get(bufs.position()));
         }
         EXECUTOR.drawBuffers(bufs);
@@ -205,7 +205,7 @@ public final class GLSMFramebuffer {
             }
         }
         beforeUncapturedStateChange();
-        if (bufs.length > 0 && isCachingEnabled()) {
+        if (bufs.length > 0 && ctx().drawFramebuffer == 0 && isCachingEnabled()) {
             mod(ctx().drawBuffer).setValue(bufs[0]);
         }
         EXECUTOR.drawBuffers(bufs);
