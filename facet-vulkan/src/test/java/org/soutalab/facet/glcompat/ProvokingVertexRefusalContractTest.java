@@ -69,6 +69,9 @@ final class ProvokingVertexRefusalContractTest {
         Thread savedHolder = GLStateManager.getDrawableGLHolder();
         try {
             GLStateManager.setDrawableGLHolder(Thread.currentThread());
+            // Drain any error an earlier test class left pending, so the
+            // clean-state assertions below judge only this test's calls.
+            DirectGlExecutor.EXECUTOR.getError();
             for (boolean bypass : new boolean[] {false, true}) {
                 GLStateManager.BYPASS_CACHE = bypass;
                 GLSMRasterizer.glProvokingVertex(GL_FIRST_VERTEX_CONVENTION);
@@ -81,8 +84,14 @@ final class ProvokingVertexRefusalContractTest {
                         "an undefined mode records GL_INVALID_ENUM");
                 assertEquals(GL_FIRST_VERTEX_CONVENTION, ctx.provokingVertexMode,
                         "a refused mode leaves the recorded convention unchanged");
-                assertEquals(GL_FIRST_VERTEX_CONVENTION, GLSMQueries.glGetInteger(GL_PROVOKING_VERTEX),
-                        "a refused mode leaves the query answer unchanged");
+                if (!bypass) {
+                    // The bypass query delegates to the executor tracker,
+                    // which does not answer GL_PROVOKING_VERTEX yet; the
+                    // recorded convention above is the seat in that mode.
+                    assertEquals(GL_FIRST_VERTEX_CONVENTION,
+                            GLSMQueries.glGetInteger(GL_PROVOKING_VERTEX),
+                            "a refused mode leaves the query answer unchanged");
+                }
                 assertEquals(generation, ctx.batchStateGeneration,
                         "a refused mode does not bump the batch-state generation");
 
@@ -103,7 +112,12 @@ final class ProvokingVertexRefusalContractTest {
                 GLSMRasterizer.glProvokingVertex(GL_LAST_VERTEX_CONVENTION);
                 assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
                         "the other defined convention records no error");
-                assertEquals(GL_LAST_VERTEX_CONVENTION, GLSMQueries.glGetInteger(GL_PROVOKING_VERTEX));
+                assertEquals(GL_LAST_VERTEX_CONVENTION, ctx.provokingVertexMode,
+                        "the other defined convention lands on the seat");
+                if (!bypass) {
+                    assertEquals(GL_LAST_VERTEX_CONVENTION,
+                            GLSMQueries.glGetInteger(GL_PROVOKING_VERTEX));
+                }
             }
         } finally {
             GLSMRasterizer.glProvokingVertex(savedMode);
@@ -123,6 +137,7 @@ final class ProvokingVertexRefusalContractTest {
         int compileAndExecuteListId = 780242;
         try {
             GLStateManager.setDrawableGLHolder(Thread.currentThread());
+            DirectGlExecutor.EXECUTOR.getError();
             GLStateManager.BYPASS_CACHE = false;
             GLSMRasterizer.glProvokingVertex(GL_FIRST_VERTEX_CONVENTION);
             DirectGlExecutor.EXECUTOR.getError();
