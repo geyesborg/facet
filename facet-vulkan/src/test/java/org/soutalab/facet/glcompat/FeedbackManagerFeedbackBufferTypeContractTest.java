@@ -4,8 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.nio.FloatBuffer;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 /**
  * {@code glFeedbackBuffer} accepts only {@code GL_2D}, {@code GL_3D},
@@ -17,6 +19,13 @@ import org.lwjgl.opengl.GL11;
  * in the refused buffer instead of the installed one.
  */
 final class FeedbackManagerFeedbackBufferTypeContractTest {
+
+    @AfterEach
+    void drainRecordedRefusalErrors() {
+        // Refused types record GL_INVALID_ENUM on the shared executor;
+        // drain it so no pending error leaks into a later test class.
+        DirectGlExecutor.EXECUTOR.getError();
+    }
 
     @Test
     void undefinedFeedbackTypesAreRefusedAndInstalledBufferSurvives() {
