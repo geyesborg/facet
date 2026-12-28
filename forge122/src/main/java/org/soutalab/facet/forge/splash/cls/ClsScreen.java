@@ -16,6 +16,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -41,6 +42,7 @@ final class ClsScreen {
     private static final Pattern PARAMETER_NAME = Pattern.compile("[a-zA-Z_]\\w*");
     private static final Pattern EXPLICIT_ALPHA_COLOUR = Pattern.compile("0[xX][0-9a-fA-F]{8}");
     private static final ClsExpression ALWAYS = ClsExpression.literal(true);
+    private static final ClsExpression NEVER = ClsExpression.literal(false);
     private static final ClsExpression ZERO = ClsExpression.literal(0L);
     private static final ClsExpression ONE = ClsExpression.literal(1L);
     private static final ClsExpression WHITE = ClsExpression.literal(0xffffffffL);
@@ -70,6 +72,7 @@ final class ClsScreen {
 
     private static final class Factory {
         final ClsExpression change;
+        final ClsExpression destroy;
         final Map<String, ClsExpression> locals;
         final Map<String, ClsExpression> kept;
         final List<Element> elements;
@@ -77,9 +80,10 @@ final class ClsScreen {
         Object previous;
         long count;
 
-        Factory(ClsExpression change, Map<String, ClsExpression> locals, Map<String, ClsExpression> kept,
-                List<Element> elements) {
+        Factory(ClsExpression change, ClsExpression destroy, Map<String, ClsExpression> locals,
+                Map<String, ClsExpression> kept, List<Element> elements) {
             this.change = change;
+            this.destroy = destroy;
             this.locals = locals;
             this.kept = kept;
             this.elements = elements;
@@ -247,7 +251,8 @@ final class ClsScreen {
                         warn("unsupported factory parent: " + parent);
                         continue;
                     }
-                    factories.add(new Factory(expression(factory, "change", ALWAYS), expressions(factory.get("variables")),
+                    factories.add(new Factory(expression(factory, "change", ALWAYS),
+                            expression(factory, "should_destroy", NEVER), expressions(factory.get("variables")),
                             expressions(factory.get("kept_variables")), factoryElements(factory.get("to_create"))));
                 } catch (IOException | IllegalArgumentException | IllegalStateException
                          | UnsupportedOperationException error) {
@@ -835,12 +840,31 @@ final class ClsScreen {
                 factory.previous = change;
             }
             boolean valid = false;
-            for (History item : factory.entries) {
+            for (Iterator<History> entries = factory.entries.iterator(); entries.hasNext();) {
+                History item = entries.next();
                 Map<String, Object> context = new HashMap<>(env);
                 context.putAll(item.saved);
                 context.put("factory_index", item.index);
                 context.put("factory_count", factory.count);
                 evaluate(factory.locals, context);
+                // should_destroy is evaluated per element per frame in
+                // the same context the element draws with; a destroyed
+                // element leaves both the factory and the shared
+                // history before it draws, and a failing expression
+                // warns (capped) and keeps the element.
+                boolean destroy;
+                try {
+                    destroy = truth(value(factory.destroy, context));
+                } catch (IllegalArgumentException error) {
+                    warn(error);
+                    destroy = false;
+                }
+                if (destroy) {
+                    entries.remove();
+                    history.remove(item);
+                    valid = true;
+                    continue;
+                }
                 for (Element element : factory.elements) {
                     boolean drawn = drawElement(g, element, context, width, height);
                     valid |= drawn;
