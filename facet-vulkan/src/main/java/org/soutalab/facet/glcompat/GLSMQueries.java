@@ -30,6 +30,7 @@ import org.lwjgl.opengl.GL40;
 import org.soutalab.facet.glcompat.states.PixelStoreState;
 import org.soutalab.facet.vulkan.GlDeviceLimits;
 import org.soutalab.facet.vulkan.GlsmBufferState;
+import org.soutalab.facet.vulkan.GlsmClientArrayState;
 
 import java.nio.ByteBuffer;
 import java.nio.DoubleBuffer;
@@ -318,10 +319,21 @@ public final class GLSMQueries {
             case GL15.GL_ELEMENT_ARRAY_BUFFER_BINDING -> ctx().vaos.boundEBO;
             case GL21.GL_PIXEL_UNPACK_BUFFER_BINDING -> ctx().boundPixelUnpackBuffer;
             case GL21.GL_PIXEL_PACK_BUFFER_BINDING -> ctx().boundPixelPackBuffer;
+            case 0x8F36 -> ctx().boundCopyReadBuffer; // GL_COPY_READ_BUFFER_BINDING
+            case 0x8F37 -> ctx().boundCopyWriteBuffer; // GL_COPY_WRITE_BUFFER_BINDING
+            case 0x8A28 -> { // GL_UNIFORM_BUFFER_BINDING
+                int bound = GlsmBufferState.current().bound(0x8A11);
+                yield bound < 0 ? 0 : bound;
+            }
+            case 0x90D6 -> { // GL_SHADER_STORAGE_BUFFER_BINDING
+                int bound = GlsmBufferState.current().bound(0x90D2);
+                yield bound < 0 ? 0 : bound;
+            }
+            case 0x8CA7 -> GlsmClientArrayState.current().boundRenderbuffer(); // GL_RENDERBUFFER_BINDING
 
             case GL20.GL_CURRENT_PROGRAM -> ctx().activeProgram;
 
-            case GL30.GL_VERTEX_ARRAY_BINDING -> ctx().boundVAO;
+            case GL30.GL_VERTEX_ARRAY_BINDING -> ctx().boundVAO == ctx().defaultVAO ? 0 : ctx().boundVAO;
 
             case GL30.GL_DRAW_FRAMEBUFFER_BINDING -> ctx().drawFramebuffer;
             case GL30.GL_READ_FRAMEBUFFER_BINDING -> ctx().readFramebuffer;
@@ -365,10 +377,12 @@ public final class GLSMQueries {
                 params.put(pos + 1, ctx().polygonState.getBackMode());
             }
             default -> {
-                if (!HAS_MULTIPLE_SET.contains(pname)) {
-                    params.put(params.position(), glGetInteger(pname));
-                } else if (!LegacyQueries.getIntegerv(ctx(), pname, params)) {
+                if (LegacyQueries.desc(pname) != 0) {
+                    LegacyQueries.getIntegerv(ctx(), pname, params);
+                } else if (HAS_MULTIPLE_SET.contains(pname)) {
                     EXECUTOR.getInteger(pname, params);
+                } else {
+                    params.put(params.position(), glGetInteger(pname));
                 }
             }
         }
@@ -498,6 +512,11 @@ public final class GLSMQueries {
                 final int pos = params.position();
                 params.put(pos, GlDeviceLimits.lineWidthMin());
                 params.put(pos + 1, GlDeviceLimits.lineWidthMax());
+            }
+            case GL11.GL_POINT_SIZE_RANGE, GL12.GL_ALIASED_POINT_SIZE_RANGE -> {
+                final int pos = params.position();
+                params.put(pos, GlDeviceLimits.pointSizeRangeMin());
+                params.put(pos + 1, GlDeviceLimits.pointSizeRangeMax());
             }
             case GL11.GL_LIGHT_MODEL_AMBIENT -> ctx().lightModel.ambient.get(params.position(), params);
             case GL14.GL_POINT_DISTANCE_ATTENUATION -> {

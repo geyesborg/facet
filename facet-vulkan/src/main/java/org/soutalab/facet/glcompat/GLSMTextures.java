@@ -39,6 +39,7 @@ import org.soutalab.facet.glcompat.recording.commands.TexSubImage2DCmd;
 import org.soutalab.facet.glcompat.stacks.TextureBindingStack;
 import org.soutalab.facet.glcompat.states.PixelStoreState;
 import org.soutalab.facet.vulkan.GlsmBufferState;
+import org.soutalab.facet.vulkan.NativeTextureBindings;
 import org.soutalab.facet.glcompat.states.TextureBinding;
 import org.soutalab.facet.glcompat.texture.TextureInfo;
 import org.soutalab.facet.glcompat.texture.TextureInfoCache;
@@ -364,6 +365,7 @@ public final class GLSMTextures {
     /** Bind tail shared by both caching paths: mirror the bind, then settle any deferred-delete rescue. */
     private static void finishTextureBind(int target, int activeUnit, int texture, long claim) {
         // Mirror executed binds even during GL_COMPILE_AND_EXECUTE recording and on cache hits.
+        NativeTextureBindings.current().bindTexture(target, texture);
         notifyTextureBindSync(target, activeUnit, texture);
         GLSMTextureLifetime.finishRescue(target, texture, claim);
     }

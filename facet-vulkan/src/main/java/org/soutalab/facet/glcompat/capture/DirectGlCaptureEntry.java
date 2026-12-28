@@ -1331,6 +1331,18 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         return FramebufferBindings.current().bindSerial();
     }
 
+    /** Mirrors the bound pixel-pack buffer into the installed capture entry the readback paths read. */
+    public static void notePixelPackBuffer(int buffer) {
+        DirectGlCaptureEntry entry = installed;
+        if (entry != null) entry.pixelPackBuffer = buffer;
+    }
+
+    /** Clears the installed capture entry's pixel-pack binding when it named the deleted buffer. */
+    public static void forgetPixelPackBuffer(int buffer) {
+        DirectGlCaptureEntry entry = installed;
+        if (entry != null && entry.pixelPackBuffer == buffer) entry.pixelPackBuffer = 0;
+    }
+
     /** The bound pixel pack buffer record (the unpack half lives in {@link PixelUnpackState}). */
     public static int pixelPackBuffer() {
         DirectGlCaptureEntry entry = installed;
@@ -3103,13 +3115,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     /** The transformer's buffer-binding route: the same seat writes the dispatch makes. */
     public static void bindBufferRoute(int target, int name) {
         DirectGlCaptureEntry entry = installed;
-        if (entry == null) {
-            if (target == 0x8892) { // GL_ARRAY_BUFFER
-                NativeGeometryBuffer.bindId(name);
-            }
-            return;
-        }
-        entry.bindBuffer(target, name);
+        if (entry != null) entry.bindBuffer(target, name);
         GLSMBuffers.glBindBuffer(target, name);
     }
 
@@ -3337,6 +3343,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * kind-aware; the shader/program family seats tag SHADER / PROGRAM explicitly
      * because their names come out of the converter's own id space.
      */
+    private static int reserveFreshBufferName() {
+        return DirectGlExecutor.EXECUTOR.reserveBufferName();
+    }
+
     private long generate(GlFn fn, long[] c) {
         if (GlsmNameLedger.kindForGenerateName(fn.name) == GlsmNameLedger.NameKind.TEXTURE) {
             // Raw texture generation is the lifetime's retirement point, as it is in
@@ -3381,10 +3391,19 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GlsmNameLedger.current().addName(id, GlsmNameLedger.NameKind.PROGRAM);
                 return id;
             }
+            GlsmNameLedger.NameKind kind = GlsmNameLedger.kindForGenerateName(fn.name);
+            if (kind == GlsmNameLedger.NameKind.BUFFER) {
+                int first = 0;
+                for (int i = 0; i < range; i++) {
+                    int name = reserveFreshBufferName();
+                    if (i == 0) first = name;
+                    GlsmNameLedger.current().addName(name, kind);
+                }
+                return first;
+            }
             int scalar = RenderObjectIds.reserve(range);
             for (int i = 0; i < range; i++) {
-                GlsmNameLedger.current().addName(scalar + i,
-                        GlsmNameLedger.kindForGenerateName(fn.name));
+                GlsmNameLedger.current().addName(scalar + i, kind);
             }
             return scalar;
         }
@@ -3413,7 +3432,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         int n = countFromArgs(fn, c, outIndex);
         GlsmNameLedger.NameKind kind = GlsmNameLedger.kindForGenerateName(fn.name);
         for (int i = 0; i < n; i++) {
-            int name = RenderObjectIds.reserve(1);
+            int name = kind == GlsmNameLedger.NameKind.BUFFER
+                    ? reserveFreshBufferName() : RenderObjectIds.reserve(1);
             GlsmNameLedger.current().addName(name, kind);
             MemoryUtil.memPutInt(out + (long) i * 4L, name);
         }

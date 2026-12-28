@@ -417,9 +417,19 @@ public final class GLSMFramebuffer {
 
     public static boolean glIsRenderbuffer(int renderbuffer) { rejectExitCapture(); return EXECUTOR.isRenderbuffer(renderbuffer); }
 
-    public static void glBindRenderbuffer(int target, int renderbuffer) { rejectExitCapture(); EXECUTOR.bindRenderbuffer(target, renderbuffer); }
+    public static void glBindRenderbuffer(int target, int renderbuffer) {
+        rejectExitCapture();
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindRenderbuffer(renderbuffer);
+        EXECUTOR.bindRenderbuffer(target, renderbuffer);
+    }
 
-    public static void glDeleteRenderbuffers(int renderbuffer) { rejectExitCapture(); EXECUTOR.deleteRenderbuffers(renderbuffer); }
+    public static void glDeleteRenderbuffers(int renderbuffer) {
+        rejectExitCapture();
+        if (org.soutalab.facet.vulkan.GlsmClientArrayState.current().boundRenderbuffer() == renderbuffer) {
+            org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindRenderbuffer(0);
+        }
+        EXECUTOR.deleteRenderbuffers(renderbuffer);
+    }
 
     public static void glRenderbufferStorage(int target, int internalformat, int width, int height) { rejectExitCapture(); EXECUTOR.renderbufferStorage(target, internalformat, width, height); }
 

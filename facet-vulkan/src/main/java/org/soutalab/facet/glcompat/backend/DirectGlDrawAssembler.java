@@ -297,7 +297,8 @@ final class DirectGlDrawAssembler {
         // rasterised degenerate triangles without a single refusal (glprobe S1 -
         // the display list's uint32 EBO read as uint16 under the probe's VAO).
         DirectGlRecords.VertexArray vao = currentVertexArray();
-        if (vao.elementBuffer == 0) {
+        if (vao.elementBuffer == 0
+                || this.shell.resourceStore.isBufferDeletePending(vao.elementBuffer)) {
             this.shell.resourceStore.boundBuffers.remove(GL_ELEMENT_ARRAY_BUFFER);
         } else {
             this.shell.resourceStore.boundBuffers.put(GL_ELEMENT_ARRAY_BUFFER, vao.elementBuffer);

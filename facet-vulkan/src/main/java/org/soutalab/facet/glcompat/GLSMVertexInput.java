@@ -171,7 +171,9 @@ public final class GLSMVertexInput {
      * Bind-side local update, after the executor bind: a same-name rebind
      * still reached the executor but does not re-run the pre-bind hook.
      */
-    private static void noteVertexArrayBound(GLContextState glCtx, int array) {
+    private static void noteVertexArrayBound(GLContextState glCtx, int array, int glName) {
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindVertexArray(glName);
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindAttribs(glName);
         if (glCtx.boundVAO != array) {
             glCtx.boundVAO = array;
             glCtx.vaos.onBindVertexArrayPre(array);
@@ -185,6 +187,8 @@ public final class GLSMVertexInput {
     private static void restoreDefaultVertexArray(GLContextState glCtx) {
         glCtx.boundVAO = glCtx.defaultVAO;
         glCtx.vaos.onBindVertexArrayPre(glCtx.defaultVAO);
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindVertexArray(0);
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindAttribs(0);
         EXECUTOR.bindVertexArray(glCtx.defaultVAO);
     }
 
@@ -245,9 +249,10 @@ public final class GLSMVertexInput {
             // This is technically wrong, but I'm not sure if there's a better solution here.
         }
         final GLContextState glCtx = ctx();
+        final int glName = array;
         array = resolveVertexArrayName(glCtx, array);
         EXECUTOR.bindVertexArray(array);
-        noteVertexArrayBound(glCtx, array);
+        noteVertexArrayBound(glCtx, array, glName);
     }
 
     public static void glDeleteVertexArrays(int array) {

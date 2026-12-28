@@ -10,6 +10,7 @@ import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.HashMap;
@@ -57,6 +58,8 @@ final class DirectGlResourceStore {
 
     private int nextTexture = 1;
     private int nextBuffer = 1;
+    /** Raw-generated buffer names reserved before any store record exists. */
+    private final IntOpenHashSet reservedBufferNames = new IntOpenHashSet();
     private int nextSampler = 1;
     int nextRenderbuffer = 1;
     final Int2ObjectOpenHashMap<DirectGlRecords.Texture> textures = new Int2ObjectOpenHashMap<>();
@@ -1942,6 +1945,9 @@ final class DirectGlResourceStore {
 
     public int genBuffers() {
         int id = this.nextBuffer++;
+        while (this.buffers.containsKey(id) || this.reservedBufferNames.contains(id)) {
+            id = this.nextBuffer++;
+        }
         this.buffers.put(id, new DirectGlRecords.Buffer());
         return id;
     }
@@ -2046,14 +2052,37 @@ final class DirectGlResourceStore {
         return this.buffers.containsKey(buffer);
     }
 
-    public void bindBuffer(int target, int buffer) {
+    private int effectiveBuffer(int buffer) {
         if (buffer != 0) {
             DirectGlRecords.Buffer rec = this.buffers.get(buffer);
             if (rec != null && rec.deletePending) {
                 // A delete-flagged name is dead: binding it binds nothing (BH4-3).
-                buffer = 0;
+                return 0;
             }
         }
+        return buffer;
+    }
+
+    boolean isBufferDeletePending(int buffer) {
+        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
+        return rec != null && rec.deletePending;
+    }
+
+    /** Reserves a fresh buffer name from the shared raw-id window and advances the internal allocator past it. */
+    int reserveBufferName() {
+        for (;;) {
+            int name = org.soutalab.facet.vulkan.RenderObjectIds.reserve(1);
+            if (!this.buffers.containsKey(name) && this.reservedBufferNames.add(name)) {
+                if (name >= this.nextBuffer) {
+                    this.nextBuffer = name + 1;
+                }
+                return name;
+            }
+        }
+    }
+
+    public void bindBuffer(int target, int buffer) {
+        buffer = effectiveBuffer(buffer);
         if (buffer == 0) {
             this.boundBuffers.remove(target);
         } else {
@@ -2069,7 +2098,23 @@ final class DirectGlResourceStore {
         }
     }
 
+    /** Scalar glBindBuffer also binds indexed point 0 for the uniform/storage targets. */
+    void syncIndexedZero(int target, int buffer) {
+        if (target != 0x8A11 && target != 0x90D2) {
+            return;
+        }
+        buffer = effectiveBuffer(buffer);
+        long indexZero = indexedKey(target, 0);
+        if (buffer == 0) {
+            this.boundIndexedBuffers.remove(indexZero);
+        } else {
+            this.boundIndexedBuffers.put(indexZero, buffer);
+        }
+        this.boundIndexedRanges.remove(indexZero);
+    }
+
     public void bindBufferBase(int target, int index, int buffer) {
+        buffer = effectiveBuffer(buffer);
         bindBuffer(target, buffer);
         if (buffer == 0) {
             this.boundIndexedBuffers.remove(indexedKey(target, index));
@@ -2082,6 +2127,7 @@ final class DirectGlResourceStore {
     }
 
     public void bindBufferRange(int target, int index, int buffer, long offset, long size) {
+        buffer = effectiveBuffer(buffer);
         bindBufferBase(target, index, buffer);
         if (buffer != 0) {
             this.boundIndexedRanges.put(indexedKey(target, index), new long[] {offset, size});

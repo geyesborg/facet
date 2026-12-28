@@ -1553,6 +1553,8 @@ public class GLStateManager {
 
     static void onDeleteTexture(int id) {
         TextureInfoCache.INSTANCE.onDeleteTexture(id);
+        org.soutalab.facet.vulkan.NativeTextureBindings.current().delete(id);
+        org.soutalab.facet.vulkan.NativeTextureBindings.current().forgetBoundTexture(id);
 
         for (int i = 0; i <= ctx().maxBoundTextureUnit; i++) {
             if (ctx().textures.getTextureUnitBindings(i).getBinding() == id) {
@@ -3314,11 +3316,16 @@ public class GLStateManager {
     // ---- delegations to EXECUTOR ----
     public static void glBeginQuery(int target, int id) { EXECUTOR.beginQuery(target, id); }
     public static void glBindFragDataLocation(int program, int colorNumber, CharSequence name) { EXECUTOR.bindFragDataLocation(program, colorNumber, name); }
-    public static void glBindRenderbuffer(int target, int renderbuffer) { EXECUTOR.bindRenderbuffer(target, renderbuffer); }
+    public static void glBindRenderbuffer(int target, int renderbuffer) { GLSMFramebuffer.glBindRenderbuffer(target, renderbuffer); }
     public static void glBindVertexBuffer(int bindingindex, int buffer, long offset, int stride) { EXECUTOR.bindVertexBuffer(bindingindex, buffer, offset, stride); }
     public static int glClientWaitSync(long sync, int flags, long timeout) { return EXECUTOR.clientWaitSync(sync, flags, timeout); }
     public static void glDeleteQueries(int id) { EXECUTOR.deleteQueries(id); }
-    public static void glDeleteRenderbuffers(int renderbuffer) { EXECUTOR.deleteRenderbuffers(renderbuffer); }
+    public static void glDeleteRenderbuffers(int renderbuffer) {
+        if (org.soutalab.facet.vulkan.GlsmClientArrayState.current().boundRenderbuffer() == renderbuffer) {
+            org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindRenderbuffer(0);
+        }
+        EXECUTOR.deleteRenderbuffers(renderbuffer);
+    }
     public static void glEndQuery(int target) { EXECUTOR.endQuery(target); }
     public static long glFenceSync(int condition, int flags) { return EXECUTOR.fenceSync(condition, flags); }
     public static String glGetObjectLabel(int identifier, int name, int bufSize) { return EXECUTOR.getObjectLabel(identifier, name); }

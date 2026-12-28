@@ -110,6 +110,12 @@ final class DirectGlCaptureQueryRouter {
         if (pname == 0x8E52) { // GL_SAMPLE_MASK_VALUE: per-index word (q-1182)
             return GlsmIndexedRasterState.current().sampleMask(index);
         }
+        if (pname == 0x8A28) { // GL_UNIFORM_BUFFER_BINDING
+            return DirectGlExecutor.EXECUTOR.getIndexedBufferBinding(0x8A11, index);
+        }
+        if (pname == 0x90D6) { // GL_SHADER_STORAGE_BUFFER_BINDING
+            return DirectGlExecutor.EXECUTOR.getIndexedBufferBinding(0x90D2, index);
+        }
         return getInteger(pname);
     }
 
@@ -124,7 +130,7 @@ final class DirectGlCaptureQueryRouter {
         if (entry == null || out == 0L) {
             return false;
         }
-        if (pname != 0x0BA2 && pname != 0x0C10 && getIntegerValue(entry, pname) == Integer.MIN_VALUE) {
+        if (!isVectorIntegerPname(pname) && getIntegerValue(entry, pname) == Integer.MIN_VALUE) {
             return false;
         }
         getInts(entry, pname, out);
@@ -238,6 +244,12 @@ final class DirectGlCaptureQueryRouter {
         return (int) (value * COLOR_SCALE);
     }
 
+    private static int roundToInt(float value) {
+        if (Float.isNaN(value)) return 0;
+        final int magnitude = (int) Math.floor(Math.abs(value) + 0.5f);
+        return value < 0.0f ? -magnitude : magnitude;
+    }
+
     private static int colorToUnsignedInt(float value) {
         if (!(value > 0.0f)) {
             return 0;
@@ -327,6 +339,10 @@ final class DirectGlCaptureQueryRouter {
             }
             case 0x8895: // GL_ELEMENT_ARRAY_BUFFER_BINDING - the binding the indexed decode reads
                 return GlsmBufferState.current().bound(0x8893);
+            case 0x90D6: { // GL_SHADER_STORAGE_BUFFER_BINDING - the generic binding record
+                int bound = GlsmBufferState.current().bound(0x90D2);
+                return bound < 0 ? 0 : bound;
+            }
             case 0x88ED: // GL_PIXEL_PACK_BUFFER_BINDING
                 return entry.pixelPackBuffer;
             case 0x88EF: // GL_PIXEL_UNPACK_BUFFER_BINDING
@@ -510,6 +526,15 @@ final class DirectGlCaptureQueryRouter {
         return bound < 0 ? 0 : bound;
     }
 
+    /** Whether {@link #getInts} answers {@code pname} as a vector without a scalar slot. */
+    private static boolean isVectorIntegerPname(int pname) {
+        return switch (pname) {
+            case 0x0BA2, 0x0C10, 0x0C23, 0x0B40, 0x0D3A,
+                 0x0B12, 0x846D, 0x0B22, 0x846E, 0x0B70, 0x8005, 0x0C22 -> true;
+            default -> false;
+        };
+    }
+
     static void getInts(DirectGlCaptureEntry entry, int pname, long out) {
         if (out == 0L) {
             return;
@@ -544,6 +569,32 @@ final class DirectGlCaptureQueryRouter {
                 MemoryUtil.memPutInt(out, NativeRasterState.current().polygonModeFront());
                 MemoryUtil.memPutInt(out + 4, NativeRasterState.current().polygonModeBack());
                 return;
+            case 0x0B22: // GL_LINE_WIDTH_RANGE
+            case 0x846E: // GL_ALIASED_LINE_WIDTH_RANGE
+                MemoryUtil.memPutInt(out, roundToInt(lineWidthRangeMin()));
+                MemoryUtil.memPutInt(out + 4, roundToInt(lineWidthRangeMax()));
+                return;
+            case 0x0B12: // GL_POINT_SIZE_RANGE
+            case 0x846D: // GL_ALIASED_POINT_SIZE_RANGE
+                MemoryUtil.memPutInt(out, roundToInt(pointSizeRangeMin()));
+                MemoryUtil.memPutInt(out + 4, roundToInt(pointSizeRangeMax()));
+                return;
+            case 0x0B70: // GL_DEPTH_RANGE - the tracked near/far pair
+                MemoryUtil.memPutInt(out, roundToInt((float) GLStateManager.ctx().viewportState.depthRangeNear));
+                MemoryUtil.memPutInt(out + 4, roundToInt((float) GLStateManager.ctx().viewportState.depthRangeFar));
+                return;
+            case 0x8005: { // GL_BLEND_COLOR - four fixed-point channels
+                MemoryUtil.memPutInt(out, colorToInt(GLStateManager.ctx().blendState.getBlendColorR()));
+                MemoryUtil.memPutInt(out + 4, colorToInt(GLStateManager.ctx().blendState.getBlendColorG()));
+                MemoryUtil.memPutInt(out + 8, colorToInt(GLStateManager.ctx().blendState.getBlendColorB()));
+                MemoryUtil.memPutInt(out + 12, colorToInt(GLStateManager.ctx().blendState.getBlendColorA()));
+                return;
+            }
+            case 0x0C22: { // GL_COLOR_CLEAR_VALUE - four fixed-point channels
+                float[] clear = facet$mainClearValueScratch();
+                for (int i = 0; i < 4; i++) MemoryUtil.memPutInt(out + (long) i * 4L, colorToInt(clear[i]));
+                return;
+            }
             case 0x8872: // GL_MAX_TEXTURE_IMAGE_UNITS
                 value = DirectGlCaptureEntry.TEXTURE_UNITS_PER_STAGE;
                 break;
