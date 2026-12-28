@@ -57,9 +57,15 @@ final class TexEnvScalarValueRefusalContractTest {
         int savedMode = GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE);
         int savedCombineAlpha = GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_ALPHA);
         int savedOperandAlpha = GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_OPERAND0_ALPHA);
+        int savedCombineRgb = GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB);
+        int savedSource0Rgb = GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_SOURCE0_RGB);
         int unit = GLStateManager.getActiveTextureUnit();
         int savedNativeMode = org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
                 .unitParameter(unit, GL11.GL_TEXTURE_ENV_MODE);
+        int savedNativeCombineRgb = org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                .unitParameter(unit, GL13.GL_COMBINE_RGB);
+        int savedNativeSource0Rgb = org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                .unitParameter(unit, GL13.GL_SOURCE0_RGB);
         try {
             for (boolean bypass : new boolean[] {false, true}) {
                 GLStateManager.BYPASS_CACHE = bypass;
@@ -92,6 +98,23 @@ final class TexEnvScalarValueRefusalContractTest {
                 assertError(GL11.GL_INVALID_ENUM, "colour operand is not an alpha operand", bypass);
                 assertFalse(GLSMTexEnvGen.glTexEnvi(GL_POINT_SPRITE, GL_COORD_REPLACE, 2));
                 assertError(GL11.GL_INVALID_ENUM, "COORD_REPLACE takes GL_TRUE/GL_FALSE", bypass);
+                // A fractional float must not truncate into a defined
+                // enum: GL_MODULATE + 0.5f is not GL_MODULATE, and the
+                // mirror rounding it elsewhere must never get the call.
+                assertFalse(GLSMTexEnvGen.glTexEnvf(GL11.GL_TEXTURE_ENV,
+                        GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE + 0.5f));
+                assertError(GL11.GL_INVALID_ENUM, "fractional env mode, scalar float", bypass);
+                assertFalse(GLSMTexEnvGen.glTexEnv(GL11.GL_TEXTURE_ENV,
+                        GL13.GL_COMBINE_RGB, FloatBuffer.wrap(new float[] {GL11.GL_REPLACE + 0.5f})));
+                assertError(GL11.GL_INVALID_ENUM, "fractional combine RGB, float buffer", bypass);
+                assertFalse(GLSMTexEnvGen.glTexEnvf(GL11.GL_TEXTURE_ENV,
+                        GL11.GL_TEXTURE_ENV_MODE, 3.0e9f));
+                assertError(GL11.GL_INVALID_ENUM, "env mode beyond int range, scalar float", bypass);
+                assertFalse(GLSMTexEnvGen.glTexEnvf(GL_POINT_SPRITE, GL_COORD_REPLACE, 0.5f));
+                assertError(GL11.GL_INVALID_ENUM, "fractional COORD_REPLACE, scalar float", bypass);
+                assertFalse(GLSMTexEnvGen.glTexEnv(GL_POINT_SPRITE, GL_COORD_REPLACE,
+                        FloatBuffer.wrap(new float[] {0.5f})));
+                assertError(GL11.GL_INVALID_ENUM, "fractional COORD_REPLACE, float buffer", bypass);
 
                 // An undefined pname still wins over an undefined value.
                 assertFalse(GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, BAD, BAD));
@@ -122,6 +145,10 @@ final class TexEnvScalarValueRefusalContractTest {
                         GL13.GL_SOURCE0_RGB, GL13.GL_TEXTURE0 + 31));
                 assertTrue(GLSMTexEnvGen.glTexEnvi(GL_POINT_SPRITE, GL_COORD_REPLACE, GL11.GL_TRUE));
                 assertTrue(GLSMTexEnvGen.glTexEnvi(GL_POINT_SPRITE, GL_COORD_REPLACE, GL11.GL_FALSE));
+                assertTrue(GLSMTexEnvGen.glTexEnvf(GL_POINT_SPRITE, GL_COORD_REPLACE, 1.0f));
+                assertTrue(GLSMTexEnvGen.glTexEnvf(GL_POINT_SPRITE, GL_COORD_REPLACE, 0.0f));
+                assertTrue(GLSMTexEnvGen.glTexEnvf(GL11.GL_TEXTURE_ENV,
+                        GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE));
                 assertError(GL11.GL_NO_ERROR, "defined boundary values stay silent", bypass);
             }
         } finally {
@@ -129,8 +156,14 @@ final class TexEnvScalarValueRefusalContractTest {
             GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, savedMode);
             GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_ALPHA, savedCombineAlpha);
             GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_OPERAND0_ALPHA, savedOperandAlpha);
+            GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB, savedCombineRgb);
+            GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_SOURCE0_RGB, savedSource0Rgb);
             org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
                     .parameter(unit, GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, savedNativeMode);
+            org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                    .parameter(unit, GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB, savedNativeCombineRgb);
+            org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                    .parameter(unit, GL11.GL_TEXTURE_ENV, GL13.GL_SOURCE0_RGB, savedNativeSource0Rgb);
             DirectGlExecutor.EXECUTOR.getError();
         }
     }
@@ -210,6 +243,19 @@ final class TexEnvScalarValueRefusalContractTest {
             assertEquals(GL13.GL_COMBINE, GLSMTexEnvGen.glGetTexEnvi(
                     GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE),
                     "the refused value never moves the mode");
+
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+            GLSMTexEnvGen.glTexEnvf(GL11.GL_TEXTURE_ENV,
+                    GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE + 0.5f);
+            DisplayListManager.glEndList();
+            assertError(GL11.GL_NO_ERROR,
+                    "compiling a fractional env mode records no error", false);
+            DisplayListManager.glCallList(LIST_ID);
+            assertError(GL11.GL_INVALID_ENUM,
+                    "replaying a fractional env mode records its error", false);
+            assertEquals(GL13.GL_COMBINE, GLSMTexEnvGen.glGetTexEnvi(
+                    GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE),
+                    "the refused fractional value never moves the mode");
         } finally {
             GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, savedMode);
             DirectGlExecutor.EXECUTOR.getError();

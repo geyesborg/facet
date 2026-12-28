@@ -210,12 +210,26 @@ public final class GLSMTexEnvGen {
         };
     }
 
-    /** Float spelling of {@link #texEnvValueError}: scales keep their float value. */
+    /**
+     * Float spelling of {@link #texEnvValueError}: scales keep their
+     * float value, and LOD bias takes any finite value. An enum-valued
+     * pname (COORD_REPLACE included) must carry an integral float in
+     * int range: truncating first accepted GL_MODULATE + 0.5f as
+     * GL_MODULATE in the tracked state while the native mirror rounded
+     * it to a different value, with no error either way.
+     */
     private static int texEnvValueError(int target, int pname, float param) {
         if (target == GL11.GL_TEXTURE_ENV
                 && (pname == GL13.GL_RGB_SCALE || pname == GL11.GL_ALPHA_SCALE)) {
             return param == 1.0f || param == 2.0f || param == 4.0f
                     ? 0 : GL11.GL_INVALID_VALUE;
+        }
+        if (target == GL_POINT_SPRITE) {
+            return param == 0.0f || param == 1.0f ? 0 : GL11.GL_INVALID_ENUM;
+        }
+        if (target == GL11.GL_TEXTURE_ENV && validTexEnvScalarPname(pname)
+                && param != (float) (int) param) {
+            return GL11.GL_INVALID_ENUM;
         }
         return texEnvValueError(target, pname, (int) param);
     }
