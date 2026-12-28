@@ -59,9 +59,22 @@ public final class CustomColors {
         GRASS("grass"), FOLIAGE("foliage"), WATER("water");
 
         final String key;
+        // The two dotted forms every key scan compares against,
+        // built once per channel: parse() rescans every property
+        // key once per channel and isHonoured() asks once per key,
+        // and both used to rebuild key + "." (and key + ".palette"
+        // on every prefix hit) as a fresh string per key checked,
+        // only to compare it and throw it away. Strings are
+        // immutable, so sharing the one instance cannot move a
+        // ruling; the spellings are exactly the concatenations
+        // they replace.
+        final String prefix;
+        final String paletteKey;
 
         Channel(String key) {
             this.key = key;
+            this.prefix = key + ".";
+            this.paletteKey = key + ".palette";
         }
     }
 
@@ -115,7 +128,7 @@ public final class CustomColors {
                 out.fixed[channel.ordinal()] = colour;
                 out.channelEntries++;
             }
-            String palette = value(props, channel.key + ".palette");
+            String palette = value(props, channel.paletteKey);
             if (palette != null && !isAsciiBlank(palette)) {
                 String declared = asciiTrim(palette);
                 if (!hasTraversalSegment(declared)) {
@@ -126,19 +139,18 @@ public final class CustomColors {
             Map<String, Integer> perBiome = new HashMap<>();
             java.util.Set<String> canonicalBiomes = new java.util.HashSet<>();
             for (Map.Entry<String, java.util.List<String>> e : props.asMap().entrySet()) {
-                String prefix = channel.key + ".";
                 // The channel segment is a known key, recognised in any
                 // case like the bare channel key; the biome segment
                 // after it is lowercased below either way.
-                if (!startsWithAsciiIgnoreCase(e.getKey(), prefix)
-                        || equalsAsciiIgnoreCase(e.getKey(), channel.key + ".palette")) {
+                if (!startsWithAsciiIgnoreCase(e.getKey(), channel.prefix)
+                        || equalsAsciiIgnoreCase(e.getKey(), channel.paletteKey)) {
                     continue;
                 }
                 if (e.getValue().isEmpty()) {
                     continue;
                 }
                 Integer biomeColour = parseHex(e.getValue().get(e.getValue().size() - 1));
-                String biome = perBiomeName(e.getKey(), prefix.length());
+                String biome = perBiomeName(e.getKey(), channel.prefix.length());
                 // An empty biome segment (grass.=RRGGBB, or a namespace
                 // with nothing after it) can never match the name
                 // resolve() looks up; storing it under "" would count
@@ -150,7 +162,7 @@ public final class CustomColors {
                     // must not override water.plains just by coming
                     // after it in the file. Non-canonical spellings
                     // among themselves keep last-in-file order.
-                    boolean canonical = e.getKey().equals(channel.key + "." + biome);
+                    boolean canonical = e.getKey().equals(channel.prefix + biome);
                     if (canonical || !canonicalBiomes.contains(biome)) {
                         perBiome.put(biome, biomeColour);
                         if (canonical) {
@@ -282,8 +294,10 @@ public final class CustomColors {
             Map<String, String> aliases) {
         Map<Integer, Integer> out = new HashMap<>();
         java.util.Set<Integer> canonical = new java.util.HashSet<>();
+        // Hoisted: the dotted form was rebuilt per property key.
+        String dotted = prefix + ".";
         for (Map.Entry<String, List<String>> e : props.asMap().entrySet()) {
-            if (!startsWithAsciiIgnoreCase(e.getKey(), prefix + ".")
+            if (!startsWithAsciiIgnoreCase(e.getKey(), dotted)
                     || e.getValue().isEmpty()) {
                 continue;
             }
@@ -297,7 +311,7 @@ public final class CustomColors {
             // value() already rules for the bare keys; alias and
             // case-variant spellings among themselves keep
             // last-in-file order and never override the canonical.
-            boolean exact = e.getKey().equals(prefix + "." + names[index]);
+            boolean exact = e.getKey().equals(dotted + names[index]);
             if (exact || !canonical.contains(index)) {
                 out.put(index, colour);
                 if (exact) {
@@ -778,11 +792,10 @@ public final class CustomColors {
             if (equalsAsciiIgnoreCase(key, channel.key)) {
                 return parseHex(value) != null;
             }
-            if (equalsAsciiIgnoreCase(key, channel.key + ".palette")) {
+            if (equalsAsciiIgnoreCase(key, channel.paletteKey)) {
                 return value != null && !isAsciiBlank(value) && !hasTraversalSegment(asciiTrim(value));
             }
-            String prefix = channel.key + ".";
-            if (startsWithAsciiIgnoreCase(key, prefix)) {
+            if (startsWithAsciiIgnoreCase(key, channel.prefix)) {
                 return !perBiomeName(key, channel.key.length() + 1).isEmpty()
                         && parseHex(value) != null;
             }
