@@ -21,7 +21,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * a valid recorded value shadowing that initial, every other family pname's
  * initial 0, and a pname outside the family never answering from this ledger
  * even when {@code pixelStorei} recorded it. Illegal values are refused with
- * GL_INVALID_VALUE and leave the previously recorded value in place.
+ * GL_INVALID_VALUE and leave the previously recorded value in place - the
+ * ledger's Integer.MIN_VALUE sentinel included, which is why absence can be
+ * told by that one answer.
  */
 class DirectGlPixelStoreAnswerSingleProbeContractTest {
 
@@ -80,6 +82,16 @@ class DirectGlPixelStoreAnswerSingleProbeContractTest {
         tracker.pixelStorei(0x0CF0, 2); // GL_UNPACK_SWAP_BYTES
         assertEquals(0, tracker.getError());
         assertEquals(1, tracker.getInteger(0x0CF0), "boolean pixel-store values normalize nonzero to 1");
+
+        // The ledger's sentinel default is itself illegal for every family
+        // pname: refused whole, earlier recorded values stay in place, and
+        // an absent pname still answers GL's initial, not the sentinel.
+        tracker.pixelStorei(GL_UNPACK_ROW_LENGTH, Integer.MIN_VALUE);
+        assertEquals(GL_INVALID_VALUE, tracker.getError());
+        assertEquals(64, tracker.getInteger(GL_UNPACK_ROW_LENGTH));
+        tracker.pixelStorei(GL_PACK_ALIGNMENT, Integer.MIN_VALUE);
+        assertEquals(GL_INVALID_VALUE, tracker.getError());
+        assertEquals(8, tracker.getInteger(GL_PACK_ALIGNMENT));
     }
 
     @Test
