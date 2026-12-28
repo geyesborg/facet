@@ -275,6 +275,148 @@ class SrgReflectionGuardTests(unittest.TestCase):
         # package(1) class(2) text-block lines(3-5) lookup(6)
         self.assertIn(":6:", problems[0])
 
+    def test_constant_and_expression_receivers_fail(self):
+        # Souta's delta-review bypasses on #7099: the compared spelling
+        # hides behind a constant, a literal local, or a wider receiver
+        # expression instead of a literal.
+        bodies = [
+            '    private static final String MCP = "colorValue";'
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return MCP.equals(field.getName()); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' String mcp = "colorValue"; return mcp.equals(field.getName()); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return ProgramId.Water.getSourceName().equals(field.getName()); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return name.equals(field.getName()); }',
+        ]
+        for body in bodies:
+            problems = self.problems({FILE: java(body)})
+            self.assertEqual(len(problems), 1, body)
+        self.assertIn("colorValue", self.problems({FILE: java(bodies[0])})[0])
+        self.assertIn("colorValue", self.problems({FILE: java(bodies[1])})[0])
+        self.assertIn("ProgramId.Water.getSourceName()",
+                      self.problems({FILE: java(bodies[2])})[0])
+
+    def test_constant_lookup_and_reassignment(self):
+        body = ('    private static final String MCP = "colorValue";'
+                '    Object f() throws Exception {'
+                ' return MapColor.class.getDeclaredField(MCP); }')
+        problems = self.problems({FILE: java(body)})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("colorValue", problems[0])
+        # A literal local reassigned from a non-literal no longer
+        # resolves: the site is pinned by expression, not by value.
+        reassigned = ('    boolean f(java.lang.reflect.Field field, String other) {'
+                      ' String mcp = "colorValue"; mcp = other;'
+                      ' return mcp.equals(field.getName()); }')
+        problems = self.problems({FILE: java(reassigned)})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("'mcp'", problems[0])
+
+    def test_static_imported_and_method_reference_equals_fail(self):
+        bodies = [
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return equals(field.getName(), "colorValue"); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return equals("colorValue", field.getName()); }',
+            '    Object f() { java.util.function.Predicate<String> p ='
+            ' "colorValue"::equals; return p; }',
+            '    private static final String MCP = "colorValue";'
+            '    Object f() { java.util.function.Predicate<String> p ='
+            ' MCP::equals; return p; }',
+            '    Object f() { java.util.function.BiPredicate<String, String> p ='
+            ' String::equals; return p; }',
+            '    boolean f(java.lang.reflect.Field field,'
+            ' java.util.List<String> names) {'
+            ' return names.stream().anyMatch(field.getName()::equals); }',
+        ]
+        for body in bodies:
+            problems = self.problems({FILE: java(body)})
+            self.assertEqual(len(problems), 1, body)
+        # A named type's ::equals cannot compare a member name.
+        vector = ('    Object f() { java.util.function.BiPredicate<Object, Object> p ='
+                  ' Vector2f::equals; return p; }')
+        self.assertEqual(self.problems({FILE: java(vector)}), [])
+
+    def _paired(self, body, **extra):
+        classified = {FILE: {
+            "category": "vanilla-paired", "reason": "test resolver",
+            "variable": [("getDeclaredField", "name")],
+            "srg_literals": ["field_78254_i"],
+            "paired_literals": ["quadList"],
+            **extra,
+        }}
+        return self.problems({FILE: java(body)}, classified)
+
+    def test_single_literal_row_is_not_rescued_by_dead_pairing(self):
+        # The live row carries only the MCP spelling; a dead
+        # getString pair elsewhere in the file is neither a pairing
+        # unit nor proof.
+        body = ('    String dead() { return getString("quadList", "field_78254_i"); }'
+                '    Object f() throws Exception {'
+                ' for (String name : new String[]{"quadList"}) {'
+                ' return ModelBox.class.getDeclaredField(name); } return null; }')
+        problems = self._paired(body)
+        self.assertTrue(any("no SRG sibling" in problem for problem in problems), problems)
+
+    def test_map_of_and_list_of_pairing_units(self):
+        lookup = ('    Object f(String name) throws Exception {'
+                  ' return ModelBox.class.getDeclaredField(name); }')
+        self.assertEqual(self._paired(
+            '    static final java.util.Map<String, String> PAIR ='
+            ' java.util.Map.of("quadList", "field_78254_i");' + lookup), [])
+        self.assertEqual(self._paired(
+            '    static final java.util.List<String> PAIR ='
+            ' java.util.List.of("quadList", "field_78254_i");' + lookup), [])
+        # An SRG spelling in a later Map.of pair does not pair the first.
+        problems = self._paired(
+            '    static final java.util.Map<String, String> PAIRS ='
+            ' java.util.Map.of("quadList", "quadList", "other", "field_78254_i");'
+            + lookup)
+        self.assertTrue(any("no SRG sibling" in problem for problem in problems), problems)
+        problems = self._paired(
+            '    static final java.util.List<String> ROW ='
+            ' java.util.List.of("quadList");' + lookup)
+        self.assertTrue(any("no SRG sibling" in problem for problem in problems), problems)
+
+    def test_generic_two_string_calls_are_not_pairing_units(self):
+        body = ('    String g(java.util.Properties properties,'
+                ' java.util.Map<String, String> map) {'
+                ' return properties.getProperty("facet.cem", "default")'
+                ' + map.getOrDefault("k", "v"); }'
+                '    Object f() throws Exception {'
+                ' for (String name : new String[]{"quadList", "field_78254_i"}) {'
+                ' return ModelBox.class.getDeclaredField(name); } return null; }')
+        self.assertEqual(self._paired(body), [])
+
+    def test_constant_row_and_nested_rows_are_units(self):
+        lookup = ('    Object f(String name) throws Exception {'
+                  ' return ModelBox.class.getDeclaredField(name); }')
+        problems = self._paired(
+            '    private static final String MCP = "quadList";'
+            '    Object g() throws Exception {'
+            ' for (String name : new String[]{MCP}) {'
+            ' return ModelBox.class.getDeclaredField(name); } return null; }')
+        self.assertTrue(any("no SRG sibling" in problem for problem in problems), problems)
+        # An SRG spelling in one nested row does not pair its sibling.
+        problems = self._paired(
+            '    static final String[][] ROWS ='
+            ' {{"quadList", "field_78254_i"}, {"displayList"}};' + lookup)
+        self.assertTrue(any("displayList" in problem for problem in problems), problems)
+
+    def test_allowed_unpaired_pin_and_stale_pin(self):
+        body = ('    Object f() throws Exception {'
+                ' for (String name : new String[]{"quadList", "field_78254_i"}) {'
+                ' return ModelBox.class.getDeclaredField(name); } return null; }'
+                '    static final String[] LABELS = {"default"};')
+        self.assertEqual(self._paired(body, allowed_unpaired=[("default",)]), [])
+        problems = self._paired(body)
+        self.assertTrue(any("no SRG sibling" in problem for problem in problems), problems)
+        problems = self._paired(body.replace('{"default"}', '{"other"}'),
+                                allowed_unpaired=[("default",)])
+        self.assertTrue(any("allowed_unpaired" in problem for problem in problems), problems)
+
     def test_real_tree_matches_classified_census(self):
         self.assertEqual(guard.check(), [])
 
