@@ -89,6 +89,43 @@ public class CompatShaderTransformer {
         String.join("|", COMPAT_BUILTINS) + "|\\b(?:attribute|varying)\\b"
     );
 
+    /** Compat builtins grouped by first character, with each group's common prefix. */
+    private static final String[][] COMPAT_BUILTINS_BY_FIRST_CHAR = new String[128][];
+    private static final String[] COMPAT_BUILTIN_GROUP_PREFIX = new String[128];
+
+    static {
+        final int[] counts = new int[128];
+        for (String builtin : COMPAT_BUILTINS) {
+            counts[builtin.charAt(0)]++;
+        }
+        for (int c = 0; c < 128; c++) {
+            if (counts[c] > 0) {
+                COMPAT_BUILTINS_BY_FIRST_CHAR[c] = new String[counts[c]];
+            }
+        }
+        final int[] filled = new int[128];
+        for (String builtin : COMPAT_BUILTINS) {
+            final int c = builtin.charAt(0);
+            COMPAT_BUILTINS_BY_FIRST_CHAR[c][filled[c]++] = builtin;
+        }
+        for (int c = 0; c < 128; c++) {
+            final String[] group = COMPAT_BUILTINS_BY_FIRST_CHAR[c];
+            if (group == null) {
+                continue;
+            }
+            String prefix = group[0];
+            for (int i = 1; i < group.length && !prefix.isEmpty(); i++) {
+                int common = 0;
+                final int limit = Math.min(prefix.length(), group[i].length());
+                while (common < limit && prefix.charAt(common) == group[i].charAt(common)) {
+                    common++;
+                }
+                prefix = prefix.substring(0, common);
+            }
+            COMPAT_BUILTIN_GROUP_PREFIX[c] = prefix;
+        }
+    }
+
     private static final List<List<String>> SHADOW_RENAMES = List.of(
         List.of("shadow2D", "texture"), List.of("shadow2DLod", "textureLod"), List.of("shadow1D", "texture"),
         List.of("shadow1DProj", "textureProj"), List.of("shadow2DProj", "textureProj"), List.of("shadow1DLod", "textureLod")
@@ -193,13 +230,67 @@ public class CompatShaderTransformer {
         return ShaderDiskCache.key("compat2").str(source).b(isFragment).i(minGlslVersion());
     }
 
-    private static boolean needsTransformation(String source) {
+    static boolean needsTransformation(String source) {
         // Shaders already at 330+ core don't need compat transformation
         final Matcher vm = VERSION_PATTERN.matcher(source);
         if (vm.find() && Integer.parseInt(vm.group(1)) >= 330 && "core".equals(vm.group(2))) {
             return false;
         }
-        return NEEDS_TRANSFORM_PATTERN.matcher(source).find();
+        return hasCompatTrigger(source);
+    }
+
+    /**
+     * Whether the source mentions a compat builtin or a standalone
+     * {@code attribute}/{@code varying} qualifier, which is exactly what
+     * {@code NEEDS_TRANSFORM_PATTERN.find()} ruled. That pattern is a
+     * 25-way alternation the regex engine retries at every character, so
+     * a shader mentioning none of them paid a full scan at alternation
+     * cost on every {@code transform} call. One pass dispatching on the
+     * first character instead only compares names where their group's
+     * common prefix already matches, and stops at the first trigger
+     * exactly as {@code find()} did. A qualifier candidate with a
+     * non-ASCII flank falls back to the pattern, whose word-boundary
+     * ruling there (a trailing combining mark rejects) is not the ASCII
+     * one.
+     */
+    private static boolean hasCompatTrigger(String source) {
+        final int length = source.length();
+        for (int i = 0; i < length; i++) {
+            final char c = source.charAt(i);
+            if (c >= 128) {
+                continue;
+            }
+            final String[] group = COMPAT_BUILTINS_BY_FIRST_CHAR[c];
+            if (group != null) {
+                if (source.startsWith(COMPAT_BUILTIN_GROUP_PREFIX[c], i)) {
+                    for (String builtin : group) {
+                        if (source.startsWith(builtin, i)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if (c == 'a' && source.startsWith("attribute", i)) {
+                if (isStandaloneQualifier(source, i, 9)) {
+                    return true;
+                }
+            } else if (c == 'v' && source.startsWith("varying", i)) {
+                if (isStandaloneQualifier(source, i, 7)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isStandaloneQualifier(String source, int at, int nameLength) {
+        final int end = at + nameLength;
+        if ((at > 0 && source.charAt(at - 1) > 127)
+                || (end < source.length() && source.charAt(end) > 127)) {
+            return NEEDS_TRANSFORM_PATTERN.matcher(source).find();
+        }
+        return (at == 0 || !isQualifierWordChar(source.charAt(at - 1)))
+            && (end == source.length() || !isQualifierWordChar(source.charAt(end)));
     }
 
     private static int declaredVersion(String source) {
