@@ -229,13 +229,38 @@ public final class GLSMVertexInput {
         ctx().vaos.setAttribute(index, size, type, normalized, stride, pointer, 0);
     }
 
+    /**
+     * Whether {@code index} names no tracked generic attribute location, recording
+     * {@code GL_INVALID_VALUE} when it does not. The VAO table is
+     * {@link VAOManager#MAX_ATTRIBS} wide and its enable/disable/divisor seats
+     * already refuse an index outside it, but the executor seats behind them
+     * create a backend attribute record for any index they are handed (and bump
+     * its version), and {@code setDivisor} even reports an out-of-range index as
+     * effective, so an unguarded call left a phantom enabled/divisor attribute
+     * in the backend VAO with {@code glGetError} reporting {@code GL_NO_ERROR},
+     * after rejecting the exit capture. The guard runs before any of that, so a
+     * refused call moves no enable, divisor, backend record or capture.
+     * Client-array state is not compiled into a display list here (a valid call
+     * executes at once, compile included), so the refusal likewise errors at
+     * once in every record mode.
+     */
+    private static boolean refuseAttribArrayIndex(int index, String verb) {
+        if (index >= 0 && index < VAOManager.MAX_ATTRIBS) return false;
+        warnOnce("vertex-attrib-array-index-" + index,
+                verb + " index {} is outside the tracked attribute locations; ignoring", index);
+        EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+        return true;
+    }
+
     public static void glEnableVertexAttribArray(int index) {
+        if (refuseAttribArrayIndex(index, "glEnableVertexAttribArray")) return;
         rejectExitCapture();
         if (ctx().vaos.enableAttribute(index)) ctx().vaos.repointAttrib(index);
         EXECUTOR.enableVertexAttribArray(index);
     }
 
     public static void glDisableVertexAttribArray(int index) {
+        if (refuseAttribArrayIndex(index, "glDisableVertexAttribArray")) return;
         rejectExitCapture();
         if (ctx().vaos.disableAttribute(index)) ctx().vaos.repointAttrib(index);
         if (!ctx().vaos.isAttribEnabled(index)) EXECUTOR.disableVertexAttribArray(index);
@@ -289,6 +314,7 @@ public final class GLSMVertexInput {
         }
 
     public static void glVertexAttribDivisor(int index, int divisor) {
+        if (refuseAttribArrayIndex(index, "glVertexAttribDivisor")) return;
         rejectExitCapture();
             if (ctx().vaos.setDivisor(index, divisor)) EXECUTOR.vertexAttribDivisor(index, divisor);
         }
