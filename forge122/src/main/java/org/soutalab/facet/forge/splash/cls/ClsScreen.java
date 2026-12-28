@@ -1087,8 +1087,13 @@ final class ClsScreen {
                     // negative index is the first slide.
                     Map<String, Object> frameEnv = new HashMap<>(env);
                     frameEnv.put("frame_count", (long) item.slides.size());
-                    int index = (int) Math.floor(dimension(item.frame, frameEnv));
-                    drawn = item.slides.get(index < 0 ? 0 : index % item.slides.size());
+                    // Remainder before narrowing: (int) Math.floor(...)
+                    // saturates at Integer.MAX_VALUE for a finite frame
+                    // >= 2^31, so 2147483648 over 3 slides picked
+                    // 2147483647 % 3 instead of 2^31 % 3.
+                    double frame = Math.floor(dimension(item.frame, frameEnv));
+                    drawn = item.slides.get(frame < 0 ? 0
+                            : (int) (frame % item.slides.size()));
                 }
                 int w = coordinate(dimension(item.position.width, env));
                 int h = coordinate(dimension(item.position.height, env));
