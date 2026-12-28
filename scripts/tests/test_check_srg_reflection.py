@@ -75,6 +75,7 @@ class SrgReflectionGuardTests(unittest.TestCase):
             "category": "vanilla-paired", "reason": "test resolver",
             "variable": [("getDeclaredField", "name")],
             "srg_literals": ["field_78254_i"],
+            "paired_literals": ["quadList"],
         }}
         self.assertEqual(self.problems({FILE: java(body)}, classified), [])
         drifted = body.replace(', "field_78254_i"', "")
@@ -158,6 +159,121 @@ class SrgReflectionGuardTests(unittest.TestCase):
         self.assertTrue(any("unterminated block comment" in problem for problem in problems), problems)
         problems = self.problems({FILE: 'package example;\npublic class Probe { String s = "open; }\n'})
         self.assertTrue(any("unterminated string" in problem for problem in problems), problems)
+
+    def test_getname_reversed_variable_and_objects_forms_fail(self):
+        # Souta's three bypass spellings on #7099, plus the mirror of
+        # the Objects.equals form: each is member matching by MCP name.
+        bodies = [
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return "colorValue".equals(field.getName()); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' String n = field.getName(); return n.equals("colorValue"); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return java.util.Objects.equals(field.getName(), "colorValue"); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return java.util.Objects.equals("colorValue", field.getName()); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' String n = field.getName(); return "colorValue".equals(n); }',
+        ]
+        for body in bodies:
+            problems = self.problems({FILE: java(body)})
+            self.assertEqual(len(problems), 1, body)
+            self.assertIn("colorValue", problems[0])
+
+    def test_uppercase_and_underscore_srg_names_are_recognised(self):
+        # Real SRG suffixes carry uppercase and trailing underscores
+        # (field_151447_Z, func_179094_E); they are SRG proof, and an
+        # SRG lookup in a mod-classified file is still refused.
+        body = ('    Object f() throws Exception {'
+                ' return MapColor.class.getDeclaredField("field_151447_Z"); }')
+        srg_only = {FILE: {"category": "srg-only", "reason": "shipped-jar probe",
+                           "literal": [("getDeclaredField", "field_151447_Z")]}}
+        self.assertEqual(self.problems({FILE: java(body)}, srg_only), [])
+        mod = {FILE: {"category": "mod", "reason": "wrong category",
+                      "literal": [("getDeclaredField", "field_151447_Z")]}}
+        problems = self.problems({FILE: java(body)}, mod)
+        self.assertTrue(any("reclassify" in problem for problem in problems), problems)
+
+    def test_vanilla_paired_without_srg_proof_fails(self):
+        body = ('    Object f() throws Exception {'
+                ' return MapColor.class.getDeclaredField("colorValue"); }')
+        classified = {FILE: {"category": "vanilla-paired", "reason": "no proof",
+                             "literal": [("getDeclaredField", "colorValue")]}}
+        problems = self.problems({FILE: java(body)}, classified)
+        self.assertTrue(any("no SRG proof" in problem for problem in problems), problems)
+
+    def test_srg_spelling_in_unrelated_string_is_not_proof(self):
+        # The SRG spelling survives only in a log string while the
+        # resolver pair lost it: tied census must drift, not pass.
+        body = ('    Object f() throws Exception {\n'
+                '        System.out.println("field_78254_i");\n'
+                '        for (String name : new String[]{"quadList", "quadList"}) {\n'
+                '            try { return ModelBox.class.getDeclaredField(name); }\n'
+                '            catch (NoSuchFieldException ignored) {}\n'
+                '        }\n'
+                '        return null;\n'
+                '    }')
+        classified = {FILE: {
+            "category": "vanilla-paired", "reason": "test resolver",
+            "variable": [("getDeclaredField", "name")],
+            "srg_literals": ["field_78254_i"],
+            "paired_literals": ["quadList"],
+        }}
+        problems = self.problems({FILE: java(body)}, classified)
+        self.assertTrue(any("census drifted" in problem for problem in problems), problems)
+        self.assertTrue(any("no SRG sibling" in problem for problem in problems), problems)
+
+    def test_resolver_call_with_mcp_name_twice_fails(self):
+        body = ('    Object f() throws Exception {'
+                ' return findField(MapColor.class, "colorValue", "colorValue"); }'
+                '    Object findField(Class<?> type, String srg, String mcp)'
+                ' throws Exception { return type.getDeclaredField(srg); }')
+        classified = {FILE: {
+            "category": "vanilla-paired", "reason": "test resolver",
+            "variable": [("getDeclaredField", "srg")],
+            "srg_literals": ["field_76291_p"],
+            "paired_literals": ["colorValue"],
+        }}
+        problems = self.problems({FILE: java(body)}, classified)
+        self.assertTrue(any("no SRG sibling" in problem for problem in problems), problems)
+
+    def test_new_table_entry_without_srg_sibling_fails(self):
+        body = ('    static final java.util.Map<String, java.util.List<String>> PARTS ='
+                ' java.util.Map.ofEntries('
+                ' java.util.Map.entry("bipedHead", java.util.List.of("field_78116_c")),'
+                ' java.util.Map.entry("newPart", java.util.List.of("bipedTail")));'
+                '    Object f(String name) throws Exception {'
+                ' return ModelBiped.class.getDeclaredField(name); }')
+        classified = {FILE: {
+            "category": "vanilla-paired", "reason": "test table",
+            "variable": [("getDeclaredField", "name")],
+            "srg_literals": ["field_78116_c"],
+            "paired_literals": ["bipedHead"],
+        }}
+        problems = self.problems({FILE: java(body)}, classified)
+        self.assertTrue(any("no SRG sibling" in problem for problem in problems), problems)
+
+    def test_harness_tree_is_scanned(self):
+        files = {
+            FILE: java("    int f() { return 1; }"),
+            "facet-core/src/harness/java/example/HarnessProbe.java": java(
+                '    Object f() throws Exception {'
+                ' return MapColor.class.getDeclaredField("colorValue"); }'),
+        }
+        problems = self.problems(files)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("facet-core/src/harness", problems[0])
+
+    def test_text_block_keeps_later_line_numbers_true(self):
+        body = ('    String text = """\n'
+                '        shader source\n'
+                '        """;\n'
+                '    Object f() throws Exception {'
+                ' return MapColor.class.getDeclaredField("colorValue"); }')
+        problems = self.problems({FILE: java(body)})
+        self.assertEqual(len(problems), 1)
+        # package(1) class(2) text-block lines(3-5) lookup(6)
+        self.assertIn(":6:", problems[0])
 
     def test_real_tree_matches_classified_census(self):
         self.assertEqual(guard.check(), [])
