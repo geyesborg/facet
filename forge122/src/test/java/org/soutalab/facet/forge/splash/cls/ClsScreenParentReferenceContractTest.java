@@ -154,6 +154,50 @@ class ClsScreenParentReferenceContractTest {
                 output);
     }
 
+    @Test
+    void invalidGrandparentWarnsNamingTheReferencedFile() throws IOException {
+        // A parent file whose own parent is invalid — non-string,
+        // builtin/slideshow, builtin/panorama, or an alias file
+        // holding a slideshow reference — must warn naming the
+        // file the child referenced, not generically. A parent
+        // file with a valid builtin/image grandparent still draws.
+        write("resources/customloadingscreen/imagemeta/badslides.json",
+                "{\"parent\":7}");
+        write("resources/customloadingscreen/imagemeta/showparent.json",
+                "{\"parent\":\"builtin/slideshow\"}");
+        write("resources/customloadingscreen/imagemeta/panoparent.json",
+                "{\"parent\":\"builtin/panorama\"}");
+        write("resources/customloadingscreen/imagemeta/aliasshow.json",
+                "\"builtin/slideshow\"");
+        write("resources/customloadingscreen/imagemeta/validparent.json",
+                band("0xff0000ff", "0", "screen_width"));
+        root("""
+                {"renders":[
+                  {"parent":"badslides"},
+                  {"parent":"showparent"},
+                  {"parent":"panoparent"},
+                  {"parent":"aliasshow"},
+                  {"parent":"validparent"}
+                ]}
+                """);
+        pixel();
+        String output = capture(() -> {
+            BufferedImage frame = frame(load(), 1);
+            assertNotNull(frame, "screen renders without the refused elements");
+            assertEquals(0xff0000ff, frame.getRGB(50, 50),
+                    "valid builtin grandparent still draws");
+        });
+        assertTrue(output.contains(
+                "parent reference badslides ignored: invalid parent field"),
+                output);
+        assertTrue(output.contains("parent reference showparent ignored: "
+                + "unsupported render parent: builtin/slideshow"), output);
+        assertTrue(output.contains("parent reference panoparent ignored: "
+                + "unsupported render parent: builtin/panorama"), output);
+        assertTrue(output.contains("parent reference aliasshow ignored: "
+                + "unsupported render parent: builtin/slideshow"), output);
+    }
+
     private String band(String colour, String x) {
         return band(colour, x, "screen_width / 3");
     }
