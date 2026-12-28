@@ -3256,6 +3256,15 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * kind-aware; the shader/program family seats tag SHADER / PROGRAM explicitly
      * because their names come out of the converter's own id space.
      */
+    private static int reserveFreshBufferName() {
+        for (;;) {
+            int name = RenderObjectIds.reserve(1);
+            if (!DirectGlExecutor.EXECUTOR.isBufferNameInUse(name)) {
+                return name;
+            }
+        }
+    }
+
     private long generate(GlFn fn, long[] c) {
         if (GlsmNameLedger.kindForGenerateName(fn.name) == GlsmNameLedger.NameKind.TEXTURE) {
             // Raw texture generation is the lifetime's retirement point, as it is in
@@ -3300,12 +3309,18 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GlsmNameLedger.current().addName(id, GlsmNameLedger.NameKind.PROGRAM);
                 return id;
             }
-            int scalar = RenderObjectIds.reserve(range);
             GlsmNameLedger.NameKind kind = GlsmNameLedger.kindForGenerateName(fn.name);
-            for (int i = 0; i < range; i++) {
-                if (kind == GlsmNameLedger.NameKind.BUFFER) {
-                    DirectGlExecutor.EXECUTOR.reclaimDeletedBufferName(scalar + i);
+            if (kind == GlsmNameLedger.NameKind.BUFFER) {
+                int first = 0;
+                for (int i = 0; i < range; i++) {
+                    int name = reserveFreshBufferName();
+                    if (i == 0) first = name;
+                    GlsmNameLedger.current().addName(name, kind);
                 }
+                return first;
+            }
+            int scalar = RenderObjectIds.reserve(range);
+            for (int i = 0; i < range; i++) {
                 GlsmNameLedger.current().addName(scalar + i, kind);
             }
             return scalar;
@@ -3335,10 +3350,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         int n = countFromArgs(fn, c, outIndex);
         GlsmNameLedger.NameKind kind = GlsmNameLedger.kindForGenerateName(fn.name);
         for (int i = 0; i < n; i++) {
-            int name = RenderObjectIds.reserve(1);
-            if (kind == GlsmNameLedger.NameKind.BUFFER) {
-                DirectGlExecutor.EXECUTOR.reclaimDeletedBufferName(name);
-            }
+            int name = kind == GlsmNameLedger.NameKind.BUFFER
+                    ? reserveFreshBufferName() : RenderObjectIds.reserve(1);
             GlsmNameLedger.current().addName(name, kind);
             MemoryUtil.memPutInt(out + (long) i * 4L, name);
         }
