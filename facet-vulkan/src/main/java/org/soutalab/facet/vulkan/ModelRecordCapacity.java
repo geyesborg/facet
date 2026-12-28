@@ -120,17 +120,52 @@ final class ModelRecordCapacity {
      * into the not-a-number catch.
      */
     private static int parseAsciiInt(String value) {
-        int start = value.startsWith("+") || value.startsWith("-") ? 1 : 0;
+        // Accumulate in the validation scan instead of rescanning the
+        // same digits with Integer.parseInt. Overflow is remembered,
+        // not thrown at once: a non-digit later in the token still
+        // refuses with the bare token, exactly as the scan-first form
+        // ruled, and only an all-digit overflow keeps parseInt's
+        // "For input string" message. Accumulating negatively keeps
+        // Integer.MIN_VALUE reachable, as parseInt ruled.
+        int start = 0;
+        boolean negative = false;
+        if (!value.isEmpty()) {
+            char first = value.charAt(0);
+            if (first == '+' || first == '-') {
+                start = 1;
+                negative = first == '-';
+            }
+        }
         if (start == value.length()) {
             throw new NumberFormatException(value);
         }
+        int limit = negative ? Integer.MIN_VALUE : -Integer.MAX_VALUE;
+        int multmin = limit / 10;
+        int result = 0;
+        boolean overflow = false;
         for (int i = start; i < value.length(); i++) {
             char c = value.charAt(i);
             if (c < '0' || c > '9') {
                 throw new NumberFormatException(value);
             }
+            if (!overflow) {
+                int digit = c - '0';
+                if (result < multmin) {
+                    overflow = true;
+                } else {
+                    result *= 10;
+                    if (result < limit + digit) {
+                        overflow = true;
+                    } else {
+                        result -= digit;
+                    }
+                }
+            }
         }
-        return Integer.parseInt(value);
+        if (overflow) {
+            throw new NumberFormatException("For input string: \"" + value + "\"");
+        }
+        return negative ? result : -result;
     }
 
     /** Trims ASCII whitespace only, so a control pad stays attached and the value misses like an em-space pad. */
