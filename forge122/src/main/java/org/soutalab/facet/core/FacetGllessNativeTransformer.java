@@ -3737,13 +3737,18 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
         if ("(IIJ)V".equals(descriptor)
                 && (name.endsWith("glTextureParameteriv") || name.endsWith("glTextureParameterfv")
                         || name.endsWith("glTextureParameterIiv") || name.endsWith("glTextureParameterIuiv"))) {
-            boolean floats = name.endsWith("glTextureParameterfv");
             method.visitVarInsn(Opcodes.ILOAD, 0);
             method.visitVarInsn(Opcodes.ILOAD, 1);
             method.visitVarInsn(Opcodes.LLOAD, 2);
-            method.visitInsn(floats ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
-            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                    "glTextureParameterPointer", "(IIJZ)V", false);
+            if (name.endsWith("glTextureParameterIuiv")) {
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTextureParameterIuivPointer", "(IIJ)V", false);
+            } else {
+                boolean floats = name.endsWith("glTextureParameterfv");
+                method.visitInsn(floats ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTextureParameterPointer", "(IIJZ)V", false);
+            }
             method.visitInsn(Opcodes.RETURN);
             return true;
         }
@@ -3759,26 +3764,36 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
         if ("(IIJ)V".equals(descriptor)
                 && (name.endsWith("glTexParameteriv") || name.endsWith("glTexParameterfv")
                         || name.endsWith("glTexParameterIiv") || name.endsWith("glTexParameterIuiv"))) {
-            boolean floats = name.endsWith("glTexParameterfv");
             method.visitVarInsn(Opcodes.ILOAD, 0);
             method.visitVarInsn(Opcodes.ILOAD, 1);
             method.visitVarInsn(Opcodes.LLOAD, 2);
-            method.visitInsn(floats ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
-            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                    "glTexParameterPointer", "(IIJZ)V", false);
+            if (name.endsWith("glTexParameterIuiv")) {
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexParameterIuivPointer", "(IIJ)V", false);
+            } else {
+                boolean floats = name.endsWith("glTexParameterfv");
+                method.visitInsn(floats ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexParameterPointer", "(IIJZ)V", false);
+            }
             method.visitInsn(Opcodes.RETURN);
             return true;
         }
         if ("(IIJ)V".equals(descriptor)
                 && (name.endsWith("glGetTextureParameteriv") || name.endsWith("glGetTextureParameterfv")
                         || name.endsWith("glGetTextureParameterIiv") || name.endsWith("glGetTextureParameterIuiv"))) {
-            boolean floats = name.endsWith("glGetTextureParameterfv");
             method.visitVarInsn(Opcodes.ILOAD, 0);
             method.visitVarInsn(Opcodes.ILOAD, 1);
             method.visitVarInsn(Opcodes.LLOAD, 2);
-            method.visitInsn(floats ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
-            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                    "glGetTextureParameterNamed", "(IIJZ)V", false);
+            if (name.endsWith("glGetTextureParameterIuiv")) {
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glGetTextureParameterIuivNamed", "(IIJ)V", false);
+            } else {
+                boolean floats = name.endsWith("glGetTextureParameterfv");
+                method.visitInsn(floats ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glGetTextureParameterNamed", "(IIJZ)V", false);
+            }
             method.visitInsn(Opcodes.RETURN);
             return true;
         }

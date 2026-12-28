@@ -120,6 +120,8 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glGetTextureLevelParameterfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetTextureParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetTextureParameterfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetTextureParameterIiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetTextureParameterIuiv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetNamedFramebufferAttachmentParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetFramebufferAttachmentParameteriv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);
         DirectGlCaptureEntry.fn("glGetTexLevelParameterfv", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);

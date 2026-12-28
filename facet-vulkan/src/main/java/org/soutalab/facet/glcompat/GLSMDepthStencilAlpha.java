@@ -10,6 +10,7 @@ package org.soutalab.facet.glcompat;
 
 
 import org.soutalab.facet.glcompat.DisplayListManager;
+import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
 import org.soutalab.facet.glcompat.stacks.AlphaStateStack;
 import org.soutalab.facet.glcompat.stacks.BooleanStateStack;
 import org.soutalab.facet.glcompat.stacks.DepthStateStack;
@@ -146,8 +147,21 @@ public final class GLSMDepthStencilAlpha {
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || mask != ctx().depthState.isMaskEnabled()) {
             if (caching) mod(ctx().depthState).setMaskEnabled(mask);
-            EXECUTOR.depthMask(mask);
         }
+        // Publish the requested mask even when the GLSM cache already matches: a raw
+        // direct-capture call can arrive inside a Lane 3 excursion whose tracker seeded
+        // an older register value, and the excursion exit publishes that tracker. The
+        // fallback query record must follow replay execution too (COMPILE returned above).
+        org.soutalab.facet.vulkan.FacetBackend backend =
+                org.soutalab.facet.vulkan.FacetBackends.current();
+        if (backend != null) {
+            backend.setDepthMask(mask);
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setDepthWriteEnabled(mask);
+        }
+        DirectGlCaptureEntry.noteDepthMask(mask);
+        EXECUTOR.depthMask(mask);
     }
 
     public static void glClearDepth(double depth) {
