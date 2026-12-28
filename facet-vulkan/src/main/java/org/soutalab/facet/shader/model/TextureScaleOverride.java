@@ -86,13 +86,32 @@ public class TextureScaleOverride {
 	 * beside it. A signed or padded spelling is garbled and refuses.
 	 */
 	private static int parseAbsolute(String value) {
+		// Accumulate in the validation scan instead of rescanning the
+		// same digits with Integer.parseInt afterwards. Rulings are
+		// unchanged: a non-digit anywhere refuses as not plain (even
+		// after digits that already overflow, so the scan finishes),
+		// and an empty or overflowing all-digit value refuses with
+		// parseInt's own message.
+		int result = 0;
+		boolean overflow = false;
 		for (int i = 0; i < value.length(); i++) {
 			char c = value.charAt(i);
 			if (c < '0' || c > '9') {
 				throw new NumberFormatException("not a plain absolute size: " + value);
 			}
+			if (!overflow) {
+				int digit = c - '0';
+				if (result > 214748364 || (result == 214748364 && digit > 7)) {
+					overflow = true;
+				} else {
+					result = result * 10 + digit;
+				}
+			}
 		}
-		return Integer.parseInt(value);
+		if (value.isEmpty() || overflow) {
+			throw new NumberFormatException("For input string: \"" + value + "\"");
+		}
+		return result;
 	}
 
 	/**
