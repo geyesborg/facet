@@ -202,6 +202,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private long bakeCensusDuplicateQuads;
     private final boolean[] bakeCensusCounted;
     private long bakeCensusLastPrintedPopulatedRows;
+    /** Whether the end-of-run final census has printed for this table's current world lifecycle. */
+    private boolean bakeCensusFinalPrinted;
     private long rescueCensusLastPrintedPopulatedRows;
     private int rescueCensusLastPrintedCandidates = -1;
 
@@ -1355,6 +1357,38 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 bakeCensusTotalQuads, bakeCensusDuplicateQuads,
                 org.soutalab.facet.impl.model.ModelPhaseTrace.lastBakeNanos(),
                 org.soutalab.facet.impl.model.ModelPhaseTrace.lastModelTotalNanos());
+    }
+
+    /**
+     * The end-of-run FACET_BAKE_CENSUS line: the existing {@link #bakeCensusLine()} plus
+     * the populated-row count and its population basis. The lazy census totals cover only
+     * states actually encountered in this run, not the eager all-registered-states set, so
+     * the basis is stated explicitly beside the totals. The build-time probe and periodic
+     * reprint lines stay byte-identical.
+     */
+    public String bakeCensusFinalLine() {
+        return bakeCensusLine() + " populatedRowsCount=" + populatedRowsCount
+                + " populationBasis=encounteredStates";
+    }
+
+    /**
+     * Prints {@link #bakeCensusFinalLine()} once per world lifecycle, unconditionally:
+     * not gated by {@link org.soutalab.facet.vulkan.PeriodicLog} and not gated by
+     * {@link #BAKE_CENSUS_REPRINT_ROWS}. Repeated calls are no-ops until
+     * {@link #resetFinalBakeCensusLatch()} re-arms the seat for a new world or a fresh
+     * table starts with its latch unarmed.
+     */
+    public synchronized void printFinalBakeCensus() {
+        if (bakeCensusFinalPrinted) {
+            return;
+        }
+        bakeCensusFinalPrinted = true;
+        System.out.println(bakeCensusFinalLine());
+    }
+
+    /** Re-arms the end-of-run census seat when the driver enters a new world lifecycle. */
+    synchronized void resetFinalBakeCensusLatch() {
+        bakeCensusFinalPrinted = false;
     }
 
     /**

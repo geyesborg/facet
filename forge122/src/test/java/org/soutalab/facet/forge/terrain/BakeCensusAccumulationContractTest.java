@@ -4,8 +4,10 @@ import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap;
 
 import it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet;
 import net.minecraft.block.state.IBlockState;
+import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.init.Blocks;
 import net.minecraft.init.Bootstrap;
+import org.soutalab.facet.vulkan.TestInstances;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -188,6 +190,116 @@ class BakeCensusAccumulationContractTest {
         assertEquals(1234L, data.bakeCensusTotalQuads(),
                 "eviction does not touch the census totals");
         assertEquals(56L, data.bakeCensusDuplicateQuads());
+    }
+
+    /**
+     * End-of-run dump, executed: fewer than the 1000-row reprint cadence is enough,
+     * and the line carries the existing census line plus the populated-row evidence.
+     */
+    @Test
+    void finalDumpPrintsBelowCadenceWithPopulationBasis() throws Exception {
+        ForgeBlockFaceData data = table(Blocks.STONE.getDefaultState());
+        data.populateRow(0);
+        setLong(data, "bakeCensusTotalQuads", 1234L);
+        setLong(data, "bakeCensusDuplicateQuads", 56L);
+        assertEquals(1L, data.populatedRowsCount());
+        assertTrue(data.populatedRowsCount() < ForgeBlockFaceData.BAKE_CENSUS_REPRINT_ROWS,
+                "the final dump must not depend on crossing the 1000-row cadence");
+
+        String printed = captureStdout(data::printFinalBakeCensus);
+
+        assertTrue(printed.contains("FACET_BAKE_CENSUS totalQuads=1234 duplicateQuads=56"),
+                "the final dump carries the accumulated census totals: " + printed);
+        assertTrue(printed.contains("populatedRowsCount=1"),
+                "the final dump states how many rows the lazy census covers: " + printed);
+        assertTrue(printed.contains("populationBasis=encounteredStates"),
+                "the final dump names the lazy population basis: " + printed);
+        assertEquals(printed.indexOf("FACET_BAKE_CENSUS"),
+                printed.lastIndexOf("FACET_BAKE_CENSUS"),
+                "exactly one final census line is emitted: " + printed);
+    }
+
+    /** End-of-run idempotence, executed: repeated calls are silent until re-armed or a fresh table. */
+    @Test
+    void finalDumpIsOncePerLatchAndResetsForANewTable() throws Exception {
+        ForgeBlockFaceData data = table(Blocks.STONE.getDefaultState());
+        setLong(data, "bakeCensusTotalQuads", 1234L);
+        setLong(data, "bakeCensusDuplicateQuads", 56L);
+
+        String first = captureStdout(data::printFinalBakeCensus);
+        assertTrue(first.contains("FACET_BAKE_CENSUS totalQuads=1234 duplicateQuads=56"), first);
+        String repeated = captureStdout(data::printFinalBakeCensus);
+        assertFalse(repeated.contains("FACET_BAKE_CENSUS"),
+                "a repeated final hook must not duplicate the line: " + repeated);
+
+        data.resetFinalBakeCensusLatch();
+        String rearmed = captureStdout(data::printFinalBakeCensus);
+        assertTrue(rearmed.contains("FACET_BAKE_CENSUS totalQuads=1234 duplicateQuads=56"),
+                "re-arming a new lifecycle permits exactly one fresh final line: " + rearmed);
+
+        ForgeBlockFaceData fresh = table(Blocks.STONE.getDefaultState());
+        setLong(fresh, "bakeCensusTotalQuads", 1234L);
+        setLong(fresh, "bakeCensusDuplicateQuads", 56L);
+        String freshPrinted = captureStdout(fresh::printFinalBakeCensus);
+        assertTrue(freshPrinted.contains("FACET_BAKE_CENSUS totalQuads=1234 duplicateQuads=56"),
+                "a fresh table's final latch is unarmed: " + freshPrinted);
+    }
+
+    /** Terrain-driver teardown, executed: one final dump per world lifecycle, re-armed on the next world. */
+    @Test
+    void driverTeardownDumpsFinalCensusOncePerWorldLifecycle() throws Exception {
+        FacetTerrainDriver driver = new FacetTerrainDriver();
+        ForgeBlockFaceData data = table(Blocks.STONE.getDefaultState());
+        data.populateRow(0);
+        setLong(data, "bakeCensusTotalQuads", 1234L);
+        setLong(data, "bakeCensusDuplicateQuads", 56L);
+        setField(driver, "faceData", data);
+        WorldClient firstWorld = TestInstances.allocate(WorldClient.class);
+        WorldClient secondWorld = TestInstances.allocate(WorldClient.class);
+        try {
+            String entered = captureStdout(() -> driver.setWorld(firstWorld));
+            assertFalse(entered.contains("FACET_BAKE_CENSUS"),
+                    "entering a world is not an end-of-run dump seat: " + entered);
+
+            String exited = captureStdout(() -> driver.setWorld(null));
+            assertTrue(exited.contains("FACET_BAKE_CENSUS totalQuads=1234 duplicateQuads=56"), exited);
+            assertTrue(exited.contains("populatedRowsCount=1"), exited);
+            assertTrue(exited.contains("populationBasis=encounteredStates"), exited);
+            assertEquals(exited.indexOf("FACET_BAKE_CENSUS"),
+                    exited.lastIndexOf("FACET_BAKE_CENSUS"),
+                    "the teardown emits one final census line: " + exited);
+
+            String repeatedExit = captureStdout(() -> driver.setWorld(null));
+            assertFalse(repeatedExit.contains("FACET_BAKE_CENSUS"),
+                    "repeating the teardown hook must not duplicate the final line: " + repeatedExit);
+
+            captureStdout(() -> driver.setWorld(secondWorld));
+            String secondExit = captureStdout(() -> driver.setWorld(null));
+            assertTrue(secondExit.contains("FACET_BAKE_CENSUS totalQuads=1234 duplicateQuads=56"),
+                    "the next world lifecycle is re-armed: " + secondExit);
+            assertEquals(secondExit.indexOf("FACET_BAKE_CENSUS"),
+                    secondExit.lastIndexOf("FACET_BAKE_CENSUS"),
+                    "the next world emits exactly one final census line: " + secondExit);
+        } finally {
+            driver.setWorld(null);
+        }
+    }
+
+    /** Population below the cadence stays silent; the final line is additive over bakeCensusLine(). */
+    @Test
+    void populationBelowCadenceStaysSilentAndFinalLineWrapsExistingLine() throws Exception {
+        ForgeBlockFaceData data = table(Blocks.STONE.getDefaultState());
+        setLong(data, "bakeCensusTotalQuads", 1234L);
+        setLong(data, "bakeCensusDuplicateQuads", 56L);
+
+        String populated = captureStdout(() -> data.populateRow(0));
+        assertFalse(populated.contains("FACET_BAKE_CENSUS"),
+                "one populated row is below the reprint cadence and prints nothing: " + populated);
+
+        String finalLine = data.bakeCensusFinalLine();
+        assertTrue(finalLine.startsWith(data.bakeCensusLine() + " "),
+                "the final line keeps the existing census line as its prefix: " + finalLine);
+        assertTrue(finalLine.contains("populatedRowsCount=1"), finalLine);
     }
 
     // ------------------------------------------------------------------
