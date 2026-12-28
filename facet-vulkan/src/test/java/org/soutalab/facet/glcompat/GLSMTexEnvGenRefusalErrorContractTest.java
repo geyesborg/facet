@@ -3,6 +3,7 @@ package org.soutalab.facet.glcompat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
@@ -412,6 +413,136 @@ final class GLSMTexEnvGenRefusalErrorContractTest {
             DisplayListManager.glEndList();
         } finally {
             GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, savedMode);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
+
+    @Test
+    void texEnvAndTexGenLandOnTheTableActiveUnitNotTheStaleGlsmUnit() throws Exception {
+        // Single-table mode: GlStateManager.setActiveTexture moves only
+        // RenderStateTable's unit, leaving the GLSM context unit stale.
+        // A texenv write while unit 1 is active must land on unit 1 in
+        // the seat and its NativeTextureEnvironment mirror, not corrupt
+        // unit 0, and the getter must answer for unit 1.
+        var table = org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+        assumeTrue(org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE,
+                "the manager route owns the unit only in single-table mode");
+        var nativeEnv = org.soutalab.facet.vulkan.NativeTextureEnvironment.current();
+        var nativeTexGen = org.soutalab.facet.vulkan.NativeTexGen.current();
+        int savedTableUnit = table.activeTextureUnit();
+        int savedCtxUnit = GLStateManager.getActiveTextureUnit();
+        int[] savedNativeCombine = {nativeEnv.unitParameter(0, GL13.GL_COMBINE_RGB),
+                nativeEnv.unitParameter(1, GL13.GL_COMBINE_RGB)};
+        int[] savedGlsmCombine = {GLStateManager.ctx().textures.getTexEnvState(0).combineRgb,
+                GLStateManager.ctx().textures.getTexEnvState(1).combineRgb};
+        float[][] savedGlsmColor = new float[2][4];
+        float[][] savedNativeColor = new float[2][4];
+        for (int unit = 0; unit < 2; unit++) {
+            var envState = GLStateManager.ctx().textures.getTexEnvState(unit);
+            savedGlsmColor[unit] = new float[] {envState.envColorR, envState.envColorG,
+                    envState.envColorB, envState.envColorA};
+            for (int c = 0; c < 4; c++) {
+                savedNativeColor[unit][c] = nativeEnv.unitColorComponent(unit, c);
+            }
+        }
+        int[] savedNativeTexGenModes = nativeModes(nativeTexGen).clone();
+        try {
+            // Seed both units alike with the context unit matching, so
+            // the seeding itself cannot hide a wrong-unit write.
+            for (int unit = 0; unit < 2; unit++) {
+                table.setActiveTextureUnit(unit);
+                GLStateManager.ctx().activeTextureUnit.setValue(unit);
+                GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB, GL11.GL_MODULATE);
+                GLSMTexEnvGen.glTexEnv(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_COLOR,
+                        FloatBuffer.wrap(new float[] {0, 0, 0, 0}));
+                GLSMTexEnvGen.glTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE, GL11.GL_EYE_LINEAR);
+            }
+            DirectGlExecutor.EXECUTOR.getError();
+
+            // The manager route selects unit 1; the context unit stays 0.
+            table.setActiveTextureUnit(1);
+            GLStateManager.ctx().activeTextureUnit.setValue(0);
+
+            // Float-buffer scalar form (the route that exposed this).
+            assertTrue(GLSMTexEnvGen.glTexEnv(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB,
+                    FloatBuffer.wrap(new float[] {GL13.GL_REPLACE})));
+            assertEquals(GL13.GL_REPLACE,
+                    GLStateManager.ctx().textures.getTexEnvState(1).combineRgb,
+                    "float-buffer scalar lands on the active unit");
+            assertEquals(GL11.GL_MODULATE,
+                    GLStateManager.ctx().textures.getTexEnvState(0).combineRgb,
+                    "unit 0 is not corrupted by a unit-1 write");
+            assertEquals(GL13.GL_REPLACE, nativeEnv.unitParameter(1, GL13.GL_COMBINE_RGB),
+                    "the native mirror lands on the same unit");
+            assertEquals(GL11.GL_MODULATE, nativeEnv.unitParameter(0, GL13.GL_COMBINE_RGB),
+                    "the native mirror does not corrupt unit 0");
+            assertEquals(GL13.GL_REPLACE,
+                    GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB),
+                    "the getter answers for the active unit");
+
+            // Scalar int form, context unit stale again.
+            GLStateManager.ctx().activeTextureUnit.setValue(0);
+            assertTrue(GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB,
+                    GL13.GL_INTERPOLATE));
+            assertEquals(GL13.GL_INTERPOLATE,
+                    GLStateManager.ctx().textures.getTexEnvState(1).combineRgb,
+                    "scalar int lands on the active unit");
+            assertEquals(GL11.GL_MODULATE,
+                    GLStateManager.ctx().textures.getTexEnvState(0).combineRgb,
+                    "unit 0 still untouched");
+
+            // Env colour buffer form derives the same unit.
+            GLStateManager.ctx().activeTextureUnit.setValue(0);
+            assertTrue(GLSMTexEnvGen.glTexEnv(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_COLOR,
+                    FloatBuffer.wrap(new float[] {0.25f, 0.5f, 0.75f, 1.0f})));
+            assertEquals(0.25f, GLStateManager.ctx().textures.getTexEnvState(1).envColorR,
+                    "env colour lands on the active unit");
+            assertEquals(0.0f, GLStateManager.ctx().textures.getTexEnvState(0).envColorR,
+                    "unit 0 colour untouched");
+            assertEquals(0.25f, nativeEnv.unitColorComponent(1, 0),
+                    "the native colour mirror lands on the same unit");
+
+            // Texgen state is per-unit too.
+            GLStateManager.ctx().activeTextureUnit.setValue(0);
+            assertTrue(GLSMTexEnvGen.glTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE,
+                    GL11.GL_SPHERE_MAP));
+            assertEquals(GL11.GL_SPHERE_MAP,
+                    GLSMTexEnvGen.glGetTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE),
+                    "texgen lands on and reads from the active unit");
+            table.setActiveTextureUnit(0);
+            assertEquals(GL11.GL_EYE_LINEAR,
+                    GLSMTexEnvGen.glGetTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE),
+                    "unit 0 texgen untouched");
+            table.setActiveTextureUnit(1);
+
+            // A refused call moves neither state nor the stale unit.
+            GLStateManager.ctx().activeTextureUnit.setValue(0);
+            assertFalse(GLSMTexEnvGen.glTexEnvi(BAD, GL13.GL_COMBINE_RGB, GL11.GL_MODULATE));
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "the refusal still records its error");
+            assertEquals(0, GLStateManager.getActiveTextureUnit(),
+                    "a refused call does not sync the context unit");
+            assertEquals(GL13.GL_INTERPOLATE,
+                    GLStateManager.ctx().textures.getTexEnvState(1).combineRgb,
+                    "a refused call moves no state");
+        } finally {
+            for (int unit = 0; unit < 2; unit++) {
+                table.setActiveTextureUnit(unit);
+                GLStateManager.ctx().activeTextureUnit.setValue(unit);
+                GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB,
+                        savedGlsmCombine[unit]);
+                GLSMTexEnvGen.glTexEnv(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_COLOR,
+                        FloatBuffer.wrap(savedGlsmColor[unit].clone()));
+                nativeEnv.parameter(unit, GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB,
+                        savedNativeCombine[unit]);
+                nativeEnv.color(unit, GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_COLOR,
+                        savedNativeColor[unit][0], savedNativeColor[unit][1],
+                        savedNativeColor[unit][2], savedNativeColor[unit][3]);
+            }
+            System.arraycopy(savedNativeTexGenModes, 0, nativeModes(nativeTexGen), 0,
+                    savedNativeTexGenModes.length);
+            table.setActiveTextureUnit(savedTableUnit);
+            GLStateManager.ctx().activeTextureUnit.setValue(savedCtxUnit);
             DirectGlExecutor.EXECUTOR.getError();
         }
     }

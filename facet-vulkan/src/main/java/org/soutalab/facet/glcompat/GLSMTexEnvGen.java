@@ -16,6 +16,7 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL14;
 import static org.soutalab.facet.glcompat.GLStateManager.handleTexEnvScalar;
+import static org.soutalab.facet.glcompat.GLStateManager.mod;
 import static org.soutalab.facet.glcompat.GLStateManager.beforeUncapturedStateChange;
 import static org.soutalab.facet.glcompat.GLStateManager.ctx;
 import static org.soutalab.facet.glcompat.GLStateManager.rejectExitCapture;
@@ -37,6 +38,39 @@ public final class GLSMTexEnvGen {
     // leaves state and generations unchanged, as GL_INVALID_VALUE does.
     private static boolean finite4(float a, float b, float c, float d) {
         return Float.isFinite(a) && Float.isFinite(b) && Float.isFinite(c) && Float.isFinite(d);
+    }
+
+    /**
+     * The active texture unit texenv/texgen state belongs to. In
+     * single-table mode {@code GlStateManager.setActiveTexture} moves
+     * only {@code RenderStateTable}'s unit and cancels the manager
+     * body, so the GLSM context unit stays stale (normally 0): deriving
+     * from the context filed a scalar write made while unit 1 was
+     * active under unit 0, corrupting it, while the caller's
+     * {@code NativeTextureEnvironment} mirror (which reads the table)
+     * landed on unit 1. Derive from the same source that mirror uses;
+     * outside single-table mode the context unit is the one the raw
+     * {@code glActiveTexture} route maintains.
+     */
+    private static int activeUnit() {
+        return org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE
+                ? org.soutalab.facet.vulkan.lane2.RenderStateTable.current().activeTextureUnit()
+                : ctx().activeTextureUnit.getValue();
+    }
+
+    /**
+     * Aligns the GLSM context unit with {@link #activeUnit()} before
+     * the legacy scalar handler, which re-derives its unit (and its
+     * mirror unit) from the context. Callers validate first, so a
+     * refused call moves neither state nor the unit, and a
+     * COMPILE-only recording returns before here: replay syncs to the
+     * unit active at replay, as GL applies the call then.
+     */
+    private static void syncActiveUnit() {
+        final int unit = activeUnit();
+        if (ctx().activeTextureUnit.getValue() != unit) {
+            mod(ctx().activeTextureUnit).setValue(unit);
+        }
     }
 
     private static boolean validCoord(int coord) {
@@ -131,6 +165,7 @@ public final class GLSMTexEnvGen {
             return false;
         }
         if (target != GL_POINT_SPRITE) {
+            syncActiveUnit();
             handleTexEnvScalar(target, pname, param);
         }
         return true;
@@ -153,6 +188,7 @@ public final class GLSMTexEnvGen {
                 return false;
             }
             if (target != GL_POINT_SPRITE) {
+                syncActiveUnit();
                 handleTexEnvScalar(target, pname, param);
             }
             return true;
@@ -212,7 +248,7 @@ public final class GLSMTexEnvGen {
                     return false;
                 }
                 beforeUncapturedStateChange();
-                final int unit = ctx().activeTextureUnit.getValue();
+                final int unit = activeUnit();
                 final var envState = ctx().textures.getTexEnvState(unit);
                 envState.beforeModify();
                 envState.envColorR = params.get(pos);
@@ -236,6 +272,7 @@ public final class GLSMTexEnvGen {
                     recordRefusal(GL11.GL_INVALID_VALUE);
                     return false;
                 }
+                syncActiveUnit();
                 handleTexEnvScalar(target, pname, value);
             }
             // LOD bias via the float-buffer form and POINT_SPRITE /
@@ -263,6 +300,7 @@ public final class GLSMTexEnvGen {
                 return false;
             }
             if (target == GL11.GL_TEXTURE_ENV && pname != GL11.GL_TEXTURE_ENV_COLOR) {
+                syncActiveUnit();
                 handleTexEnvScalar(target, pname, (float) params.get(params.position()));
             }
             // Int-buffer env colour, LOD bias and COORD_REPLACE are
@@ -283,7 +321,7 @@ public final class GLSMTexEnvGen {
                 return 0;
             }
 
-            final var envState = ctx().textures.getTexEnvState(ctx().activeTextureUnit.getValue());
+            final var envState = ctx().textures.getTexEnvState(activeUnit());
             return switch (pname) {
                 case GL11.GL_TEXTURE_ENV_MODE -> envState.mode;
                 case GL13.GL_COMBINE_RGB -> envState.combineRgb;
@@ -328,7 +366,7 @@ public final class GLSMTexEnvGen {
                 return true;
             }
             if (pname == GL11.GL_TEXTURE_ENV_COLOR) {
-                final var envState = ctx().textures.getTexEnvState(ctx().activeTextureUnit.getValue());
+                final var envState = ctx().textures.getTexEnvState(activeUnit());
                 params.put(params.position(), (int) (envState.envColorR * 2147483647.0f));
                 params.put(params.position() + 1, (int) (envState.envColorG * 2147483647.0f));
                 params.put(params.position() + 2, (int) (envState.envColorB * 2147483647.0f));
@@ -359,7 +397,7 @@ public final class GLSMTexEnvGen {
                 return true;
             }
             if (pname == GL11.GL_TEXTURE_ENV_COLOR) {
-                final var envState = ctx().textures.getTexEnvState(ctx().activeTextureUnit.getValue());
+                final var envState = ctx().textures.getTexEnvState(activeUnit());
                 params.put(params.position(), envState.envColorR);
                 params.put(params.position() + 1, envState.envColorG);
                 params.put(params.position() + 2, envState.envColorB);
@@ -388,7 +426,7 @@ public final class GLSMTexEnvGen {
             mirrorTexGenMode(coord, param);
             beforeUncapturedStateChange();
             if (!isCachingEnabled()) return true;
-            final int unit = ctx().activeTextureUnit.getValue();
+            final int unit = activeUnit();
             if (ctx().textures.getTexGenState(unit).setMode(coord, param)) {
                 ctx().texGenGeneration++;
             }
@@ -442,7 +480,7 @@ public final class GLSMTexEnvGen {
             }
             beforeUncapturedStateChange();
             if (!isCachingEnabled()) return true;
-            final int unit = ctx().activeTextureUnit.getValue();
+            final int unit = activeUnit();
             final var texGenState = ctx().textures.getTexGenState(unit);
             final int pos = params.position();
             switch (pname) {
@@ -509,7 +547,7 @@ public final class GLSMTexEnvGen {
             }
             beforeUncapturedStateChange();
             if (!isCachingEnabled()) return true;
-            final int unit = ctx().activeTextureUnit.getValue();
+            final int unit = activeUnit();
             final var texGenState = ctx().textures.getTexGenState(unit);
             switch (pname) {
                 case GL11.GL_TEXTURE_GEN_MODE -> {
@@ -566,7 +604,7 @@ public final class GLSMTexEnvGen {
             mirrorTexGenMode(coord, params.get(params.position()));
             beforeUncapturedStateChange();
             if (!isCachingEnabled()) return true;
-            final int unit = ctx().activeTextureUnit.getValue();
+            final int unit = activeUnit();
             if (ctx().textures.getTexGenState(unit).setMode(coord, params.get(params.position()))) {
                 ctx().texGenGeneration++;
             }
@@ -579,7 +617,7 @@ public final class GLSMTexEnvGen {
                 recordRefusal(GL11.GL_INVALID_ENUM);
                 return 0;
             }
-            return ctx().textures.getTexGenState(ctx().activeTextureUnit.getValue()).getMode(coord);
+            return ctx().textures.getTexGenState(activeUnit()).getMode(coord);
         }
 
     public static float glGetTexGenf(int coord, int pname) {
@@ -616,7 +654,7 @@ public final class GLSMTexEnvGen {
                 recordRefusal(GL11.GL_INVALID_VALUE);
                 return false;
             }
-            final var state = ctx().textures.getTexGenState(ctx().activeTextureUnit.getValue());
+            final var state = ctx().textures.getTexGenState(activeUnit());
             if (pname == GL11.GL_TEXTURE_GEN_MODE) {
                 params.put(params.position(), (float) state.getMode(coord));
             } else if (pname == GL11.GL_OBJECT_PLANE) {
@@ -645,7 +683,7 @@ public final class GLSMTexEnvGen {
                 recordRefusal(GL11.GL_INVALID_VALUE);
                 return false;
             }
-            final var state = ctx().textures.getTexGenState(ctx().activeTextureUnit.getValue());
+            final var state = ctx().textures.getTexGenState(activeUnit());
             if (pname == GL11.GL_TEXTURE_GEN_MODE) {
                 params.put(params.position(), state.getMode(coord));
             } else if (pname == GL11.GL_OBJECT_PLANE) {
