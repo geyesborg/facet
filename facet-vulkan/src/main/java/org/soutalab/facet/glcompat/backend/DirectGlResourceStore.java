@@ -2065,6 +2065,12 @@ final class DirectGlResourceStore {
         if (target != 0x8A11 && target != 0x90D2) {
             return;
         }
+        if (buffer != 0) {
+            DirectGlRecords.Buffer rec = this.buffers.get(buffer);
+            if (rec != null && rec.deletePending) {
+                buffer = 0;
+            }
+        }
         long indexZero = indexedKey(target, 0);
         if (buffer == 0) {
             this.boundIndexedBuffers.remove(indexZero);
