@@ -49,8 +49,10 @@ class MobPackScannerCanonicalMobPathSpanContractTest {
                 MobPackScanner.canonicalMobPath(
                         "Assets/minecraft/McPatcher/Mob/zombie.PROPERTIES"));
         // The namespace and the tail keep the pack's spelling, and
-        // trailing slashes survive.
-        assertEquals("assets/SomeMod/optifine/mob/Zombie/Zombie_2.png//",
+        // trailing slashes survive. The extension check reads the
+        // last four characters, so ".PNG//" is not an extension
+        // ending and keeps its case, as before this change.
+        assertEquals("assets/SomeMod/optifine/mob/Zombie/Zombie_2.PNG//",
                 MobPackScanner.canonicalMobPath(
                         "ASSETS/SomeMod/OPTIFINE/MOB/Zombie/Zombie_2.PNG//"));
     }
