@@ -111,6 +111,11 @@ class CustomColorTableSwapContractTest {
     void sheepApplyWritesFleeceTableAndRemovalRestoresExactly() {
         float[][] fleece = CustomColorTableSwap.findFleeceTable(EntitySheep.class);
         assertNotNull(fleece);
+        // Vanilla white fleece is the special 230/255 grey, not the
+        // white dye components: proves the resolver found the sheep
+        // colour holder, not some other dye-keyed map.
+        assertArrayEquals(new float[] {0.9019608F, 0.9019608F, 0.9019608F},
+                fleece[EnumDyeColor.WHITE.getMetadata()], 0.0F);
         float[] vanillaRed = fleece[EnumDyeColor.RED.getMetadata()].clone();
         float[] vanillaWhite = fleece[EnumDyeColor.WHITE.getMetadata()].clone();
 
@@ -171,11 +176,57 @@ class CustomColorTableSwapContractTest {
         private static final float[][] SECOND = new float[16][3];
     }
 
+    private static java.util.EnumMap<EnumDyeColor, float[]> dyeRows() {
+        java.util.EnumMap<EnumDyeColor, float[]> rows =
+                new java.util.EnumMap<>(EnumDyeColor.class);
+        for (EnumDyeColor dye : EnumDyeColor.values()) {
+            rows.put(dye, new float[] {dye.getMetadata(), 0.0F, 0.0F});
+        }
+        return rows;
+    }
+
+    /** The 1.12.2 vanilla shape: a static dye-to-RGB map. */
+    private static final class FleeceMapShape {
+        private static final Map<EnumDyeColor, float[]> ROWS = dyeRows();
+        private static final Map<String, float[]> NOT_DYE_KEYED = Map.of();
+    }
+
+    /** A table and a map together: ambiguous, must refuse. */
+    private static final class AmbiguousMapShape {
+        private static final float[][] TABLE = new float[16][3];
+        private static final Map<EnumDyeColor, float[]> ROWS = dyeRows();
+    }
+
+    /** One row shared by every dye: writing one moves all, refuse. */
+    private static final class SharedRowShape {
+        private static final Map<EnumDyeColor, float[]> ROWS = sharedRows();
+
+        private static Map<EnumDyeColor, float[]> sharedRows() {
+            java.util.EnumMap<EnumDyeColor, float[]> rows =
+                    new java.util.EnumMap<>(EnumDyeColor.class);
+            float[] shared = new float[3];
+            for (EnumDyeColor dye : EnumDyeColor.values()) {
+                rows.put(dye, shared);
+            }
+            return rows;
+        }
+    }
+
     @Test
     void fleeceTableResolvesByUniqueShapeOnly() {
         assertNotNull(CustomColorTableSwap.findFleeceTable(FleeceShape.class));
         assertNull(CustomColorTableSwap.findFleeceTable(AmbiguousFleeceShape.class));
         assertNull(CustomColorTableSwap.findFleeceTable(McpTable.class));
+        // Map form: rows come back indexed by dye metadata and are
+        // the map's own arrays, so component writes land in it.
+        float[][] rows = CustomColorTableSwap.findFleeceTable(FleeceMapShape.class);
+        assertNotNull(rows);
+        assertEquals(EnumDyeColor.RED.getMetadata(),
+                rows[EnumDyeColor.RED.getMetadata()][0], 0.0F);
+        assertTrue(rows[EnumDyeColor.RED.getMetadata()]
+                == FleeceMapShape.ROWS.get(EnumDyeColor.RED));
+        assertNull(CustomColorTableSwap.findFleeceTable(AmbiguousMapShape.class));
+        assertNull(CustomColorTableSwap.findFleeceTable(SharedRowShape.class));
     }
 
     /** Shipped-runtime shape: SRG field names only, no MCP names. */
