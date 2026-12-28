@@ -45,9 +45,9 @@ class BindlessDeferredReleasePrimitiveContractTest {
         table.register(100);
         table.register(200);
         table.register(300);
-        assertTrue(queue.defer(table, 100, 50L));
-        assertTrue(queue.defer(table, 200, 5L));
-        assertTrue(queue.defer(table, 300, 60L));
+        assertTrue(queue.defer(table, 100, () -> 50L));
+        assertTrue(queue.defer(table, 200, () -> 5L));
+        assertTrue(queue.defer(table, 300, () -> 60L));
         // Only the out-of-order low stamp (200 @ 5) is due; the other two stay queued.
         assertEquals(1, queue.drain(table, 5L, () -> 5L));
         assertEquals(2, queue.pending());

@@ -53,12 +53,8 @@ public final class VulkanRetireQueue {
 
     /** Hands a destruction over instead of performing it, owned by {@code device} (a VkDevice handle). */
     public static void retire(long device, Runnable destroyer) {
-        if (QueuedFrameHolds.anyOpen()) {
-            // A frame still queued for the worker may name the resource, and the drains only count submissions.
-            QueuedFrameHolds.afterQueuedFrames(() -> enqueue(device, destroyer));
-            return;
-        }
-        enqueue(device, destroyer);
+        // A frame still queued for the worker may name the resource, and the drains only count submissions.
+        QueuedFrameHolds.afterQueuedFrames(() -> enqueue(device, destroyer));
     }
 
     private static synchronized void enqueue(long device, Runnable destroyer) {

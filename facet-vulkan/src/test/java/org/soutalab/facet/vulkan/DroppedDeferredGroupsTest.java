@@ -34,6 +34,7 @@ class DroppedDeferredGroupsTest {
         set(FrameLinearRing.class, this.ring, "allocators",
                 new LinearRingAllocator[] {new LinearRingAllocator(1L << 20), this.slot});
         this.frame = TestInstances.allocate(FrameCoordinator.class);
+        this.frame.recordedHolds = new RecordedFrameHolds();
         set(FrameCoordinator.class, this.frame, "scheduler", new FrameSubmissionScheduler());
         set(FrameCoordinator.class, this.frame, "recordedImmediateGroups", new ArrayList<ImmediateGroup>());
         set(FrameCoordinator.class, this.frame, "retiredImmediateGroups", new ArrayList<ImmediateGroup>());

@@ -9,8 +9,8 @@ import java.util.List;
  * <p>
  * Every other lifetime rule counts submissions. A queued frame has none yet, so "the GPU finished everything it was
  * given" is true while that frame can still name a texture the game has just deleted. A retirement made meanwhile
- * therefore enters the ordinary rules only after the last frame that can name the resource was recorded. Nothing here
- * waits, and without a queued frame everything runs at once.
+ * therefore enters the ordinary rules only after the last frame that can name the resource was submitted or dropped
+ * ({@link RecordedFrameHolds}). Nothing here waits, and without a queued frame everything runs at once.
  */
 public final class QueuedFrameHolds {
     private static final class Held {
@@ -32,7 +32,7 @@ public final class QueuedFrameHolds {
     private QueuedFrameHolds() {
     }
 
-    /** Opens a frame. Every open needs one {@link #close}, whether the frame is recorded, fails or is dropped. */
+    /** Opens a frame. Every open needs one {@link #close}, whether the frame is submitted, fails or is dropped. */
     static synchronized long open() {
         long frame = ++newest;
         OPEN.addLast(frame);
@@ -74,14 +74,15 @@ public final class QueuedFrameHolds {
         return anyOpen;
     }
 
-    /** Runs {@code action} once every frame open now is recorded; at once when there is none. */
+    /**
+     * Runs {@code action} once every frame open now is submitted; at once when there is none. Always asks under the
+     * lock: {@link #anyOpen} may still answer no while another thread is opening a frame.
+     */
     public static void afterQueuedFrames(Runnable action) {
-        if (anyOpen) {
-            synchronized (QueuedFrameHolds.class) {
-                if (!OPEN.isEmpty()) {
-                    HELD.addLast(new Held(newest, action));
-                    return;
-                }
+        synchronized (QueuedFrameHolds.class) {
+            if (!OPEN.isEmpty()) {
+                HELD.addLast(new Held(newest, action));
+                return;
             }
         }
         action.run();
@@ -92,7 +93,7 @@ public final class QueuedFrameHolds {
         return OPEN.isEmpty() ? 0L : OPEN.peekLast();
     }
 
-    /** {@return whether every frame up to {@code frame} is recorded}. */
+    /** {@return whether every frame up to {@code frame} is submitted or dropped}. */
     public static synchronized boolean recorded(long frame) {
         return OPEN.isEmpty() || OPEN.peekFirst() > frame;
     }

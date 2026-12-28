@@ -89,8 +89,8 @@ class BindlessParkedHandleContractTest {
 
         // The parked slot is still parked, so it can still be retired normally.
         BindlessDeferredReleaseQueue queue = new BindlessDeferredReleaseQueue();
-        queue.deferParked(table, parked, 10L);
-        queue.deferParked(table, current, 10L);
+        queue.deferParked(table, parked, () -> 10L);
+        queue.deferParked(table, current, () -> 10L);
         assertEquals(1, queue.pending());
         assertEquals(1, table.retiringCount());
         assertEquals(current, table.handleOf(100));

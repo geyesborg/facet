@@ -4110,6 +4110,11 @@ public final class VulkanContext {
         return !this.pendingBatchedSubmits.isEmpty();
     }
 
+    /** {@return the batch queued submissions wait in, or null when none waits}. It has its timeline value once gone. */
+    synchronized Object facet$waitingBatch() {
+        return this.pendingBatchedSubmits.isEmpty() ? null : this.pendingBatch;
+    }
+
     /** {@return how many deferred batches are queued but not yet submitted} (#1626 instrument:
      * the retire-queue frame-path flushes log this so a leg can prove whether a standalone
      * deferred batch was still outside the frame scheduler's currency at flush time). */
@@ -9863,12 +9868,7 @@ public final class VulkanContext {
                 || currentSubmitSequence() > currentCompletedSequence();
     }
 
-    /** {@return whether an open recording or a frame still queued for the worker could name a resource}. */
-    public boolean facet$recordingMayName() {
-        return QueuedFrameHolds.anyOpen() || facet$recordingOpen();
-    }
-
-    /** Hands a slab range back keyed on the newest submission, once every queued frame that may use it is recorded. */
+    /** Hands a slab range back keyed on the newest submission, once every queued frame that may use it is submitted. */
     public void facet$releaseSlabAfterQueuedFrames(SlabAllocator.SlabAllocation allocation) {
         QueuedFrameHolds.afterQueuedFrames(
                 () -> allocation.owner().release(allocation, facet$slabReleaseValue()));

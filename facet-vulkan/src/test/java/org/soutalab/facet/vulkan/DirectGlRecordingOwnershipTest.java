@@ -28,6 +28,7 @@ class DirectGlRecordingOwnershipTest {
     @BeforeEach
     void installCoordinator() throws Exception {
         this.frame = TestInstances.allocate(FrameCoordinator.class);
+        this.frame.recordedHolds = new RecordedFrameHolds();
         Field thread = FrameCoordinator.class.getDeclaredField("fullFrameRenderThread");
         thread.setAccessible(true);
         thread.set(this.frame, this.worker);

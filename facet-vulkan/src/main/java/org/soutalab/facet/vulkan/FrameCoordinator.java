@@ -1624,6 +1624,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             return;
         }
         if (this.commandState.recording()) throw new IllegalStateException("nested begin on backend command buffer");
+        settleRecordedHolds();
         // #1879: capture the frame target's owner state before this frame's recording advances it;
         // the discard seats of facet$finishFrameBuffer roll back to exactly this point.
         if (this.funnel.frameTarget instanceof GllessFrameTarget gllessTarget) {
@@ -4013,6 +4014,8 @@ public void setLastFrameReachedQueue(boolean reached) {
 
     /** Wave 15: Full-Frame Pipelined Render Thread decoupling all steady-state Vanilla Vulkan recording. */
     final FullFrameRenderThread fullFrameRenderThread = new FullFrameRenderThread();
+    /** Holds of replayed packets that are not submitted yet. */
+    RecordedFrameHolds recordedHolds = new RecordedFrameHolds();
     volatile long workerRecordingFrameId = -1L;
     boolean deferredFrameActive;
     int deferredProducerSlot;
@@ -4219,9 +4222,32 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (!this.fullFrameRenderThread.isIdle()) {
             this.fullFrameRenderThread.awaitIdle();
         }
+        settleRecordedHolds();
         if (!this.frameBufferOpen) {
             this.nextProducerSlot = this.nextFrameSlot;
         }
+    }
+
+    /** Lets go of what waited for replayed packets that are submitted now. Only on the recording's own thread. */
+    private void settleRecordedHolds() {
+        this.recordedHolds.settle(this.frameBufferOpen, facet$waitingBatch());
+    }
+
+    private Object facet$waitingBatch() {
+        return this.context == null ? null : this.context.facet$waitingBatch();
+    }
+
+    /** Takes over a replayed packet's hold: its commands may still be in the open buffer or an unflushed batch. */
+    private void keepHoldUntilSubmitted(FullFrameRenderThread.DeferredFramePacket packet) {
+        long hold = packet.hold;
+        packet.hold = 0L;
+        if (packet.slot < 0) {
+            // A texture patch submits its own buffer and may run beside a frame the game thread is recording.
+            this.recordedHolds.addSubmitted(hold, facet$waitingBatch());
+            return;
+        }
+        this.recordedHolds.addRecorded(hold);
+        settleRecordedHolds();
     }
 
     /**
@@ -4362,6 +4388,7 @@ public void setLastFrameReachedQueue(boolean reached) {
             FramebufferClearState.endPacketReplay();
             this.workerExpectedSlot = -1;
             this.workerRecordingFrameId = -1L;
+            keepHoldUntilSubmitted(packet);
         }
     }
 
@@ -4492,6 +4519,7 @@ public void setLastFrameReachedQueue(boolean reached) {
                 + " entered=" + this.deferEnteredCount + " refused=" + this.deferRefusedCount
                 + " lastRefusal=" + this.lastDeferRefusal);
         this.fullFrameRenderThread.close();
+        this.recordedHolds.closeAll();
         for (int slot = 0; slot < FRAME_SLOTS; slot++) {
             if (this.captureRings[slot] != null) {
                 this.slotCaptureSessions[slot].awaitRecording();

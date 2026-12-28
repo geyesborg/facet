@@ -242,7 +242,7 @@ public final class BindlessTextureBinding {
     private void retireAlternate(int glId) {
         int alternate = this.alternateByGlId.remove(glId);
         if (alternate != BindlessTextureTable.INVALID_HANDLE) {
-            this.releases.deferParked(this.table, alternate, this.retireValueSource.getAsLong());
+            this.releases.deferParked(this.table, alternate, this.retireValueSource);
         }
     }
 
@@ -264,7 +264,7 @@ public final class BindlessTextureBinding {
         if (SLOT_DUMP_ENABLED) {
             journal("release gl=" + glId + " handle=" + this.table.handleOf(glId));
         }
-        this.releases.defer(this.table, glId, this.retireValueSource.getAsLong());
+        this.releases.defer(this.table, glId, this.retireValueSource);
         retireAlternate(glId);
     }
 

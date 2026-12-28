@@ -35,17 +35,20 @@ public final class BindlessDeferredReleaseQueue {
     /**
      * Detaches {@code glId}'s registration from the table and queues its slot for release once
      * {@code completedValue} reaches {@code retireAtValue}. Unknown names queue nothing.
+     * <p>
+     * The queued frame is noted before the value is read. The other way round, a frame submitted in between would be
+     * covered by neither.
      *
      * @return whether a release was queued
      */
-    public boolean defer(BindlessTextureTable table, int glId, long retireAtValue) {
+    public boolean defer(BindlessTextureTable table, int glId, LongSupplier retireAtValue) {
         int handle = table.detachForDeferredRelease(glId);
         if (handle == BindlessTextureTable.INVALID_HANDLE) {
             return false;
         }
-        this.handles.add(handle);
-        this.retireAtValues.add(retireAtValue);
         this.queuedFrames.add(QueuedFrameHolds.newestOpen());
+        this.retireAtValues.add(retireAtValue.getAsLong());
+        this.handles.add(handle);
         return true;
     }
 
@@ -54,13 +57,13 @@ public final class BindlessDeferredReleaseQueue {
      * terms. A handle the table refuses to detach (not a parked slot) queues nothing, so its
      * stamp can never complete a later legitimate detach of the same handle early.
      */
-    void deferParked(BindlessTextureTable table, int parkedHandle, long retireAtValue) {
+    void deferParked(BindlessTextureTable table, int parkedHandle, LongSupplier retireAtValue) {
         if (!table.detachParked(parkedHandle)) {
             return;
         }
-        this.handles.add(parkedHandle);
-        this.retireAtValues.add(retireAtValue);
         this.queuedFrames.add(QueuedFrameHolds.newestOpen());
+        this.retireAtValues.add(retireAtValue.getAsLong());
+        this.handles.add(parkedHandle);
     }
 
     /**

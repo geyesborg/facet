@@ -403,7 +403,8 @@ final class FullFrameRenderThread {
             } catch (Throwable error) {
                 caught = error;
             }
-            // Before the head moves: whoever waits for this thread to be idle finds the held retirements done.
+            // A no-op when the coordinator took the hold over to keep it until the commands are submitted. Before the
+            // head moves, so whoever waits for this thread to be idle finds the held retirements done.
             QueuedFrameHolds.close(packet.hold);
             long elapsed = System.nanoTime() - started;
             if (packet.slot >= 0 && packet.slot < this.slotOwned.length()) {

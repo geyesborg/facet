@@ -79,6 +79,7 @@ class DeferredFrameClearOwnershipTest {
         FrameCoordinator frame = TestInstances.allocate(FrameCoordinator.class);
         frame.funnel = TestInstances.allocate(Lane2ImmediateRecorder.class);
         frame.funnel.frameTarget = target;
+        frame.recordedHolds = new RecordedFrameHolds();
         AtomicReference<Boolean> seen = new AtomicReference<>();
         FullFrameRenderThread.DeferredFramePacket packet =
                 new FullFrameRenderThread.DeferredFramePacket(1L, -1, frame::executeDeferredPacket);

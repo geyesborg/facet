@@ -74,8 +74,8 @@ class BindlessDeferredReleaseTest {
         BindlessDeferredReleaseQueue queue = new BindlessDeferredReleaseQueue();
         table.register(100);
         table.register(200);
-        assertTrue(queue.defer(table, 100, 10L));
-        assertTrue(queue.defer(table, 200, 20L));
+        assertTrue(queue.defer(table, 100, () -> 10L));
+        assertTrue(queue.defer(table, 200, () -> 20L));
         assertEquals(2, queue.pending());
         assertEquals(0, queue.drain(table, 9L, () -> 9L));
         assertEquals(1, queue.drain(table, 10L, () -> 10L));
@@ -90,7 +90,7 @@ class BindlessDeferredReleaseTest {
     void queueDeferOfAnUnknownNameQueuesNothing() {
         BindlessTextureTable table = new BindlessTextureTable();
         BindlessDeferredReleaseQueue queue = new BindlessDeferredReleaseQueue();
-        assertFalse(queue.defer(table, 999, 10L));
+        assertFalse(queue.defer(table, 999, () -> 10L));
         assertEquals(0, queue.pending());
     }
 
@@ -100,8 +100,8 @@ class BindlessDeferredReleaseTest {
         BindlessDeferredReleaseQueue queue = new BindlessDeferredReleaseQueue();
         table.register(100);
         table.register(200);
-        assertTrue(queue.defer(table, 100, 50L));
-        assertTrue(queue.defer(table, 200, 5L));
+        assertTrue(queue.defer(table, 100, () -> 50L));
+        assertTrue(queue.defer(table, 200, () -> 5L));
         assertEquals(1, queue.drain(table, 5L, () -> 5L));
         assertEquals(1, queue.pending());
     }
@@ -118,7 +118,7 @@ class BindlessDeferredReleaseTest {
         BindlessDeferredReleaseQueue queue = new BindlessDeferredReleaseQueue();
         table.register(7);
         long frame = (long) open.invoke(null);
-        queue.defer(table, 7, 10L);
+        queue.defer(table, 7, () -> 10L);
 
         int whileQueued = queue.drain(table, 10L, () -> 10L);
         close.invoke(null, frame);
@@ -127,5 +127,35 @@ class BindlessDeferredReleaseTest {
         assertEquals(0, whileQueued, "the queued frame may still sample the slot");
         assertEquals(0, beforeItsSubmission, "submission 11 is the one that samples it");
         assertEquals(1, queue.drain(table, 11L, () -> 11L));
+    }
+
+    @Test
+    void aFrameSubmittedWhileTheValueIsReadStillCounts() throws Exception {
+        java.lang.reflect.Method open =
+                org.soutalab.facet.vulkan.QueuedFrameHolds.class.getDeclaredMethod("open");
+        java.lang.reflect.Method close =
+                org.soutalab.facet.vulkan.QueuedFrameHolds.class.getDeclaredMethod("close", long.class);
+        open.setAccessible(true);
+        close.setAccessible(true);
+        long frame = (long) open.invoke(null);
+        java.util.concurrent.atomic.AtomicLong newest = new java.util.concurrent.atomic.AtomicLong(10L);
+        BindlessTextureBinding binding = new BindlessTextureBinding(null, (slot, view, sampler) -> { }, () -> {
+            long value = newest.get();
+            // The worker submits the queued frame as 11 right after the old value was read.
+            if (newest.compareAndSet(10L, 11L)) {
+                try {
+                    close.invoke(null, frame);
+                } catch (ReflectiveOperationException failure) {
+                    throw new AssertionError(failure);
+                }
+            }
+            return value;
+        });
+        binding.onTextureRegistered(7, 1L, 2L);
+
+        binding.onTextureReleased(7);
+
+        assertEquals(0, binding.advance(10L), "submission 11 may still sample the slot");
+        assertEquals(1, binding.advance(11L));
     }
 }
