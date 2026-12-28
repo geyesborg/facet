@@ -321,32 +321,108 @@ public class StringOption extends BaseOption {
 			boolean decimal = false;
 
 			for (String token : tokens) {
-				int scale;
-
-				try {
-					scale = Math.max(0, new java.math.BigDecimal(token)
-							.stripTrailingZeros().scale());
-				} catch (NumberFormatException notDecimal) {
-					// Spellings Double.parseDouble accepts but BigDecimal
-					// does not (hex floats): fall back to dot digits.
-					int dot = token.indexOf('.');
-					scale = dot >= 0 ? token.length() - dot - 1 : 0;
-				}
-
-				int dot = token.indexOf('.');
-
-				if (dot >= 0 && token.indexOf('e') < 0 && token.indexOf('E') < 0) {
-					scale = Math.max(scale, token.length() - dot - 1);
-				}
-
-				decimals = Math.max(decimals, scale);
-				decimal |= dot >= 0 || scale > 0;
+				int packed = sliderTokenScale(token);
+				decimals = Math.max(decimals, Math.max(packed, 0));
+				decimal |= packed != 0;
 			}
 
 			return java.util.Optional.of(new SliderRange(min, max, step, decimals, decimal));
 		} catch (NumberFormatException notNumeric) {
 			return java.util.Optional.empty();
 		}
+	}
+
+	/**
+	 * One slider token's decimal scale, scanned in place (#1822):
+	 * {@code sliderRange()} built a {@code BigDecimal} and stripped its
+	 * trailing zeros per token just to read that scale back. The tokens
+	 * reaching here already passed {@code parseSliderToken}, so each is
+	 * a plain decimal spelling and its scale is arithmetic on the
+	 * spelling: fraction digits minus exponent, less the mantissa's
+	 * trailing zeros, floored at zero - exactly
+	 * {@code max(0, new BigDecimal(token).stripTrailingZeros().scale())},
+	 * with a plain (non-exponent) fraction keeping its full dot-digit
+	 * count as before. A zero mantissa scales to zero however it is
+	 * spelled. An exponent so large the scale leaves {@code int} range
+	 * is where {@code BigDecimal} refused the token and the old code
+	 * fell back to dot digits (counting the exponent text after the
+	 * dot, as it did); that fallback is kept whole. The one
+	 * {@code stripTrailingZeros} overflow past the negative end still
+	 * throws {@code ArithmeticException}, as it did - the range checks
+	 * above refuse such a token as infinite before it can get here.
+	 *
+	 * <p>Packed return: a positive value is the scale; {@code -1} is
+	 * scale zero on a token spelled with a dot; {@code 0} is scale
+	 * zero with no dot. Either non-zero form marks the bracket decimal,
+	 * as the old {@code dot >= 0 || scale > 0} did.
+	 */
+	private static int sliderTokenScale(String token) {
+		int i = 0;
+		int n = token.length();
+		if (i < n && (token.charAt(i) == '+' || token.charAt(i) == '-')) {
+			i++;
+		}
+		int fractionDigits = 0;
+		int trailingZeros = 0;
+		boolean nonZero = false;
+		boolean dot = false;
+		boolean exponent = false;
+		for (; i < n; i++) {
+			char c = token.charAt(i);
+			if (c == '.') {
+				dot = true;
+				continue;
+			}
+			if (c == 'e' || c == 'E') {
+				exponent = true;
+				i++;
+				break;
+			}
+			if (dot) {
+				fractionDigits++;
+			}
+			if (c == '0') {
+				if (nonZero) {
+					trailingZeros++;
+				}
+			} else {
+				nonZero = true;
+				trailingZeros = 0;
+			}
+		}
+		long exponentValue = 0;
+		if (i < n) {
+			boolean exponentNegative = false;
+			if (token.charAt(i) == '+' || token.charAt(i) == '-') {
+				exponentNegative = token.charAt(i) == '-';
+				i++;
+			}
+			for (; i < n; i++) {
+				exponentValue = exponentValue * 10 + (token.charAt(i) - '0');
+				if (exponentValue > 4_000_000_000L) {
+					exponentValue = 4_000_000_001L;
+				}
+			}
+			if (exponentNegative) {
+				exponentValue = -exponentValue;
+			}
+		}
+		long rawScale = (long) fractionDigits - exponentValue;
+		int scale;
+		if (rawScale > Integer.MAX_VALUE || rawScale < Integer.MIN_VALUE) {
+			int dotIndex = token.indexOf('.');
+			scale = dotIndex >= 0 ? token.length() - dotIndex - 1 : 0;
+		} else {
+			if (rawScale - trailingZeros < Integer.MIN_VALUE) {
+				throw new ArithmeticException("Overflow");
+			}
+			long stripped = nonZero ? rawScale - trailingZeros : 0;
+			scale = stripped <= 0 ? 0 : (int) stripped;
+			if (dot && !exponent) {
+				scale = Math.max(scale, fractionDigits);
+			}
+		}
+		return scale > 0 ? scale : (dot ? -1 : 0);
 	}
 
 	/**
