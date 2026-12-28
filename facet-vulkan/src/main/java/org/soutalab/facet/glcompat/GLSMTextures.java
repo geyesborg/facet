@@ -274,6 +274,21 @@ public final class GLSMTextures {
         if (mode == RecordMode.COMPILE) return;
         final int newTexture = texture - GL13.GL_TEXTURE0;
         final boolean caching = isCachingEnabled();
+        // Single-table mode: texenv/texgen (and the native mirror) derive
+        // their unit from RenderStateTable, so every executing active-unit
+        // producer must move the table too, not only the GLSM context --
+        // raw glActiveTexture, the capture SEM_ACTIVE_TEXTURE dispatch and
+        // display-list replay all funnel through here. Unconditional, not
+        // inside the cache gate below: reselection of the unit the context
+        // already holds must still heal a stale table unit. COMPILE-only
+        // recording returned above, so a compiled selection moves nothing
+        // until replay. The table holds 16 units; a higher selection has
+        // no table seat.
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE
+                && newTexture >= 0 && newTexture < 16) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                    .setActiveTextureUnit(newTexture);
+        }
         if (BYPASS_CACHE || !caching || currentUnit.getAsInt() != newTexture) {
             if (caching) mod(unitStack.get()).setValue(newTexture);
             EXECUTOR.activeTexture(texture);

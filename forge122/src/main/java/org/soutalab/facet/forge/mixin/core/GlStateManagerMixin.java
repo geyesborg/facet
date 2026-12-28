@@ -612,10 +612,22 @@ public abstract class GlStateManagerMixin {
             org.soutalab.facet.vulkan.GuiTexTrace.gsmUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);
         }
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-            try {
-                facet$table().setActiveTextureUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);
-            } catch (Throwable ignored) {
-                // A unit outside 0..15 is not one the table can hold either.
+            // Display-list aware, like the texenv hooks below: record the
+            // selection so a compiled list replays it before its texenv
+            // calls, and defer the table update in GL_COMPILE -- mutating
+            // the table at compile time applied the unit immediately and
+            // left replay on whatever unit was then active.
+            org.soutalab.facet.glcompat.DisplayListManager.RecordMode mode =
+                    org.soutalab.facet.glcompat.DisplayListManager.getRecordMode();
+            if (mode != org.soutalab.facet.glcompat.DisplayListManager.RecordMode.NONE) {
+                org.soutalab.facet.glcompat.DisplayListManager.recordActiveTexture(texture);
+            }
+            if (mode != org.soutalab.facet.glcompat.DisplayListManager.RecordMode.COMPILE) {
+                try {
+                    facet$table().setActiveTextureUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);
+                } catch (Throwable ignored) {
+                    // A unit outside 0..15 is not one the table can hold either.
+                }
             }
             info.cancel();
             return;

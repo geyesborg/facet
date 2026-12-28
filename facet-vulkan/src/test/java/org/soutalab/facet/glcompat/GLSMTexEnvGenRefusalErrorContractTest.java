@@ -546,4 +546,105 @@ final class GLSMTexEnvGenRefusalErrorContractTest {
             DirectGlExecutor.EXECUTOR.getError();
         }
     }
+
+    @Test
+    void activeUnitProducersMoveTheTableUnitTexEnvDerivesFrom() {
+        // The seat derives its unit from RenderStateTable in single-table
+        // mode, so every executing producer of the active unit must move
+        // the table, not only the GLSM context: raw glActiveTexture (the
+        // funnel for the capture dispatch and display-list replay) left
+        // the table at 0, and the next texenv write landed on unit 0
+        // while the caller believed unit 1 was active. A compiled
+        // selection moves nothing until replay.
+        var table = org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+        assumeTrue(org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE,
+                "the table owns the unit only in single-table mode");
+        var nativeEnv = org.soutalab.facet.vulkan.NativeTextureEnvironment.current();
+        int savedTableUnit = table.activeTextureUnit();
+        int savedCtxUnit = GLStateManager.getActiveTextureUnit();
+        int[] savedGlsmCombine = {GLStateManager.ctx().textures.getTexEnvState(0).combineRgb,
+                GLStateManager.ctx().textures.getTexEnvState(1).combineRgb};
+        int[] savedNativeCombine = {nativeEnv.unitParameter(0, GL13.GL_COMBINE_RGB),
+                nativeEnv.unitParameter(1, GL13.GL_COMBINE_RGB)};
+        try {
+            for (int unit = 0; unit < 2; unit++) {
+                table.setActiveTextureUnit(unit);
+                GLStateManager.ctx().activeTextureUnit.setValue(unit);
+                GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB,
+                        GL11.GL_MODULATE);
+            }
+            table.setActiveTextureUnit(0);
+            GLStateManager.ctx().activeTextureUnit.setValue(0);
+            DirectGlExecutor.EXECUTOR.getError();
+
+            // Raw producer: both stores move, texenv lands on unit 1.
+            GLSMTextures.glActiveTexture(GL13.GL_TEXTURE1);
+            assertEquals(1, table.activeTextureUnit(),
+                    "glActiveTexture moves the table unit in single-table mode");
+            assertEquals(1, GLStateManager.getActiveTextureUnit());
+            assertTrue(GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB,
+                    GL13.GL_REPLACE));
+            assertEquals(GL13.GL_REPLACE,
+                    GLStateManager.ctx().textures.getTexEnvState(1).combineRgb,
+                    "texenv after glActiveTexture(GL_TEXTURE1) lands on unit 1");
+            assertEquals(GL11.GL_MODULATE,
+                    GLStateManager.ctx().textures.getTexEnvState(0).combineRgb,
+                    "unit 0 untouched");
+
+            // Reselection heals a stale table even when the context
+            // already holds the unit (the cache gate must not skip it).
+            table.setActiveTextureUnit(0);
+            GLSMTextures.glActiveTexture(GL13.GL_TEXTURE1);
+            assertEquals(1, table.activeTextureUnit(),
+                    "reselecting the held unit still syncs the table");
+
+            // COMPILE-only: selection and texenv record, nothing moves;
+            // replay applies both, in order, to unit 0.
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+            GLSMTextures.glActiveTexture(GL13.GL_TEXTURE0);
+            GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB,
+                    GL13.GL_INTERPOLATE);
+            DisplayListManager.glEndList();
+            assertEquals(1, table.activeTextureUnit(),
+                    "a COMPILE-only selection does not move the table yet");
+            assertEquals(GL11.GL_MODULATE,
+                    GLStateManager.ctx().textures.getTexEnvState(0).combineRgb,
+                    "a COMPILE-only texenv does not execute yet");
+            DisplayListManager.glCallList(LIST_ID);
+            assertEquals(0, table.activeTextureUnit(),
+                    "replay of ACTIVE_TEXTURE moves the table unit");
+            assertEquals(0, GLStateManager.getActiveTextureUnit());
+            assertEquals(GL13.GL_INTERPOLATE,
+                    GLStateManager.ctx().textures.getTexEnvState(0).combineRgb,
+                    "replayed texenv lands on the replayed unit");
+            assertEquals(GL13.GL_REPLACE,
+                    GLStateManager.ctx().textures.getTexEnvState(1).combineRgb,
+                    "unit 1 untouched by the replay");
+
+            // COMPILE_AND_EXECUTE: moves at once, and again on replay.
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE_AND_EXECUTE);
+            GLSMTextures.glActiveTexture(GL13.GL_TEXTURE1);
+            DisplayListManager.glEndList();
+            assertEquals(1, table.activeTextureUnit(),
+                    "COMPILE_AND_EXECUTE selection moves the table at once");
+            table.setActiveTextureUnit(0);
+            GLStateManager.ctx().activeTextureUnit.setValue(0);
+            DisplayListManager.glCallList(LIST_ID);
+            assertEquals(1, table.activeTextureUnit(),
+                    "replaying the COMPILE_AND_EXECUTE selection moves it again");
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+        } finally {
+            for (int unit = 0; unit < 2; unit++) {
+                table.setActiveTextureUnit(unit);
+                GLStateManager.ctx().activeTextureUnit.setValue(unit);
+                GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB,
+                        savedGlsmCombine[unit]);
+                nativeEnv.parameter(unit, GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB,
+                        savedNativeCombine[unit]);
+            }
+            GLSMTextures.glActiveTexture(GL13.GL_TEXTURE0 + savedTableUnit);
+            GLStateManager.ctx().activeTextureUnit.setValue(savedCtxUnit);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
 }
