@@ -18,6 +18,7 @@ import org.soutalab.facet.glcompat.stacks.Color4Stack;
 import org.soutalab.facet.glcompat.DisplayListManager.RecordMode;
 import org.soutalab.facet.glcompat.ffp.ShaderManager;
 import org.soutalab.facet.glcompat.recording.ImmediateModeRecorder;
+import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 
 import static org.soutalab.facet.glcompat.GLStateManager.changeColor;
@@ -27,6 +28,7 @@ import static org.soutalab.facet.glcompat.GLStateManager.ctx;
 import static org.soutalab.facet.glcompat.GLStateManager.rejectExitCapture;
 import static org.soutalab.facet.glcompat.GLStateManager.setLightmapTextureCoords;
 import static org.soutalab.facet.glcompat.GLStateManager.ub2f;
+import static org.soutalab.facet.glcompat.GLStateManager.warnOnce;
 import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 import static org.soutalab.facet.glcompat.GLStateManager.b2f;
 
@@ -237,7 +239,28 @@ public final class GLSMCurrentAttribs {
                 }
                 beforeUncapturedStateChange();
                 ShaderManager.setCurrentTexCoord(unit, s, t, 0.0f, 1.0f);
+            } else if (target < GL13.GL_TEXTURE0
+                    || unit >= GLStateManager.MAX_TEXTURE_UNITS) {
+                // An enum outside GL_TEXTURE0..GL_TEXTURE0+MAX_TEXTURE_UNITS-1 is
+                // undefined and records GL_INVALID_ENUM, as glClientActiveTexture's
+                // guard does; rejecting the exit capture silently would make
+                // glGetError report GL_NO_ERROR for a refused call. No current
+                // coordinate, dirty flag or generation moves, and the exit
+                // capture stays valid because GL state did not change. A
+                // current texcoord has no display-list command here (valid
+                // calls bake into the captured geometry), so GL_COMPILE stays
+                // silent and replay records nothing; immediate and
+                // compile-and-execute calls error at once.
+                warnOnce("multi-texcoord-" + target,
+                        "glMultiTexCoord2f({}) is not a valid texture unit enum; ignoring", target);
+                if (DisplayListManager.getRecordMode() != RecordMode.COMPILE) {
+                    EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+                }
             } else {
+                // Defined unit past the tracked coordinate table (units 0-3):
+                // valid but untracked, so no error and no coordinate write;
+                // the exit capture still rejects because a real GL current
+                // coordinate changed where nothing here can restore it.
                 ctx().exitCapture.reject();
             }
         }
