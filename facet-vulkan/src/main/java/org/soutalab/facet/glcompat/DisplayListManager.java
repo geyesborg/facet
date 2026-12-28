@@ -473,6 +473,27 @@ public final class DisplayListManager {
         currentRecorder.recordPopMatrix();
     }
 
+    /**
+     * Records a refused glOrtho as the raw ORTHO command (valid calls bake
+     * into the relative transform instead), so replay re-enters the GLSM
+     * guard and records GL_INVALID_VALUE there. The pending delta flushes
+     * first, keeping list order.
+     */
+    public static void recordOrtho(double left, double right, double bottom, double top,
+                                   double zNear, double zFar) {
+        if (currentRecorder == null) return;
+        flushMatrix();
+        currentRecorder.recordOrtho(left, right, bottom, top, zNear, zFar);
+    }
+
+    /** The glFrustum twin of {@link #recordOrtho}. */
+    public static void recordFrustum(double left, double right, double bottom, double top,
+                                     double zNear, double zFar) {
+        if (currentRecorder == null) return;
+        flushMatrix();
+        currentRecorder.recordFrustum(left, right, bottom, top, zNear, zFar);
+    }
+
     public static void recordViewport(int x, int y, int width, int height) {
         if (currentRecorder == null) return;
         drawBarrier();

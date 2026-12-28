@@ -161,7 +161,7 @@ public final class GLSMQueries {
             case GL11.GL_SCISSOR_TEST -> ctx().scissorTest.isEnabled();
             case GL11.GL_STENCIL_TEST -> ctx().stencilTest.isEnabled();
             case GL11.GL_TEXTURE_1D -> ctx().textures.getTexture1DStates(ctx().activeTextureUnit.getValue()).isEnabled();
-            case GL11.GL_TEXTURE_2D -> ctx().textures.getTextureUnitStates(ctx().activeTextureUnit.getValue()).isEnabled();
+            case GL11.GL_TEXTURE_2D -> ctx().textures.getTextureUnitStates(GLSMTextures.textureEnableUnit()).isEnabled();
             case GL12.GL_TEXTURE_3D -> ctx().textures.getTexture3DStates(ctx().activeTextureUnit.getValue()).isEnabled();
             case GL13.GL_TEXTURE_CUBE_MAP -> ctx().textures.getTextureCubeMapStates(ctx().activeTextureUnit.getValue()).isEnabled();
             case GL11.GL_TEXTURE_GEN_S -> ctx().textures.getTexGenSStates(ctx().activeTextureUnit.getValue()).isEnabled();

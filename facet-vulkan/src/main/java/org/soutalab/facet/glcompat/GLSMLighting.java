@@ -748,6 +748,7 @@ public final class GLSMLighting {
                 }
             }
             ctx().lightingState.enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_LIGHTING, true);
         }
 
     public static void enableLight(int light) {
@@ -762,6 +763,7 @@ public final class GLSMLighting {
                 }
             }
             ctx().lightStates[light].enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_LIGHT0 + light, true);
         }
 
     public static void enableColorMaterial() {
@@ -804,6 +806,7 @@ public final class GLSMLighting {
                     case GL11.GL_EMISSION -> ctx().backMaterial.emission.set(r, g, b, a);
                 }
             }
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_COLOR_MATERIAL, true);
         }
 
     public static void disableColorMaterial() {
@@ -815,6 +818,7 @@ public final class GLSMLighting {
                 }
             }
             ctx().colorMaterial.disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_COLOR_MATERIAL, false);
         }
 
     public static void disableLighting() {
@@ -826,6 +830,7 @@ public final class GLSMLighting {
                 }
             }
             ctx().lightingState.disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_LIGHTING, false);
         }
 
     public static void disableLight(int light) {
@@ -840,6 +845,7 @@ public final class GLSMLighting {
                 }
             }
             ctx().lightStates[light].disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_LIGHT0 + light, false);
         }
 
     public static void enableRescaleNormal() {
@@ -851,6 +857,7 @@ public final class GLSMLighting {
                 }
             }
             ctx().rescaleNormalState.enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL12.GL_RESCALE_NORMAL, true);
         }
 
     public static void disableRescaleNormal() {
@@ -862,6 +869,7 @@ public final class GLSMLighting {
                 }
             }
             ctx().rescaleNormalState.disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL12.GL_RESCALE_NORMAL, false);
         }
 
     public static void glMateriali(int face, int pname, int val) {

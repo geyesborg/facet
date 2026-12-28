@@ -310,9 +310,9 @@ public final class GLSMTextures {
             org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
                     .setActiveTextureUnit(newTexture);
         }
-        // The dual-route ledger's unit is the raw/capture query owner; keep it in
-        // step on the GLSM route too, reselection included (heals a stale unit).
-        NativeTextureBindings.current().activeUnit(newTexture);
+        if (newTexture >= 0) {
+            org.soutalab.facet.vulkan.NativeTextureBindings.current().activeUnit(newTexture);
+        }
         if (BYPASS_CACHE || !caching || currentUnit.getAsInt() != newTexture) {
             if (caching) mod(unitStack.get()).setValue(newTexture);
             EXECUTOR.activeTexture(texture);
@@ -321,15 +321,45 @@ public final class GLSMTextures {
 
     /** Texture-2D enable/disable on the active unit, recorded as one command. */
     private static void setTexture2DEnabled(boolean enabled) {
+        setTexture2DEnabled(enabled, true);
+    }
+
+    private static void setTexture2DEnabled(boolean enabled, boolean mirror) {
         final RecordMode mode = recordUnlessNone(() -> {
             if (enabled) DisplayListManager.recordEnable(GL11.GL_TEXTURE_2D);
             else DisplayListManager.recordDisable(GL11.GL_TEXTURE_2D);
         });
         if (mode == RecordMode.COMPILE) return;
-        final int textureUnit = getActiveTextureUnit();
+        final int textureUnit = textureToggleUnit();
         postTextureUnitState(textureUnit, enabled);
         if (enabled) ctx().textures.getTextureUnitStates(textureUnit).enable();
         else ctx().textures.getTextureUnitStates(textureUnit).disable();
+        if (mirror) {
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry
+                    .mirrorCapability(GL11.GL_TEXTURE_2D, enabled, textureUnit);
+        }
+    }
+
+    /** {@return the routed active texture unit GL_TEXTURE_2D reads and writes should use}. */
+    public static int textureEnableUnit() {
+        return textureToggleUnit();
+    }
+
+    /** Resolves the unit a GL_TEXTURE_2D toggle lands on across the table, native and context ledgers. */
+    private static int textureToggleUnit() {
+        final int ctxUnit = getActiveTextureUnit();
+        if (!org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            return ctxUnit;
+        }
+        if (ctxUnit >= org.soutalab.facet.vulkan.NativeTextureBindings.UNIT_COUNT) {
+            return ctxUnit;
+        }
+        return org.soutalab.facet.vulkan.NativeTextureBindings.current().activeUnit();
+    }
+
+    /** GLSM unit-state update for the raw/indexed doors that own their flat record. */
+    public static void applyTexture2DEnabledState(boolean enabled) {
+        setTexture2DEnabled(enabled, false);
     }
 
     /** Bind tail shared by both caching paths: mirror the bind, then settle any deferred-delete rescue. */

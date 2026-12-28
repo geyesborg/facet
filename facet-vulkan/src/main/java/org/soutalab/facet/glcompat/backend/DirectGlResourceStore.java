@@ -10,6 +10,7 @@ import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.util.HashMap;
@@ -57,6 +58,8 @@ final class DirectGlResourceStore {
 
     private int nextTexture = 1;
     private int nextBuffer = 1;
+    /** Raw-generated buffer names reserved before any store record exists. */
+    private final IntOpenHashSet reservedBufferNames = new IntOpenHashSet();
     private int nextSampler = 1;
     int nextRenderbuffer = 1;
     final Int2ObjectOpenHashMap<DirectGlRecords.Texture> textures = new Int2ObjectOpenHashMap<>();
@@ -1494,7 +1497,10 @@ final class DirectGlResourceStore {
 
     public float getTexParameterf(int target, int pname) {
         DirectGlRecords.Texture rec = boundTexture(target);
-        return rec == null ? 0f : rec.floatParams.getOrDefault(pname, 0f);
+        // floatParamOr, not getOrDefault: the ledger's default return value
+        // is NaN, and fastutil 8's primitive getOrDefault dispatch treats
+        // an absent key's NaN as a recorded value (NaN != NaN).
+        return rec == null ? 0f : floatParamOr(rec, pname, 0f);
     }
 
     public int getTextureParameteri(int texture, int target, int pname) {
@@ -1504,7 +1510,7 @@ final class DirectGlResourceStore {
 
     public float getTextureParameterf(int texture, int target, int pname) {
         DirectGlRecords.Texture rec = this.textures.get(texture);
-        return rec == null ? 0f : rec.floatParams.getOrDefault(pname, 0f);
+        return rec == null ? 0f : floatParamOr(rec, pname, 0f);
     }
 
     public int getTexLevelParameteri(int target, int level, int pname) {
@@ -1617,16 +1623,22 @@ final class DirectGlResourceStore {
 
     /**
      * The exact recorded float for a pname, or GL's initial value when never set.
-     * One probe: {@code getOrDefault} answers the recorded value when present and
-     * the fallback when absent, which is the whole question here - a recorded
-     * value equal to the fallback answers the same either way, so no
-     * absent-vs-recorded distinction is needed (the sampler cross-ledger
-     * fallback and the max/base-level forwards keep it with a get-first
-     * probe and a {@code containsKey} only on a zero answer).
-     * The int parameters in {@link #samplerParamsOf} already read this way.
+     * One primitive probe on a recorded value: the texture float ledger's
+     * default return value is NaN, so only a NaN answer needs
+     * {@code containsKey} to tell a recorded NaN (which answers as recorded,
+     * bit-exact, like a recorded 0 or -0) from absent, which answers the
+     * fallback. fastutil 7.1 has no primitive {@code getOrDefault} override,
+     * so the previous shape was {@code Map}'s boxed default method -
+     * containsKey + get, both boxed - and measured slower than the
+     * containsKey + get it replaced (all-seats audit, seat 62: 0.846x
+     * normal, 0.690x absent-heavy).
      */
     private static float floatParamOr(DirectGlRecords.Texture rec, int pname, float fallback) {
-        return rec.floatParams.getOrDefault(pname, fallback);
+        float recorded = rec.floatParams.get(pname);
+        if (recorded == recorded || rec.floatParams.containsKey(pname)) {
+            return recorded;
+        }
+        return fallback;
     }
 
     /** Pushes a sampled image's sampler parameters to the sink, when they change or land. */
@@ -1933,7 +1945,7 @@ final class DirectGlResourceStore {
 
     public int genBuffers() {
         int id = this.nextBuffer++;
-        while (this.buffers.containsKey(id)) {
+        while (this.buffers.containsKey(id) || this.reservedBufferNames.contains(id)) {
             id = this.nextBuffer++;
         }
         this.buffers.put(id, new DirectGlRecords.Buffer());
@@ -2060,8 +2072,7 @@ final class DirectGlResourceStore {
     int reserveBufferName() {
         for (;;) {
             int name = org.soutalab.facet.vulkan.RenderObjectIds.reserve(1);
-            if (!this.buffers.containsKey(name)) {
-                this.buffers.put(name, new DirectGlRecords.Buffer());
+            if (!this.buffers.containsKey(name) && this.reservedBufferNames.add(name)) {
                 if (name >= this.nextBuffer) {
                     this.nextBuffer = name + 1;
                 }

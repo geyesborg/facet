@@ -287,7 +287,7 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
     public static DynamicLightPolicy currentPolicy() {
         org.soutalab.facet.forge.ui.FacetConfig.LightingSettings lighting =
                 org.soutalab.facet.FacetMod.options().lighting;
-        int key = java.util.Objects.hash(lighting.dynamicLightOwnHand, lighting.dynamicLightOtherPlayers,
+        int key = policyCacheKey(lighting.dynamicLightOwnHand, lighting.dynamicLightOtherPlayers,
                 lighting.dynamicLightDroppedItems, lighting.dynamicLightMobs, lighting.dynamicLightBurning,
                 lighting.dynamicLightItemOverrides, lighting.dynamicLightEntityOverrides);
         if (cachedPolicy == null || key != cachedPolicyKey) {
@@ -298,6 +298,26 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
             cachedPolicyKey = key;
         }
         return cachedPolicy;
+    }
+
+    /**
+     * The allocation-free policy cache key: the same 31-fold hash chain as the previous
+     * {@code Objects.hash} call (Boolean.hashCode values and list content hashes), without
+     * allocating a varargs array, so combined edits keep the same collision structure.
+     */
+    static int policyCacheKey(boolean ownHand, boolean otherPlayers, boolean droppedItems,
+                              boolean mobs, boolean burning,
+                              java.util.List<String> itemOverrideEntries,
+                              java.util.List<String> entityOverrideEntries) {
+        int key = 1;
+        key = 31 * key + Boolean.hashCode(ownHand);
+        key = 31 * key + Boolean.hashCode(otherPlayers);
+        key = 31 * key + Boolean.hashCode(droppedItems);
+        key = 31 * key + Boolean.hashCode(mobs);
+        key = 31 * key + Boolean.hashCode(burning);
+        key = 31 * key + (itemOverrideEntries == null ? 0 : itemOverrideEntries.hashCode());
+        key = 31 * key + (entityOverrideEntries == null ? 0 : entityOverrideEntries.hashCode());
+        return key;
     }
 
     /** The group-3 category an entity's sources belong to. */
@@ -334,8 +354,25 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
      */
     static int lightLevel(Entity entity, DynamicLightPolicy policy, Entity localPlayer,
                           float partialTicks) {
+        return lightLevel(entity, policy, localPlayer, partialTicks, DEFAULT_ENTITY_KEYS);
+    }
+
+    /** The production entity-key resolver; a constant so the hot path allocates no lambda. */
+    private static final java.util.function.Function<Entity, String> DEFAULT_ENTITY_KEYS =
+            MinecraftDynamicLightService::entityKey;
+
+    /**
+     * The {@link #lightLevel(Entity, DynamicLightPolicy, Entity, float)} form with an explicit
+     * entity-key resolver, so the contract test can count key resolution. The resolver runs only
+     * when the policy actually has entity overrides, so an unconfigured policy never stringifies
+     * an entity's registry name.
+     */
+    static int lightLevel(Entity entity, DynamicLightPolicy policy, Entity localPlayer,
+                          float partialTicks,
+                          java.util.function.Function<Entity, String> entityKeys) {
         DynamicLightPolicy.Category category = categoryOf(entity, localPlayer);
-        int override = policy.entityOverride(entityKey(entity));
+        int override = policy.hasEntityOverrides()
+                ? policy.entityOverride(entityKeys.apply(entity)) : -1;
         if (override == 0) {
             // A level-0 override suppresses the entity as a source entirely,
             // burning included: it is the modpack's explicit "never glow".
@@ -482,10 +519,13 @@ public final class MinecraftDynamicLightService implements DynamicLightService {
             return 0;
         }
         Item item = stack.getItem();
-        if (item.getRegistryName() != null) {
-            int override = policy.itemOverride(item.getRegistryName().toString(), stack.getMetadata());
-            if (override >= 0) {
-                return override;
+        if (policy.hasItemOverrides()) {
+            net.minecraft.util.ResourceLocation registryName = item.getRegistryName();
+            if (registryName != null) {
+                int override = policy.itemOverride(registryName.toString(), stack.getMetadata());
+                if (override >= 0) {
+                    return override;
+                }
             }
         }
         if (item == Items.LAVA_BUCKET) {

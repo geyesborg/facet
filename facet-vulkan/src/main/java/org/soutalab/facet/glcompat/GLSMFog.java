@@ -324,6 +324,7 @@ public final class GLSMFog {
                 }
             }
             ctx().fogMode.enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_FOG, true);
         }
 
     public static void disableFog() {
@@ -335,6 +336,7 @@ public final class GLSMFog {
                 }
             }
             ctx().fogMode.disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_FOG, false);
         }
 
     public static Vector3d getFogColor() {

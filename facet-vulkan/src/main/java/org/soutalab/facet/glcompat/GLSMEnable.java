@@ -58,6 +58,7 @@ public final class GLSMEnable {
         }
         if (ClipPlaneBooleanState.isClipPlane(cap)) {
             ctx().clipPlaneStates[cap - GL11.GL_CLIP_PLANE0].enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(cap, true);
             return;
         }
 
@@ -131,10 +132,14 @@ public final class GLSMEnable {
                 EXECUTOR.enable(cap);
             }
         }
+        if (!mirroredByCanonicalEntry(cap)) {
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(cap, true);
+        }
     }
 
     public static void glDisable(int cap) {
-        final RecordMode mode = DisplayListManager.getRecordMode();        if (mode != RecordMode.NONE) {
+        final RecordMode mode = DisplayListManager.getRecordMode();
+        if (mode != RecordMode.NONE) {
             DisplayListManager.recordDisable(cap);
             if (mode == RecordMode.COMPILE) {
                 return;
@@ -142,6 +147,7 @@ public final class GLSMEnable {
         }
         if (ClipPlaneBooleanState.isClipPlane(cap)) {
             ctx().clipPlaneStates[cap - GL11.GL_CLIP_PLANE0].disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(cap, false);
             return;
         }
 
@@ -215,6 +221,25 @@ public final class GLSMEnable {
                 EXECUTOR.disable(cap);
             }
         }
+        if (!mirroredByCanonicalEntry(cap)) {
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(cap, false);
+        }
+    }
+
+    /**
+     * Caps whose enable/disable wrapper (GLSMBlend/GLSMDepthStencilAlpha/GLSMRasterizer/
+     * GLSMFog/GLSMLighting/GLSMTextures) mirrors the accepted toggle itself; every other
+     * inline capability is mirrored at this entry after its GLSM state write.
+     */
+    private static boolean mirroredByCanonicalEntry(int cap) {
+        return switch (cap) {
+            case GL11.GL_ALPHA_TEST, GL11.GL_BLEND, GL11.GL_COLOR_MATERIAL, GL11.GL_CULL_FACE,
+                    GL11.GL_DEPTH_TEST, GL11.GL_FOG, GL11.GL_LIGHTING, GL11.GL_LIGHT0,
+                    GL11.GL_LIGHT1, GL11.GL_LIGHT2, GL11.GL_LIGHT3, GL11.GL_LIGHT4,
+                    GL11.GL_LIGHT5, GL11.GL_LIGHT6, GL11.GL_LIGHT7, GL12.GL_RESCALE_NORMAL,
+                    GL11.GL_SCISSOR_TEST, GL11.GL_TEXTURE_2D -> true;
+            default -> false;
+        };
     }
 
     public static boolean glIsEnabled(int cap) {
@@ -282,7 +307,7 @@ public final class GLSMEnable {
             case GL11.GL_SCISSOR_TEST -> ctx().scissorTest.isEnabled();
             case GL11.GL_STENCIL_TEST -> ctx().stencilTest.isEnabled();
             case GL11.GL_TEXTURE_1D -> ctx().textures.getTexture1DStates(ctx().activeTextureUnit.getValue()).isEnabled();
-            case GL11.GL_TEXTURE_2D -> ctx().textures.getTextureUnitStates(ctx().activeTextureUnit.getValue()).isEnabled();
+            case GL11.GL_TEXTURE_2D -> ctx().textures.getTextureUnitStates(GLSMTextures.textureEnableUnit()).isEnabled();
             case GL12.GL_TEXTURE_3D -> ctx().textures.getTexture3DStates(ctx().activeTextureUnit.getValue()).isEnabled();
             case GL13.GL_TEXTURE_CUBE_MAP -> ctx().textures.getTextureCubeMapStates(ctx().activeTextureUnit.getValue()).isEnabled();
             case GL20.GL_POINT_SPRITE -> ctx().pointSpriteState.isEnabled();

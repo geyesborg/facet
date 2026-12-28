@@ -1478,57 +1478,114 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         if (capability < 0 || capability >= 0x10000) {
             return;
         }
-        setCapabilitySeatsOnly(capability, enabled);
         GlsmEnableState.current().set(capability, enabled);
-    }
-
-    /** The mirror/seat writes of {@link #setCapability}, without the flat-record broadcast. */
-    private static void setCapabilitySeatsOnly(int capability, boolean enabled) {
         switch (capability) {
-            case 0x0B60: // GL_FOG
-                ImmediateFogState.current().enabled(enabled);
-                break;
-            case 0x0B71: { // GL_DEPTH_TEST
-                org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
-                if (backend != null) backend.setDepthTest(enabled);
-                break;
-            }
-            case 0x0BC0: { // GL_ALPHA_TEST
-                org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
-                if (backend != null) backend.setAlphaTestEnabled(enabled);
-                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-                    // Raw toggles must survive enterLane3's adoption and the alpha seed reads this table.
-                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setAlphaTestEnabled(enabled);
-                }
-                // GLSM owns the enable bit FragmentKey.packFromState and CompatUniformManager read;
-                // use the same door as GLSMEnable so display-list recording and deferral are preserved.
+            case 0x0BC0: // GL_ALPHA_TEST: the GLSM door updates the cache and mirrors the seats.
                 if (enabled) {
                     GLSMDepthStencilAlpha.enableAlphaTest();
                 } else {
                     GLSMDepthStencilAlpha.disableAlphaTest();
                 }
-                break;
-            }
-            case 0x0B50: { // GL_LIGHTING
-                org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
-                if (backend != null) backend.setLightingEnabled(enabled);
+                return;
+            case 0x0DE1: // GL_TEXTURE_2D: the GLSM door updates the unit stack and mirrors the seats.
+                if (enabled) {
+                    GLSMTextures.enableTexture();
+                } else {
+                    GLSMTextures.disableTexture();
+                }
+                return;
+            case 0x0B50: // GL_LIGHTING
                 org.soutalab.facet.glcompat.GLStateManager.getLightingState().setEnabled(enabled);
-                break;
-            }
+                mirrorCapability(capability, enabled);
+                return;
             case 0x4000: // GL_LIGHT0
             case 0x4001: { // GL_LIGHT1
                 int lightIndex = capability - 0x4000;
-                org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
-                if (backend != null) backend.setLightEnabled(lightIndex, enabled);
                 org.soutalab.facet.glcompat.stacks.BooleanStateStack[] lightStates =
                         org.soutalab.facet.glcompat.GLStateManager.getLightStates();
                 if (lightIndex < lightStates.length) {
                     lightStates[lightIndex].setEnabled(enabled);
                 }
+                mirrorCapability(capability, enabled);
+                return;
+            }
+            case 0x0B57: // GL_COLOR_MATERIAL
+                org.soutalab.facet.glcompat.GLStateManager.getColorMaterial().setEnabled(enabled);
+                mirrorCapability(capability, enabled);
+                return;
+            case 0x0C11: // GL_SCISSOR_TEST: the toggle census counts the raw capability door only.
+                NativeRasterState.current().noteScissorToggle();
+                mirrorCapability(capability, enabled);
+                return;
+            default:
+                mirrorCapability(capability, enabled);
+        }
+    }
+
+    /**
+     * Mirrors one accepted capability enable/disable into the direct-query and Lane 2 owners,
+     * without re-entering the GLSM cache or display-list recording path. This is the shared
+     * seat mapping both the raw capability door and the GLSM enable/disable wrappers use.
+     */
+    public static void mirrorCapability(int capability, boolean enabled) {
+        mirrorCapability(capability, enabled, -1);
+    }
+
+    /** Mirror variant for a texture-2D toggle that already knows the unit it landed on. */
+    public static void mirrorCapability(int capability, boolean enabled, int textureUnit) {
+        if (capability < 0 || capability >= 0x10000) {
+            return;
+        }
+        mirrorCapabilitySeats(capability, enabled, textureUnit);
+        GlsmEnableState.current().set(capability, enabled);
+    }
+
+    /** The owner writes of {@link #mirrorCapability}, without the flat-record broadcast. */
+    private static void mirrorCapabilitySeats(int capability, boolean enabled) {
+        mirrorCapabilitySeats(capability, enabled, -1);
+    }
+
+    private static void mirrorCapabilitySeats(int capability, boolean enabled, int textureUnit) {
+        switch (capability) {
+            case 0x0B60: // GL_FOG
+                ImmediateFogState.current().enabled(enabled);
+                break;
+            case 0x0B71: { // GL_DEPTH_TEST
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setDepthTestEnabled(enabled);
+                } else {
+                    org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
+                    if (backend != null) backend.setDepthTest(enabled);
+                }
+                Lane2StateMirror.current().setDepthTestEnabled(enabled);
                 break;
             }
-            case 0x0B57: { // GL_COLOR_MATERIAL
-                org.soutalab.facet.glcompat.GLStateManager.getColorMaterial().setEnabled(enabled);
+            case 0x0BC0: // GL_ALPHA_TEST
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                    // Raw and GLSM toggles must survive enterLane3's adoption and the alpha seed reads this table.
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setAlphaTestEnabled(enabled);
+                } else {
+                    org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
+                    if (backend != null) backend.setAlphaTestEnabled(enabled);
+                }
+                break;
+            case 0x0B50: // GL_LIGHTING
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setLightingEnabled(enabled);
+                } else {
+                    org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
+                    if (backend != null) backend.setLightingEnabled(enabled);
+                }
+                break;
+            case 0x4000: // GL_LIGHT0
+            case 0x4001: { // GL_LIGHT1
+                int lightIndex = capability - 0x4000;
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setLightEnabled(lightIndex, enabled);
+                } else {
+                    org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
+                    if (backend != null) backend.setLightEnabled(lightIndex, enabled);
+                }
                 break;
             }
             // GL_BLEND is written to the Lane 2 mirror as well as the native record: the
@@ -1541,68 +1598,65 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // republishes the mirror's key (glprobe seat 2: a raw glDisable(GL_CULL_FACE)
             // never arrived and every converted draw stayed CULL_BACK - the failure this
             // projection keeps closed).
-            case 0x0BE2: NativeRasterState.current().blendEnabled(enabled);
+            case 0x0BE2: // GL_BLEND
+                NativeRasterState.current().blendEnabled(enabled);
                 Lane2StateMirror.current().setBlendEnabled(enabled);
                 if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
                     // #1130/#1541: In SINGLE_TABLE mode, enterLane3() immediately calls syncToHousehold(),
                     // which overwrites NativeRasterState/Lane2StateMirror from RenderStateTable.
-                    // Write raw GL_BLEND toggles into RenderStateTable so they survive enterLane3().
+                    // Write GL_BLEND toggles into RenderStateTable so they survive enterLane3().
                     org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEnabled(enabled);
                 }
-                break; // GL_BLEND
+                break;
             // GL_STENCIL_TEST and GL_COLOR_LOGIC_OP are written through to the mirror's
             // register key, the GL_BLEND pattern applied to the converter-owned bits:
             // the key is the only seed a converter excursion reads for these two, and a
-            // raw enable that landed only in the flat record below left the key stale,
-            // so the excursion inherited stencil/logic-op off whatever the guest set
-            // (state census B-7).
-            // #1822: GL_STENCIL_TEST also lands in the native record Lane 2's group capture
-            // reads - this route never reaches the executor mirror the GLSM front writes it through.
-            case 0x0B90: NativeRasterState.current().stencilTestEnabled(enabled);
-                Lane2StateMirror.current().setStencilTestEnabled(enabled); break; // GL_STENCIL_TEST
-            // #1822: GL_COLOR_LOGIC_OP also lands in the native record Lane 2's group capture
-            // reads, the GL_STENCIL_TEST dual-write above.
-            case 0x0BF2: NativeRasterState.current().logicOpEnabled(enabled);
-                Lane2StateMirror.current().setLogicOpEnabled(enabled); break; // GL_COLOR_LOGIC_OP
+            // toggle that landed only in the flat record left the key stale, so the
+            // excursion inherited stencil/logic-op off whatever the guest set (state census B-7).
+            // #1822: both also land in the native record Lane 2's group capture reads.
+            case 0x0B90: // GL_STENCIL_TEST
+                NativeRasterState.current().stencilTestEnabled(enabled);
+                Lane2StateMirror.current().setStencilTestEnabled(enabled);
+                break;
+            case 0x0BF2: // GL_COLOR_LOGIC_OP
+                NativeRasterState.current().logicOpEnabled(enabled);
+                Lane2StateMirror.current().setLogicOpEnabled(enabled);
+                break;
             case 0x0B44: NativeRasterState.current().cullEnabled(enabled); break; // GL_CULL_FACE
-            case 0x0C11: NativeRasterState.current().noteScissorToggle();
-                NativeRasterState.current().scissorTest(enabled); break; // GL_SCISSOR_TEST
+            case 0x0C11: NativeRasterState.current().scissorTest(enabled); break; // GL_SCISSOR_TEST
             case 0x8037: NativeRasterState.current().polygonOffsetFillEnabled(enabled); break; // GL_POLYGON_OFFSET_FILL
             // #1822: the line/point offset enables land beside fill - the capture picks the one
             // matching the front polygon mode, so a wireframe batch reads its own enable.
             case 0x2A02: NativeRasterState.current().polygonOffsetLineEnabled(enabled); break; // GL_POLYGON_OFFSET_LINE
             case 0x2A01: NativeRasterState.current().polygonOffsetPointEnabled(enabled); break; // GL_POLYGON_OFFSET_POINT
-            case 0x0DE1: // GL_TEXTURE_2D
-                NativeTextureBindings.current().enabled2d(enabled);
+            case 0x0DE1: { // GL_TEXTURE_2D
+                NativeTextureBindings bindings = NativeTextureBindings.current();
                 if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-                    // In single-table mode the table is the state store every route
-                    // writes: the raw route's binds and active-unit selections are
-                    // adopted into it (bindTextureRoute / activeTextureRoute), but
-                    // this enable never was, so the entry adoption (syncToHousehold)
-                    // republished the table's older flag over the raw caller's newer
-                    // one - a raw glDisable(GL_TEXTURE_2D) was resurrected as enabled
-                    // at every excursion entrance, and the excursion's variant gate,
-                    // seeded from the household, inherited the resurrection. The
-                    // table's setter lands on the table's active unit, which the
-                    // raw route keeps current through the same adoption.
-                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
-                            .setTexture2dEnabled(enabled);
-                }
-                // The converter's fixed-function key reads the GLSM unit state
-                // (FragmentKey.packFromState: enabled && bound), and this raw call
-                // used to land only in the native record - so a fixed-function
-                // caller that enabled texturing here still got the sampler-less
-                // fragment variant and every textured quad drew as flat vertex
-                // colour (glprobe checker family, residual hunt (b)). The GLSM
-                // door is the same one the bind forwarding above uses: it writes
-                // the active unit's state and, while a list records, records the
-                // enable instead of mutating live state, as GL requires.
-                if (enabled) {
-                    GLSMTextures.enableTexture();
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable table =
+                            org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+                    int unit = textureUnit >= 0 ? textureUnit : table.activeTextureUnit();
+                    if (textureUnit < 0) {
+                        int nativeUnit = bindings.activeUnit();
+                        if (nativeUnit >= org.soutalab.facet.vulkan.lane2.RenderStateTable.TEXTURE_UNITS) {
+                            unit = nativeUnit;
+                        }
+                    }
+                    bindings.enabled2d(unit, enabled);
+                    if (unit >= 0 && unit < org.soutalab.facet.vulkan.lane2.RenderStateTable.TEXTURE_UNITS) {
+                        // In single-table mode the table is the state store every route writes;
+                        // a selected unit above the 16-seat table has no table slot to update.
+                        table.setTexture2dEnabled(enabled);
+                        // The mirror's single texture-2D flag is the base sampler's, adopted by
+                        // syncFromHousehold at excursion exit; a base-unit toggle must move it or
+                        // the exit adoption resurrects the pre-excursion value.
+                        if (unit == 0) Lane2StateMirror.current().setTexture2dEnabled(enabled);
+                    }
                 } else {
-                    GLSMTextures.disableTexture();
+                    bindings.enabled2d(enabled);
+                    Lane2StateMirror.current().setTexture2dEnabled(enabled);
                 }
                 break;
+            }
             default: break;
         }
     }
@@ -1635,7 +1689,36 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // Scalar seat writes without the scalar broadcast: setCapability would also
             // reset the indexed default/exceptions for the other indices.
             GlsmEnableState.current().setIndexed(capability, 0, enabled);
-            setCapabilitySeatsOnly(capability, enabled);
+            switch (capability) {
+                case 0x0BC0: // GL_ALPHA_TEST
+                    GLSMDepthStencilAlpha.applyAlphaTestEnabledState(enabled);
+                    break;
+                case 0x0DE1: // GL_TEXTURE_2D
+                    GLSMTextures.applyTexture2DEnabledState(enabled);
+                    break;
+                case 0x0B50: // GL_LIGHTING
+                    org.soutalab.facet.glcompat.GLStateManager.getLightingState().setEnabled(enabled);
+                    break;
+                case 0x4000: // GL_LIGHT0
+                case 0x4001: { // GL_LIGHT1
+                    int lightIndex = capability - 0x4000;
+                    org.soutalab.facet.glcompat.stacks.BooleanStateStack[] lightStates =
+                            org.soutalab.facet.glcompat.GLStateManager.getLightStates();
+                    if (lightIndex < lightStates.length) {
+                        lightStates[lightIndex].setEnabled(enabled);
+                    }
+                    break;
+                }
+                case 0x0B57: // GL_COLOR_MATERIAL
+                    org.soutalab.facet.glcompat.GLStateManager.getColorMaterial().setEnabled(enabled);
+                    break;
+                default:
+                    break;
+            }
+            if (capability == 0x0C11) {
+                NativeRasterState.current().noteScissorToggle();
+            }
+            mirrorCapabilitySeats(capability, enabled);
             return;
         }
         GlsmEnableState.current().setIndexed(capability, index, enabled);
@@ -1720,10 +1803,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x2A02: return NativeRasterState.current().polygonOffsetLineEnabled(); // GL_POLYGON_OFFSET_LINE
             case 0x2A01: return NativeRasterState.current().polygonOffsetPointEnabled(); // GL_POLYGON_OFFSET_POINT
             case 0x0DE1: { // GL_TEXTURE_2D
+                NativeTextureBindings textures = NativeTextureBindings.current();
                 if (game != null) {
+                    int nativeUnit = textures.activeUnit();
+                    if (nativeUnit >= org.soutalab.facet.vulkan.lane2.RenderStateTable.TEXTURE_UNITS) {
+                        return textures.enabled2d(nativeUnit);
+                    }
                     return game.texture2dEnabled(game.activeTextureUnit());
                 }
-                NativeTextureBindings textures = NativeTextureBindings.current();
                 return textures.enabled2d(textures.activeUnit());
             }
             // The mirror is the authority for these three: vanilla's GlStateManager cache can skip the native

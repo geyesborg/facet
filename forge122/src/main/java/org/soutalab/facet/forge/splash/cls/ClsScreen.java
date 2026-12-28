@@ -517,11 +517,12 @@ final class ClsScreen {
      * skips just that element.
      */
     private Element element(JsonElement value) throws IOException {
-        return element(value, List.of(), new HashSet<>(), null, true);
+        return element(value, List.of(), new HashSet<>(), null, true, new HashSet<>());
     }
 
     private Element element(JsonElement value, List<ClsExpression> conditions,
-            Set<String> seen, String lastRef, boolean partReference) throws IOException {
+            Set<String> seen, String lastRef, boolean partReference,
+            Set<String> parentSeen) throws IOException {
         if (value == null) throw invalid("missing render");
         if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
             String ref = value.getAsString();
@@ -547,7 +548,7 @@ final class ClsScreen {
             }
             checkIsReloading(referenced);
             try {
-                return element(referenced, conditions, seen, ref, partReference);
+                return element(referenced, conditions, seen, ref, partReference, parentSeen);
             } catch (IOException | RuntimeException error) {
                 String message = error.getMessage();
                 if (message != null && (message.startsWith("render reference ")
@@ -564,14 +565,142 @@ final class ClsScreen {
             if (lastRef == null) throw error;
             throw new IOException("render reference " + lastRef + " ignored: " + error.getMessage(), error);
         }
-        if (wrapper.has("parent")) return new Element(wrapper, conditions, assets, fonts);
+        if (wrapper.has("parent")) {
+            JsonElement parent = wrapper.get("parent");
+            if (!parent.isJsonPrimitive() || !parent.getAsJsonPrimitive().isString()) {
+                throw invalid("invalid parent field");
+            }
+            {
+                String ref = parent.getAsString();
+                if (ref.equals("builtin/slideshow") || ref.equals("builtin/panorama")) {
+                    throw invalid("unsupported render parent: " + ref);
+                }
+                if (!ref.equals("builtin/text") && !ref.equals("builtin/image")) {
+                    // A copy: the merged element's own image may reuse a
+                    // file already in this parent chain without cycling.
+                    return element(inheritParent(wrapper, parentSeen), conditions, seen,
+                            lastRef, partReference, new HashSet<>(parentSeen));
+                }
+            }
+            return new Element(wrapper, conditions, assets, fonts);
+        }
         List<ClsExpression> nested = new ArrayList<>(conditions);
         nested.add(expression(wrapper, "should_render", ALWAYS));
         JsonElement image = wrapper.get("image");
         if (image != null && image.isJsonPrimitive() && image.getAsJsonPrimitive().isString()) {
-            return element(image, nested, seen, lastRef, false);
+            return element(image, nested, seen, lastRef, false, new HashSet<>(parentSeen));
+        }
+        if (image != null && image.isJsonObject()
+                && image.getAsJsonObject().has("parent")) {
+            // A wrapper's inline Render may itself inherit through a
+            // parent reference; other inline forms keep the direct
+            // route below exactly as before.
+            return element(image, nested, seen, lastRef, false, new HashSet<>(parentSeen));
         }
         return new Element(object(wrapper, "image"), nested, assets, fonts);
+    }
+
+    /**
+     * Merges a {@code parent} reference: a RenderingPart's parent
+     * names another RenderingPart (resolved under {@code imagemeta})
+     * and a Render's parent references another Render (under
+     * {@code image}), whose fields are inherited. Parent fields come
+     * first and the child overrides same names, nested objects such
+     * as {@code position} merging field by field, so a child that
+     * only moves {@code position.y} keeps the parent's x and size.
+     * The parent may itself declare a parent, or its file may hold
+     * another reference string; the chain keeps the reference cap
+     * and cycles are refused by the source file actually read. A
+     * missing or invalid parent throws naming the reference, and the
+     * caller warns and skips just that element.
+     */
+    private JsonObject inheritParent(JsonObject child, Set<String> parentSeen)
+            throws IOException {
+        String ref = child.get("parent").getAsString();
+        if (parentSeen.size() >= MAX_CONFIG_PARENTS) {
+            throw invalid("parent reference cycle or chain too deep: " + ref);
+        }
+        Resolved resolved;
+        try {
+            resolved = resolvePartReference(ref);
+        } catch (IOException | RuntimeException error) {
+            throw new IOException("parent reference " + ref + " ignored: "
+                    + error.getMessage(), error);
+        }
+        if (resolved == null) throw new IOException("missing parent " + ref);
+        if (!parentSeen.add(resolved.identity())) {
+            throw invalid("parent reference cycle or chain too deep: " + ref);
+        }
+        JsonElement parentData;
+        try {
+            parentData = readJson(resolved.text());
+        } catch (IOException | RuntimeException error) {
+            throw new IOException("parent reference " + ref + " ignored: "
+                    + error.getMessage(), error);
+        }
+        checkIsReloading(parentData);
+        JsonObject parent;
+        if (parentData.isJsonPrimitive() && parentData.getAsJsonPrimitive().isString()) {
+            String aliasRef = parentData.getAsString();
+            if (aliasRef.equals("builtin/slideshow")
+                    || aliasRef.equals("builtin/panorama")) {
+                throw new IOException("parent reference " + ref
+                        + " ignored: unsupported render parent: " + aliasRef);
+            }
+            JsonObject alias = new JsonObject();
+            alias.add("parent", parentData);
+            parent = inheritParent(alias, parentSeen);
+        } else if (parentData.isJsonObject()) {
+            parent = parentData.getAsJsonObject();
+            JsonElement grandparent = parent.get("parent");
+            if (grandparent != null) {
+                // Validate here, while the referenced file's name is
+                // still in scope: copying an invalid grandparent into
+                // the merged object would warn generically later,
+                // without naming the file the child referenced.
+                if (!grandparent.isJsonPrimitive()
+                        || !grandparent.getAsJsonPrimitive().isString()) {
+                    throw new IOException("parent reference " + ref
+                            + " ignored: invalid parent field");
+                }
+                String grandparentRef = grandparent.getAsString();
+                if (grandparentRef.equals("builtin/slideshow")
+                        || grandparentRef.equals("builtin/panorama")) {
+                    throw new IOException("parent reference " + ref
+                            + " ignored: unsupported render parent: "
+                            + grandparentRef);
+                }
+                if (!grandparentRef.startsWith("builtin/")) {
+                    parent = inheritParent(parent, parentSeen);
+                }
+            }
+        } else {
+            throw new IOException("parent reference " + ref + " ignored: not an element");
+        }
+        JsonObject merged = new JsonObject();
+        for (var entry : parent.entrySet()) merged.add(entry.getKey(), entry.getValue());
+        for (var entry : child.entrySet()) {
+            if (entry.getKey().equals("parent")) continue;
+            merged.add(entry.getKey(),
+                    mergeInherited(merged.get(entry.getKey()), entry.getValue()));
+        }
+        return merged;
+    }
+
+    /** Objects merge field by field at every depth; anything else, the child wins. */
+    private static JsonElement mergeInherited(JsonElement parentValue, JsonElement childValue) {
+        if (parentValue == null || !parentValue.isJsonObject() || !childValue.isJsonObject()) {
+            return childValue;
+        }
+        JsonObject merged = new JsonObject();
+        for (var entry : parentValue.getAsJsonObject().entrySet()) {
+            merged.add(entry.getKey(), entry.getValue());
+        }
+        for (var entry : childValue.getAsJsonObject().entrySet()) {
+            merged.add(entry.getKey(),
+                    mergeInherited(merged.get(entry.getKey()), entry.getValue()));
+        }
+        return merged;
     }
 
     /**

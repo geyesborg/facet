@@ -644,6 +644,8 @@ public abstract class GlStateManagerMixin {
                 } catch (Throwable ignored) {
                     // A unit outside 0..15 is not one the table can hold either.
                 }
+                org.soutalab.facet.vulkan.NativeTextureBindings.current()
+                        .activeUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);
             }
             VanillaStateRecord.activeTextureUnit(texture - org.lwjgl.opengl.GL13.GL_TEXTURE0);
             info.cancel();

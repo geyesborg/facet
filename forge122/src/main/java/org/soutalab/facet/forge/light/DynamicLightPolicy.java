@@ -126,14 +126,23 @@ public final class DynamicLightPolicy {
         return this.categoryEnabled[category.ordinal()];
     }
 
+    /** {@return whether any item override (item-wide or meta-specific) is configured}. */
+    public boolean hasItemOverrides() {
+        return !this.itemOverrides.isEmpty() || !this.itemMetaOverrides.isEmpty();
+    }
+
+    /** {@return whether any entity override is configured}. */
+    public boolean hasEntityOverrides() {
+        return !this.entityOverrides.isEmpty();
+    }
+
     /**
      * The override level for an item key ({@code modid:item} or
      * {@code modid:item@meta}), or -1 when no entry names it. A meta-specific
      * entry wins over the item-wide one.
      */
     public int itemOverride(String itemKey, int meta) {
-        if (itemKey == null
-                || (this.itemOverrides.isEmpty() && this.itemMetaOverrides.isEmpty())) {
+        if (itemKey == null || !hasItemOverrides()) {
             return -1;
         }
         // Names are case-insensitive and parse stored them lowercased, so
@@ -160,7 +169,7 @@ public final class DynamicLightPolicy {
 
     /** The override level for an entity registry name, or -1 when no entry names it. */
     public int entityOverride(String entityKey) {
-        if (entityKey == null || this.entityOverrides.isEmpty()) {
+        if (entityKey == null || !hasEntityOverrides()) {
             return -1;
         }
         return this.entityOverrides.getInt(asciiLower(entityKey));

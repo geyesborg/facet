@@ -374,27 +374,75 @@ public final class GLSMRasterizer {
 
     public static void glClipPlane(int plane, DoubleBuffer equation) {
         rejectExitCapture();
+        // Record first, then validate, the GLSMDepthStencilAlpha convention:
+        // a GL_COMPILE-only call records the command and reports no error,
+        // replay re-enters here and records the refusal there, and
+        // GL_COMPILE_AND_EXECUTE records it at once and again on replay.
+        // Only the components present are read (absolute, so the caller's
+        // position never moves); a buffer short of the four equation
+        // components records NaN in the missing slots, so the recorded call
+        // refuses again on replay instead of throwing
+        // IndexOutOfBoundsException from the recording or executing read.
+        final int present = equation == null ? 0 : Math.min(4, equation.remaining());
+        final int pos = equation == null ? 0 : equation.position();
+        final double a = present > 0 ? equation.get(pos) : Double.NaN;
+        final double b = present > 1 ? equation.get(pos + 1) : Double.NaN;
+        final double c = present > 2 ? equation.get(pos + 2) : Double.NaN;
+        final double d = present > 3 ? equation.get(pos + 3) : Double.NaN;
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
-            final int pos = equation.position();
-            DisplayListManager.recordClipPlane(plane, equation.get(pos), equation.get(pos + 1), equation.get(pos + 2), equation.get(pos + 3));
+            DisplayListManager.recordClipPlane(plane, a, b, c, d);
             if (mode == RecordMode.COMPILE) return;
         }
+        // GL defines only GL_CLIP_PLANE0..GL_CLIP_PLANE0+MAX_CLIP_PLANES-1;
+        // anything else is GL_INVALID_ENUM. The plane is checked before the
+        // equation, so an undefined plane with a short or non-finite
+        // equation still records the enum error. Returning silently (the
+        // old shape) made glGetError report GL_NO_ERROR for a refused call.
         final int index = plane - GL11.GL_CLIP_PLANE0;
-        if (index < 0 || index >= MAX_CLIP_PLANES) return;
-        final int pos = equation.position();
+        if (index < 0 || index >= MAX_CLIP_PLANES) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
+        // A short equation, or a component that is not finite as the float
+        // the eye-plane store keeps (NaN, an infinity, or a finite double
+        // past the float range), is GL_INVALID_VALUE and installs nothing:
+        // the old read threw on a short buffer and poisoned the stored
+        // plane and the generation with a non-finite equation. No state,
+        // saved slot or generation moves on either refusal, because both
+        // guards sit before beforeModify and the generation bump.
+        if (present < 4 || !isFiniteEquation(a, b, c, d)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         beforeUncapturedStateChange();
         ctx().clipPlaneState.beforeModify();
-        ctx().clipPlaneState.setPlane(index, equation.get(pos), equation.get(pos + 1), equation.get(pos + 2), equation.get(pos + 3), ctx().modelViewMatrix);
+        ctx().clipPlaneState.setPlane(index, a, b, c, d, ctx().modelViewMatrix);
         ctx().clipPlaneGeneration++;
+    }
+
+    private static boolean isFiniteEquation(double a, double b, double c, double d) {
+        return Float.isFinite((float) a) && Float.isFinite((float) b)
+                && Float.isFinite((float) c) && Float.isFinite((float) d);
     }
 
     public static void glGetClipPlane(int plane, DoubleBuffer equation) {
         rejectExitCapture();
-            final int index = plane - GL11.GL_CLIP_PLANE0;
-            if (index < 0 || index >= MAX_CLIP_PLANES) return;
-            ctx().clipPlaneState.getEyePlane(index, equation);
+        // A getter is an immediate query, not a display-list command: a
+        // refused getter records its error unconditionally, including
+        // during GL_COMPILE, and writes nothing to the caller's buffer.
+        // The plane is checked before the buffer, matching the setter.
+        final int index = plane - GL11.GL_CLIP_PLANE0;
+        if (index < 0 || index >= MAX_CLIP_PLANES) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
         }
+        if (equation == null || equation.remaining() < 4) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
+        ctx().clipPlaneState.getEyePlane(index, equation);
+    }
 
     public static void enableScissorTest() {
             final RecordMode mode = DisplayListManager.getRecordMode();
@@ -405,6 +453,7 @@ public final class GLSMRasterizer {
                 }
             }
             ctx().scissorTest.enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_SCISSOR_TEST, true);
         }
 
     public static void disableScissorTest() {
@@ -416,6 +465,7 @@ public final class GLSMRasterizer {
                 }
             }
             ctx().scissorTest.disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_SCISSOR_TEST, false);
         }
 
     public static void enableCull() {
@@ -427,6 +477,7 @@ public final class GLSMRasterizer {
                 }
             }
             ctx().cullState.enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_CULL_FACE, true);
         }
 
     public static void disableCull() {
@@ -438,6 +489,7 @@ public final class GLSMRasterizer {
                 }
             }
             ctx().cullState.disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_CULL_FACE, false);
         }
 
     public static void glPolygonOffsetClamp(float factor, float units, float clamp) {
