@@ -106,7 +106,8 @@ public final class GLSMFramebuffer {
             EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
             return;
         }
-        if (framebuffer == ctx().drawFramebuffer && (!isCachingEnabled() || ctx().drawBuffer.getValue() != mode)) {
+        if (framebuffer == ctx().drawFramebuffer
+                && (framebuffer != 0 || !isCachingEnabled() || ctx().drawBuffer.getValue() != mode)) {
             beforeUncapturedStateChange();
         }
         if (framebuffer == 0 && isCachingEnabled()) mod(ctx().drawBuffer).setValue(mode);
