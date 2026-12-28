@@ -24,7 +24,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public class ShaderTransformer {
-    private static final Pattern VERSION_PATTERN = Pattern.compile("#version\\s+(\\d+)(?:\\s+(\\w+))?");
     private static final float MID_TEX_SCALE = 1.0f;
 
     private static final Set<String> loggedNegotiations = new HashSet<>();
@@ -223,12 +222,12 @@ public class ShaderTransformer {
         Stopwatch watch = Stopwatch.createStarted();
         parameters.type = ShaderType.COMPUTE;
 
-        Matcher matcher = VERSION_PATTERN.matcher(compute);
-        if (!matcher.find()) {
+        int[] version = findVersionDirective(compute);
+        if (version == null) {
             throw new IllegalArgumentException("No #version directive found in compute shader source code!");
         }
 
-        int versionInt = Integer.parseInt(matcher.group(1));
+        int versionInt = Integer.parseInt(compute.substring(version[2], version[3]));
         int requiredVersion = getRequiredVersion(compute, versionInt);
         if (requiredVersion > versionInt) {
             versionInt = requiredVersion;
@@ -291,17 +290,12 @@ public class ShaderTransformer {
             }
 
             String input = inputs.get(type);
-            Matcher matcher = VERSION_PATTERN.matcher(input);
-            if (!matcher.find()) {
+            int[] version = findVersionDirective(input);
+            if (version == null) {
                 throw new IllegalArgumentException("No #version directive found in source code!");
             }
 
-            String versionString = matcher.group(1);
-            if (versionString == null) {
-                continue;
-            }
-
-            int versionInt = Integer.parseInt(versionString);
+            int versionInt = Integer.parseInt(input.substring(version[2], version[3]));
             String scanSource = (patchType == Patch.FACET_TERRAIN && type == PatchShaderType.VERTEX)
                     ? input + FacetTerrainTransformer.terrainVertexHeader(parameters)
                     : input;
@@ -505,12 +499,64 @@ public class ShaderTransformer {
         return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
     }
 
+    // Package-private for the contract test. Find the first #version
+    // directive with one indexOf candidate pass instead of the regex
+    // scan (#version\s+(\d+)(?:\s+(\w+))?) that retried at every
+    // character of every stage source, three times per transform. The
+    // ruling is exactly the pattern's: regex whitespace (space, tab,
+    // newline, vertical tab, form feed, carriage return) between the
+    // literal and ASCII digits, then an optional profile group of regex
+    // whitespace plus ASCII word characters - whitespace with no word
+    // after it is not part of the match, and a non-ASCII space opens
+    // neither slot. A failed spelling does not hide a later directive.
+    // Returns {matchStart, matchEnd, digitsStart, digitsEnd}, or null
+    // when no directive matches; the caller parses the digits exactly
+    // as it parsed the pattern's first group.
+    static int[] findVersionDirective(String source) {
+        int from = 0;
+        int length = source.length();
+        while (true) {
+            int at = source.indexOf("#version", from);
+            if (at < 0) {
+                return null;
+            }
+            int i = at + "#version".length();
+            if (i < length && isRegexWhitespace(source.charAt(i))) {
+                while (i < length && isRegexWhitespace(source.charAt(i))) {
+                    i++;
+                }
+                int digitsStart = i;
+                while (i < length && source.charAt(i) >= '0' && source.charAt(i) <= '9') {
+                    i++;
+                }
+                if (i > digitsStart) {
+                    int end = i;
+                    if (i < length && isRegexWhitespace(source.charAt(i))) {
+                        int j = i;
+                        while (j < length && isRegexWhitespace(source.charAt(j))) {
+                            j++;
+                        }
+                        int wordStart = j;
+                        while (j < length && isRegexWord(source.charAt(j))) {
+                            j++;
+                        }
+                        if (j > wordStart) {
+                            end = j;
+                        }
+                    }
+                    return new int[] {at, end, digitsStart, i};
+                }
+            }
+            from = at + 1;
+        }
+    }
+
     private static String hoistTransformedVersion(String source, ShaderType stage) {
-        Matcher version = VERSION_PATTERN.matcher(source);
-        if (!version.find()) {
+        int[] version = findVersionDirective(source);
+        if (version == null) {
             throw new IllegalArgumentException("Transformed shader has no version directive");
         }
-        int declared = Integer.parseInt(version.group(1));
+        int declared = Integer.parseInt(source.substring(version[2], version[3]));
         int required = getRequiredVersion(source, declared);
         if (required <= declared) {
             return source;
@@ -519,7 +565,7 @@ public class ShaderTransformer {
         if (negotiation.isError()) {
             throw new IllegalStateException(negotiation.error());
         }
-        return replaceVersionDirective(source, version.start(), version.end(), required);
+        return replaceVersionDirective(source, version[0], version[1], required);
     }
 
     // Package-private for the contract test. The caller already found the
