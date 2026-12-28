@@ -366,6 +366,20 @@ public final class ForgeSectionScanner {
     private static final BlockPos.MutableBlockPos POS = new BlockPos.MutableBlockPos();
     private static final PillarRecorder FILL_PILLARS = new PillarRecorder();
 
+    // CTM biome capture scratch: a section's inner 16x16 columns each hold one biome
+    // across y, so the fill asks getBiome once per non-air inner column instead of once
+    // per non-air inner cell, and resolves a biome identity's registry-name string once
+    // per fill. The column ready flag separates an unread column from a cached null
+    // registry name, since both air cells and a nameless biome store null in the
+    // snapshot. Render-thread owned like the rest of the fill working set.
+    private static final int BIOME_COLUMN_COUNT = WorldSectionSnapshot.INNER * WorldSectionSnapshot.INNER;
+    private static final String[] BIOME_COLUMN_NAMES = new String[BIOME_COLUMN_COUNT];
+    private static final boolean[] BIOME_COLUMN_READY = new boolean[BIOME_COLUMN_COUNT];
+    private static final net.minecraft.world.biome.Biome[] BIOME_IDENTITIES =
+            new net.minecraft.world.biome.Biome[BIOME_COLUMN_COUNT];
+    private static final String[] BIOME_IDENTITY_NAMES = new String[BIOME_COLUMN_COUNT];
+    private static int biomeIdentityCount;
+
     // The fill's light fingerprint (earlyS7): computed at the end of every fill over
     // the neighbourhood the fill itself gathered, in FacetTerrainDriver's chain, so
     // the driver's build seat records the fingerprint of the data the build was
@@ -1247,6 +1261,8 @@ public final class ForgeSectionScanner {
         }
         if (captureBiomes) {
             snapshot.enableCtmBiomes();
+            Arrays.fill(BIOME_COLUMN_READY, false);
+            biomeIdentityCount = 0;
         }
         // R-112 safety valve (ruling Q11-3): pick up colour handlers registered
         // after the table was built, including replacements that preserve map size.
@@ -1464,9 +1480,17 @@ public final class ForgeSectionScanner {
                         }
                     }
                     if (captureBiomes && WorldSectionSnapshot.isInner(x, y, z) && !table.isAir(id)) {
-                        pos.setPos(wx, wy, wz);
-                        var biome = world.getBiome(pos).getRegistryName();
-                        snapshot.setCtmBiome(index, biome == null ? null : biome.toString());
+                        int column = (z - 1) * WorldSectionSnapshot.INNER + (x - 1);
+                        String biomeName;
+                        if (BIOME_COLUMN_READY[column]) {
+                            biomeName = BIOME_COLUMN_NAMES[column];
+                        } else {
+                            pos.setPos(wx, wy, wz);
+                            biomeName = ctmBiomeName(world.getBiome(pos));
+                            BIOME_COLUMN_NAMES[column] = biomeName;
+                            BIOME_COLUMN_READY[column] = true;
+                        }
+                        snapshot.setCtmBiome(index, biomeName);
                     }
                     snapshot.setCell(index, id, blockLight, skyLight, tint);
                     snapshot.setNeighborBrightness(index, table.stateUseNeighborBrightness(id));
@@ -1641,6 +1665,36 @@ public final class ForgeSectionScanner {
     }
 
     /**
+     * The registry-name string of one biome identity for the current fill: the first
+     * column asking for an identity resolves its name once, and later columns (or other
+     * y cells) reuse the cached value, including a null registry name. The identity
+     * table holds at most one entry per inner column, so a fill cannot overflow it.
+     */
+    private static String ctmBiomeName(net.minecraft.world.biome.Biome biome) {
+        for (int i = 0; i < biomeIdentityCount; i++) {
+            if (BIOME_IDENTITIES[i] == biome) {
+                return BIOME_IDENTITY_NAMES[i];
+            }
+        }
+        var location = biome.getRegistryName();
+        String name = location == null ? null : location.toString();
+        if (biomeIdentityCount < BIOME_IDENTITIES.length) {
+            BIOME_IDENTITIES[biomeIdentityCount] = biome;
+            BIOME_IDENTITY_NAMES[biomeIdentityCount] = name;
+            biomeIdentityCount++;
+        }
+        return name;
+    }
+
+    private static void clearBiomeScratch() {
+        Arrays.fill(BIOME_COLUMN_READY, false);
+        Arrays.fill(BIOME_COLUMN_NAMES, null);
+        Arrays.fill(BIOME_IDENTITIES, null);
+        Arrays.fill(BIOME_IDENTITY_NAMES, null);
+        biomeIdentityCount = 0;
+    }
+
+    /**
      * Releases every world- or chunk-derived reference held by the scanner's reusable
      * working set: the gathered neighbourhood ({@link #CHUNKS}, {@link #STORAGES},
      * {@link #SKY_LIGHT_DATA}, {@link #BLOCK_LIGHT_DATA} and their presence flags), the
@@ -1658,6 +1712,7 @@ public final class ForgeSectionScanner {
     public static void resetWorldState() {
         clearWarmPaletteScratch();
         clearTintCache();
+        clearBiomeScratch();
         lastTintCacheWorld = null;
         lastTintCacheTable = null;
         lastTintCacheTick = Long.MIN_VALUE;
