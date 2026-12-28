@@ -8,6 +8,7 @@ import java.nio.FloatBuffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
@@ -178,7 +179,12 @@ final class GLSMOrthoFrustumRefusalErrorContractTest {
     private static void restoreProjection(int mode0, float[] top0, boolean bypassCache) {
         GLStateManager.BYPASS_CACHE = false;
         GLSMMatrices.glMatrixMode(GL11.GL_PROJECTION);
-        GLSMMatrices.glLoadMatrix(FloatBuffer.wrap(top0.clone()));
+        // Direct buffer only: JOML's Matrix4f.set(FloatBuffer) reads via
+        // Unsafe at the buffer address, so a heap FloatBuffer.wrap(...)
+        // segfaults the test JVM instead of restoring the top.
+        FloatBuffer restore = BufferUtils.createFloatBuffer(16);
+        restore.put(top0.clone()).flip();
+        GLSMMatrices.glLoadMatrix(restore);
         GLSMMatrices.glMatrixMode(mode0);
         GLStateManager.BYPASS_CACHE = bypassCache;
         DirectGlExecutor.EXECUTOR.getError();
