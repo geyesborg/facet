@@ -2037,14 +2037,24 @@ final class DirectGlResourceStore {
         return this.buffers.containsKey(buffer);
     }
 
-    public void bindBuffer(int target, int buffer) {
+    private int effectiveBuffer(int buffer) {
         if (buffer != 0) {
             DirectGlRecords.Buffer rec = this.buffers.get(buffer);
             if (rec != null && rec.deletePending) {
                 // A delete-flagged name is dead: binding it binds nothing (BH4-3).
-                buffer = 0;
+                return 0;
             }
         }
+        return buffer;
+    }
+
+    boolean isBufferDeletePending(int buffer) {
+        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
+        return rec != null && rec.deletePending;
+    }
+
+    public void bindBuffer(int target, int buffer) {
+        buffer = effectiveBuffer(buffer);
         if (buffer == 0) {
             this.boundBuffers.remove(target);
         } else {
@@ -2065,12 +2075,7 @@ final class DirectGlResourceStore {
         if (target != 0x8A11 && target != 0x90D2) {
             return;
         }
-        if (buffer != 0) {
-            DirectGlRecords.Buffer rec = this.buffers.get(buffer);
-            if (rec != null && rec.deletePending) {
-                buffer = 0;
-            }
-        }
+        buffer = effectiveBuffer(buffer);
         long indexZero = indexedKey(target, 0);
         if (buffer == 0) {
             this.boundIndexedBuffers.remove(indexZero);
@@ -2081,6 +2086,7 @@ final class DirectGlResourceStore {
     }
 
     public void bindBufferBase(int target, int index, int buffer) {
+        buffer = effectiveBuffer(buffer);
         bindBuffer(target, buffer);
         if (buffer == 0) {
             this.boundIndexedBuffers.remove(indexedKey(target, index));
@@ -2093,6 +2099,7 @@ final class DirectGlResourceStore {
     }
 
     public void bindBufferRange(int target, int index, int buffer, long offset, long size) {
+        buffer = effectiveBuffer(buffer);
         bindBufferBase(target, index, buffer);
         if (buffer != 0) {
             this.boundIndexedRanges.put(indexedKey(target, index), new long[] {offset, size});

@@ -1003,6 +1003,10 @@ public final class DirectGlExecutor {
         this.runtime.resourceStore.syncIndexedZero(target, buffer);
     }
 
+    public boolean isBufferDeletePending(int buffer) {
+        return this.runtime.resourceStore.isBufferDeletePending(buffer);
+    }
+
     public void bindBufferBase(int target, int index, int buffer) {
         this.runtime.resourceStore.bindBufferBase(target, index, buffer);
     }

@@ -107,9 +107,15 @@ public final class GLSMBuffers {
         else onBufferMap(target, access);
     }
 
+    /** {@return the effective GL binding name}: a delete-pending buffer binds nothing. */
+    private static int liveBuffer(int buffer) {
+        return buffer != 0 && EXECUTOR.isBufferDeletePending(buffer) ? 0 : buffer;
+    }
+
     /** Indexed bind: track the slot first, then issue the executor bind. */
     private static void bindIndexedBuffer(int target, int index, int buffer, Runnable executorBind) {
         rejectExitCapture();
+        buffer = liveBuffer(buffer);
         trackIndexedBufferBinding(ctx(), target, index, buffer);
         // GL binds the generic target together with the indexed point: the scalar
         // *_BUFFER_BINDING queries read it from the shared buffer owner.
@@ -145,6 +151,7 @@ public final class GLSMBuffers {
      * Untracked targets record nothing; the executor bind still runs.
      */
     private static void setBoundBufferForTarget(int target, int buffer) {
+        buffer = liveBuffer(buffer);
         switch (target) {
             case GL15.GL_ARRAY_BUFFER -> ctx().boundVBO = buffer;
             case GL15.GL_ELEMENT_ARRAY_BUFFER -> ctx().vaos.onBindEBO(buffer);
@@ -186,8 +193,9 @@ public final class GLSMBuffers {
 
     public static void glBindBuffer(int target, int buffer) {
         rejectExitCapture();
-        setBoundBufferForTarget(target, buffer);
-        EXECUTOR.bindBuffer(target, buffer);
+        final int effective = liveBuffer(buffer);
+        setBoundBufferForTarget(target, effective);
+        EXECUTOR.bindBuffer(target, effective);
     }
 
     public static void glDeleteSync(long sync) {
@@ -302,12 +310,14 @@ public final class GLSMBuffers {
     }
 
     public static void glBindBufferBase(int target, int index, int buffer) {
-        bindIndexedBuffer(target, index, buffer, () -> EXECUTOR.bindBufferBase(target, index, buffer));
+        final int effective = liveBuffer(buffer);
+        bindIndexedBuffer(target, index, effective, () -> EXECUTOR.bindBufferBase(target, index, effective));
     }
 
     public static void glBindBufferRange(int target, int index, int buffer, long offset, long size) {
-        bindIndexedBuffer(target, index, buffer,
-            () -> EXECUTOR.bindBufferRange(target, index, buffer, offset, size));
+        final int effective = liveBuffer(buffer);
+        bindIndexedBuffer(target, index, effective,
+            () -> EXECUTOR.bindBufferRange(target, index, effective, offset, size));
     }
 
     /**
