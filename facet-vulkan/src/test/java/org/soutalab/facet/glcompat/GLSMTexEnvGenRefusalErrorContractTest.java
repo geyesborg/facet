@@ -22,8 +22,8 @@ import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
  * GL_INVALID_VALUE, with state and generation unchanged in both cache
  * modes. The GLSM guards returned silently, so glGetError reported
  * GL_NO_ERROR for calls GL errors on. Defined forms this seat does not
- * track (combine params via a float buffer, an int-buffer env colour
- * or texgen plane, LOD bias via the int-buffer form) record no error.
+ * track (an int-buffer env colour or texgen plane, LOD bias via the
+ * buffer form) record no error.
  */
 final class GLSMTexEnvGenRefusalErrorContractTest {
 
@@ -51,6 +51,10 @@ final class GLSMTexEnvGenRefusalErrorContractTest {
     void texEnvRefusalsRecordTheirErrorInBothCacheModes() {
         boolean bypassCache = GLStateManager.BYPASS_CACHE;
         int savedMode = GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE);
+        int savedCombineRgb = GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB);
+        int unit = GLStateManager.getActiveTextureUnit();
+        int savedNativeCombine = org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                .unitParameter(unit, GL13.GL_COMBINE_RGB);
         try {
             for (boolean bypass : new boolean[] {false, true}) {
                 GLStateManager.BYPASS_CACHE = bypass;
@@ -92,6 +96,13 @@ final class GLSMTexEnvGenRefusalErrorContractTest {
                 GLSMTexEnvGen.glTexEnv(GL14.GL_TEXTURE_FILTER_CONTROL, GL14.GL_TEXTURE_LOD_BIAS,
                         IntBuffer.wrap(new int[] {0}));
                 assertError(GL11.GL_NO_ERROR, "int-buffer LOD bias stays silent", bypass);
+                assertTrue(GLSMTexEnvGen.glTexEnv(GL14.GL_TEXTURE_FILTER_CONTROL,
+                        GL14.GL_TEXTURE_LOD_BIAS, FloatBuffer.wrap(new float[] {0.5f})),
+                        "non-empty float-buffer LOD bias is defined, not unsupported");
+                assertError(GL11.GL_NO_ERROR, "float-buffer LOD bias stays silent", bypass);
+                assertEquals(GL13.GL_REPLACE,
+                        GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB),
+                        "a scalar pname through a float buffer lands in the seat");
 
                 assertEquals(GL11.GL_MODULATE,
                         GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE),
@@ -102,6 +113,9 @@ final class GLSMTexEnvGenRefusalErrorContractTest {
         } finally {
             GLStateManager.BYPASS_CACHE = bypassCache;
             GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, savedMode);
+            GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB, savedCombineRgb);
+            org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                    .parameter(unit, GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB, savedNativeCombine);
             DirectGlExecutor.EXECUTOR.getError();
         }
     }
@@ -155,9 +169,13 @@ final class GLSMTexEnvGenRefusalErrorContractTest {
             }
         } finally {
             GLStateManager.BYPASS_CACHE = bypassCache;
-            if (savedMode != 0) {
-                GLSMTexEnvGen.glTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE, savedMode);
-            }
+            // savedMode 0 is the seat's unset default, not a restorable
+            // mode: reset both seats to GL_EYE_LINEAR rather than leak
+            // the GL_OBJECT_LINEAR this test set.
+            int restoreMode = savedMode != 0 ? savedMode : GL11.GL_EYE_LINEAR;
+            GLSMTexEnvGen.glTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE, restoreMode);
+            org.soutalab.facet.vulkan.NativeTexGen.current()
+                    .setMode(org.soutalab.facet.vulkan.NativeTexGen.S, restoreMode);
             DirectGlExecutor.EXECUTOR.getError();
         }
     }
@@ -180,6 +198,28 @@ final class GLSMTexEnvGenRefusalErrorContractTest {
         GLSMTexEnvGen.glGetTexEnv(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_COLOR, ints);
         assertError(GL11.GL_INVALID_VALUE, "short env colour getter buffer", false);
         assertEquals(7, ints.get(0), "a refused getter must not partially write");
+
+        // LOD bias getter: validate the one component, then write 0.
+        assertFalse(GLSMTexEnvGen.glGetTexEnv(GL14.GL_TEXTURE_FILTER_CONTROL,
+                GL14.GL_TEXTURE_LOD_BIAS, FloatBuffer.allocate(0)));
+        assertError(GL11.GL_INVALID_VALUE, "empty LOD bias float getter buffer", false);
+        assertFalse(GLSMTexEnvGen.glGetTexEnv(GL14.GL_TEXTURE_FILTER_CONTROL,
+                GL14.GL_TEXTURE_LOD_BIAS, IntBuffer.allocate(0)));
+        assertError(GL11.GL_INVALID_VALUE, "empty LOD bias int getter buffer", false);
+        FloatBuffer lodFloat = FloatBuffer.wrap(new float[] {9});
+        assertTrue(GLSMTexEnvGen.glGetTexEnv(GL14.GL_TEXTURE_FILTER_CONTROL,
+                GL14.GL_TEXTURE_LOD_BIAS, lodFloat));
+        assertEquals(0.0f, lodFloat.get(0), "LOD bias float getter writes its answer");
+        IntBuffer lodInt = IntBuffer.wrap(new int[] {7});
+        assertTrue(GLSMTexEnvGen.glGetTexEnv(GL14.GL_TEXTURE_FILTER_CONTROL,
+                GL14.GL_TEXTURE_LOD_BIAS, lodInt));
+        assertEquals(0, lodInt.get(0), "LOD bias int getter writes its answer");
+        FloatBuffer lodBad = FloatBuffer.wrap(new float[] {9});
+        assertFalse(GLSMTexEnvGen.glGetTexEnv(GL14.GL_TEXTURE_FILTER_CONTROL,
+                GL11.GL_TEXTURE_ENV_MODE, lodBad));
+        assertError(GL11.GL_INVALID_ENUM, "non-LOD-bias pname on filter control getter", false);
+        assertEquals(9.0f, lodBad.get(0), "a refused LOD getter writes nothing");
+        assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
 
         assertEquals(0, GLSMTexEnvGen.glGetTexGeni(BAD, GL11.GL_TEXTURE_GEN_MODE));
         assertError(GL11.GL_INVALID_ENUM, "undefined texgen coord, scalar getter", false);
@@ -248,6 +288,84 @@ final class GLSMTexEnvGenRefusalErrorContractTest {
         assertFalse(GLSMTexEnvGen.glTexEnv(GL14.GL_TEXTURE_FILTER_CONTROL, GL14.GL_TEXTURE_LOD_BIAS,
                 IntBuffer.allocate(0)));
         assertError(GL11.GL_INVALID_VALUE, "empty LOD bias int buffer", false);
+    }
+
+    @Test
+    void replayMirrorsTexGenAndTexEnvFloatScalarIntoNativeSeats() throws Exception {
+        var nativeTexGen = org.soutalab.facet.vulkan.NativeTexGen.current();
+        var nativeEnv = org.soutalab.facet.vulkan.NativeTextureEnvironment.current();
+        int unit = GLStateManager.getActiveTextureUnit();
+        int savedTexGenMode = GLSMTexEnvGen.glGetTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE);
+        int savedCombineRgb = GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB);
+        int savedNativeCombine = nativeEnv.unitParameter(unit, GL13.GL_COMBINE_RGB);
+        int[] savedNativeModes = nativeModes(nativeTexGen).clone();
+        float[][] savedEyePlanes = clonePlanes(nativeTexGen);
+        FloatBuffer savedPlaneBuffer = FloatBuffer.allocate(4);
+        GLSMTexEnvGen.glGetTexGen(GL11.GL_S, GL11.GL_EYE_PLANE, savedPlaneBuffer);
+        float[] savedGlsmEyePlane = new float[4];
+        savedPlaneBuffer.get(savedGlsmEyePlane);
+        try {
+            nativeTexGen.setMode(org.soutalab.facet.vulkan.NativeTexGen.S, GL11.GL_EYE_LINEAR);
+            DirectGlExecutor.EXECUTOR.getError();
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+            GLSMTexEnvGen.glTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE, GL11.GL_OBJECT_LINEAR);
+            GLSMTexEnvGen.glTexGen(GL11.GL_S, GL11.GL_EYE_PLANE,
+                    FloatBuffer.wrap(new float[] {2, 0, 0, 0}));
+            GLSMTexEnvGen.glTexEnv(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB,
+                    FloatBuffer.wrap(new float[] {GL13.GL_REPLACE}));
+            DisplayListManager.glEndList();
+            assertEquals(GL11.GL_EYE_LINEAR, nativeModes(nativeTexGen)[0],
+                    "a COMPILE-only texgen write does not mirror yet");
+            assertEquals(savedNativeCombine, nativeEnv.unitParameter(unit, GL13.GL_COMBINE_RGB),
+                    "a COMPILE-only texenv float scalar does not mirror yet");
+
+            DisplayListManager.glCallList(LIST_ID);
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+            assertEquals(GL11.GL_OBJECT_LINEAR, nativeModes(nativeTexGen)[0],
+                    "replay mirrors the texgen mode into NativeTexGen");
+            assertEquals(GL11.GL_OBJECT_LINEAR,
+                    GLSMTexEnvGen.glGetTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE));
+            assertTrue(nativeEyePlanes(nativeTexGen)[0][0] != savedEyePlanes[0][0]
+                            || nativeEyePlanes(nativeTexGen)[0][3] != savedEyePlanes[0][3],
+                    "replay mirrors the texgen eye plane into NativeTexGen");
+            assertEquals(GL13.GL_REPLACE, nativeEnv.unitParameter(unit, GL13.GL_COMBINE_RGB),
+                    "replay mirrors the texenv float scalar into NativeTextureEnvironment");
+            assertEquals(GL13.GL_REPLACE,
+                    GLSMTexEnvGen.glGetTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB));
+        } finally {
+            int restoreMode = savedTexGenMode != 0 ? savedTexGenMode : GL11.GL_EYE_LINEAR;
+            GLSMTexEnvGen.glTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE, restoreMode);
+            GLSMTexEnvGen.glTexEnvi(GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB, savedCombineRgb);
+            GLSMTexEnvGen.glTexGen(GL11.GL_S, GL11.GL_EYE_PLANE, FloatBuffer.wrap(savedGlsmEyePlane));
+            nativeEnv.parameter(unit, GL11.GL_TEXTURE_ENV, GL13.GL_COMBINE_RGB, savedNativeCombine);
+            System.arraycopy(savedNativeModes, 0, nativeModes(nativeTexGen), 0, savedNativeModes.length);
+            float[][] planes = nativeEyePlanes(nativeTexGen);
+            for (int i = 0; i < planes.length; i++) {
+                System.arraycopy(savedEyePlanes[i], 0, planes[i], 0, planes[i].length);
+            }
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
+
+    private static int[] nativeModes(org.soutalab.facet.vulkan.NativeTexGen texGen) throws Exception {
+        var field = org.soutalab.facet.vulkan.NativeTexGen.class.getDeclaredField("mode");
+        field.setAccessible(true);
+        return (int[]) field.get(texGen);
+    }
+
+    private static float[][] nativeEyePlanes(org.soutalab.facet.vulkan.NativeTexGen texGen) throws Exception {
+        var field = org.soutalab.facet.vulkan.NativeTexGen.class.getDeclaredField("eyePlane");
+        field.setAccessible(true);
+        return (float[][]) field.get(texGen);
+    }
+
+    private static float[][] clonePlanes(org.soutalab.facet.vulkan.NativeTexGen texGen) throws Exception {
+        float[][] planes = nativeEyePlanes(texGen);
+        float[][] copy = new float[planes.length][];
+        for (int i = 0; i < planes.length; i++) {
+            copy[i] = planes[i].clone();
+        }
+        return copy;
     }
 
     @Test

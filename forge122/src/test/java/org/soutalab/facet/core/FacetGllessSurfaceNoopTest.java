@@ -1367,6 +1367,8 @@ class FacetGllessSurfaceNoopTest {
                 {"glTexGendv", "(IILjava/nio/DoubleBuffer;)V", "glTexGendv",
                         "GLSMTexEnvGen.glTexGen(coord, pname,\n"
                         + "                params != null ? params : java.nio.DoubleBuffer.allocate(0))"},
+                {"nglTexEnviv", "(IIJ)V", "glTexEnvPtrI", "memIntBuffer(values, components)"},
+                {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr", "memFloatBuffer(values, components)"},
                 {"nglTexGenfv", "(IIJ)V", "glTexGenPtrF", "memFloatBuffer(values, 4)"},
                 {"nglTexGeniv", "(IIJ)V", "glTexGenPtrI", "memGetInt(values)"},
                 {"nglTexGendv", "(IIJ)V", "glTexGenPtrD", "memDoubleBuffer(values, 4)"},

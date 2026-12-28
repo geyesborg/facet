@@ -116,9 +116,13 @@ final class RawTexEnvGenCaptureContractTest {
         } finally {
             uninstallEntry(previousEntry);
             MemoryUtil.memFree(floats);
-            if (savedMode != 0) {
-                GLSMTexEnvGen.glTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE, savedMode);
-            }
+            // savedMode 0 is the seat's unset default, not a restorable
+            // mode: reset both seats to GL_EYE_LINEAR rather than leak
+            // the GL_OBJECT_LINEAR this test set.
+            int restoreMode = savedMode != 0 ? savedMode : GL11.GL_EYE_LINEAR;
+            GLSMTexEnvGen.glTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE, restoreMode);
+            org.soutalab.facet.vulkan.NativeTexGen.current()
+                    .setMode(org.soutalab.facet.vulkan.NativeTexGen.S, restoreMode);
             DirectGlExecutor.EXECUTOR.getError();
         }
     }

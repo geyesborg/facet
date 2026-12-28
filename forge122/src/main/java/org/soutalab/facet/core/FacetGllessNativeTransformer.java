@@ -1532,7 +1532,7 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // zero COMBINE writes. Routed to the stub's per-unit state instead.
             {"glTexEnvi", "(III)V", "glTexEnvi"},
             {"glTexEnvf", "(IIF)V", "glTexEnvf"},
-            {"nglTexEnviv", "(IIJ)V", "glTexEnvPtr"},
+            {"nglTexEnviv", "(IIJ)V", "glTexEnvPtrI"},
             {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr"},
             {"nglGetTexEnviv", "(IIJ)V", "glGetTexEnvInt"},
             {"nglGetTexEnvfv", "(IIJ)V", "glGetTexEnvFloats"},

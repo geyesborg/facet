@@ -152,8 +152,12 @@ class TexEnvGenBufferRefusalContractTest {
             assertEquals(wanted, GLSMTexEnvGen.glGetTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE),
                     count + "-element mode buffer must record the mode");
         }
-        if (restoreMode != 0) {
-            GLSMTexEnvGen.glTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE, restoreMode);
-        }
+        // restoreMode 0 is the seat's unset default, not a restorable
+        // mode: reset both seats to GL_EYE_LINEAR rather than leak the
+        // last mode this test set.
+        int resetMode = restoreMode != 0 ? restoreMode : GL11.GL_EYE_LINEAR;
+        GLSMTexEnvGen.glTexGeni(GL11.GL_S, GL11.GL_TEXTURE_GEN_MODE, resetMode);
+        org.soutalab.facet.vulkan.NativeTexGen.current()
+                .setMode(org.soutalab.facet.vulkan.NativeTexGen.S, resetMode);
     }
 }

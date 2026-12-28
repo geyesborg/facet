@@ -1686,7 +1686,7 @@ public final class FacetGllessHint {
         }
     }
 
-    /** {@code nglTexEnviv}/{@code nglTexEnvfv}: the pointer forms of the same write. */
+    /** {@code nglTexEnvfv}: the float-pointer form of the same write. */
     public static void glTexEnvPtr(int target, int pname, long values) {
         // A null pointer or a non-TEXTURE_ENV target goes to the seat
         // (empty buffer when there is nothing safe to read) so the
@@ -1710,6 +1710,25 @@ public final class FacetGllessHint {
         } else {
             env.parameter(target, pname, Math.round(org.lwjgl.system.MemoryUtil.memGetFloat(values)));
         }
+    }
+
+    /**
+     * {@code nglTexEnviv}: the int-pointer form of the same write. Distinct
+     * from the float form above: routing int arrays through
+     * {@code memFloatBuffer} read their bits as floats and corrupted the
+     * stored value and its refusals.
+     */
+    public static void glTexEnvPtrI(int target, int pname, long values) {
+        int components = pname == 0x2201 ? 4 : 1; // GL_TEXTURE_ENV_COLOR carries four
+        boolean accepted = org.soutalab.facet.glcompat.GLSMTexEnvGen.glTexEnv(target, pname,
+                values != 0L
+                        ? org.lwjgl.system.MemoryUtil.memIntBuffer(values, components)
+                        : java.nio.IntBuffer.allocate(0));
+        if (!accepted || values == 0L || target != 0x2300 || pname == 0x2201) {
+            return;
+        }
+        org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                .parameter(target, pname, org.lwjgl.system.MemoryUtil.memGetInt(values));
     }
 
     /** {@code nglGetTexEnvi(II)I}: the int-returning form of the same read. */
