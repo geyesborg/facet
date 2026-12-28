@@ -25,7 +25,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       inside {@code uploadRaw} that never escape the call, and a repeat
  *       upload of the same carrier builds new ones. {@code uploadRaw}
  *       therefore passes {@code columnsAdopted=true} and the resident
- *       adopts those three arrays; every other caller keeps the clone.</li>
+ *       adopts those three arrays; the object path keeps the clone, and the
+ *       staged path also passes {@code columnsAdopted=true} because its
+ *       producer builds the columns fresh per descriptor.</li>
  *   <li>Rank 5, {@code PackAttachments.halfResPool}: a
  *       {@code Map<Long, HalfResScratch>} boxed a key on every lookup
  *       (per output per half-res pass, plus the two state-snapshot
@@ -84,7 +86,7 @@ class Pack1822Next41ContractTest {
     }
 
     @Test
-    void rawUploadAdoptsItsFreshColumnsAndOtherPathsStillClone() throws IOException {
+    void rawAndStagedUploadsAdoptFreshColumnsAndObjectPathStillClones() throws IOException {
         String src = read(STORE);
         int rawStart = src.indexOf("public synchronized SectionDesc uploadRaw(");
         assertTrue(rawStart >= 0, "uploadRaw must be present");
@@ -98,14 +100,22 @@ class Pack1822Next41ContractTest {
                 "uploadRaw passes the carrier's prepared face counts");
         assertTrue(rawCallText.endsWith("timelineValue, true)"),
                 "uploadRaw still passes the caller's timeline with columnsAdopted=true");
+        int stagedStart = src.indexOf("public synchronized SectionDesc uploadStaged(");
+        assertTrue(stagedStart >= 0, "uploadStaged must be present");
+        int stagedCall = src.indexOf("return doUpload(", stagedStart);
+        assertTrue(stagedCall > stagedStart, "uploadStaged must call the shared doUpload seat");
+        int stagedCallEnd = src.indexOf(";", stagedCall);
+        String stagedCallText = src.substring(stagedCall, stagedCallEnd);
+        assertTrue(stagedCallText.endsWith("timelineValue, true)"),
+                "uploadStaged adopts its freshly built columns with columnsAdopted=true");
         assertTrue(src.contains("columnsAdopted ? mcEntityIds : mcEntityIds.clone()"),
-                "the aux column is adopted only on the raw path");
+                "the aux column is adopted only on the fresh-column paths");
         assertTrue(src.contains("columnsAdopted ? midTexCoords : midTexCoords.clone()"),
-                "the mid-texcoord column is adopted only on the raw path");
+                "the mid-texcoord column is adopted only on the fresh-column paths");
         assertTrue(src.contains("columnsAdopted ? midBlock : midBlock.clone()"),
-                "the mid-block column is adopted only on the raw path");
+                "the mid-block column is adopted only on the fresh-column paths");
         assertTrue(src.contains("timelineValue, false);"),
-                "the shared doUpload entry keeps the cloning default");
+                "the object upload path keeps the cloning default");
     }
 
     @Test
