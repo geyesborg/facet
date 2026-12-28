@@ -122,4 +122,40 @@ class DirectGlSamplerFloatParamSingleProbeContractTest {
             assertAnswers(rec, expected, "random trial " + trial);
         }
     }
+
+    @Test
+    void absentFloatParamQueriesAnswerZeroNotTheNaNDefault() {
+        // The ledger's default return value is NaN (floatParamOr's absence
+        // signal), so the query readers must not route through
+        // getOrDefault: fastutil 8's primitive dispatch compares the
+        // fetched value to that default, and NaN != NaN would answer an
+        // absent pname as a recorded NaN. Absent answers 0f; a recorded
+        // NaN, -0 and value answer as recorded; removal returns to 0f.
+        DirectGlResourceStore store = new DirectGlRuntime().resourceStore;
+        int texture = store.genTextures();
+        store.bindTexture(GL_TEXTURE_2D, texture);
+        DirectGlRecords.Texture rec = store.textures.get(texture);
+        for (int pname : PNAMES) {
+            assertBits(0f, store.getTexParameterf(GL_TEXTURE_2D, pname),
+                    "absent getTexParameterf 0x" + Integer.toHexString(pname));
+            assertBits(0f, store.getTextureParameterf(texture, GL_TEXTURE_2D, pname),
+                    "absent getTextureParameterf 0x" + Integer.toHexString(pname));
+        }
+        store.texParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, Float.NaN);
+        store.texParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD, -0.0f);
+        store.texParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 8.0f);
+        assertTrue(Float.isNaN(store.getTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS)),
+                "recorded NaN answers as recorded");
+        assertTrue(Float.isNaN(store.getTextureParameterf(texture, GL_TEXTURE_2D,
+                GL_TEXTURE_LOD_BIAS)), "recorded NaN answers as recorded (DSA)");
+        assertBits(-0.0f, store.getTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_LOD),
+                "recorded -0 answers bit-exact");
+        assertBits(8.0f, store.getTextureParameterf(texture, GL_TEXTURE_2D,
+                GL_TEXTURE_MAX_ANISOTROPY_EXT), "recorded value answers as recorded");
+        rec.floatParams.remove(GL_TEXTURE_LOD_BIAS);
+        assertBits(0f, store.getTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS),
+                "removed record answers 0f again");
+        assertBits(0f, store.getTextureParameterf(texture, GL_TEXTURE_2D,
+                GL_TEXTURE_LOD_BIAS), "removed record answers 0f again (DSA)");
+    }
 }

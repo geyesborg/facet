@@ -1494,7 +1494,10 @@ final class DirectGlResourceStore {
 
     public float getTexParameterf(int target, int pname) {
         DirectGlRecords.Texture rec = boundTexture(target);
-        return rec == null ? 0f : rec.floatParams.getOrDefault(pname, 0f);
+        // floatParamOr, not getOrDefault: the ledger's default return value
+        // is NaN, and fastutil 8's primitive getOrDefault dispatch treats
+        // an absent key's NaN as a recorded value (NaN != NaN).
+        return rec == null ? 0f : floatParamOr(rec, pname, 0f);
     }
 
     public int getTextureParameteri(int texture, int target, int pname) {
@@ -1504,7 +1507,7 @@ final class DirectGlResourceStore {
 
     public float getTextureParameterf(int texture, int target, int pname) {
         DirectGlRecords.Texture rec = this.textures.get(texture);
-        return rec == null ? 0f : rec.floatParams.getOrDefault(pname, 0f);
+        return rec == null ? 0f : floatParamOr(rec, pname, 0f);
     }
 
     public int getTexLevelParameteri(int target, int level, int pname) {

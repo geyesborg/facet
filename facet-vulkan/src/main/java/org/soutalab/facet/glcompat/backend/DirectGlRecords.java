@@ -76,10 +76,12 @@ final class DirectGlRecords {
          * float map's default return value is NaN instead (constructor
          * below): {@code floatParamOr} tells absence by it, with a
          * {@code containsKey} check on that one answer so a recorded NaN
-         * still answers as recorded. The other readers of the float ledger
-         * ask {@code getOrDefault(pname, 0f)}, whose boxed containsKey + get
-         * never reads the default return value, so their answers do not
-         * move; the sampler record's float ledger keeps the 0f default its
+         * still answers as recorded. Every reader of the float ledger goes
+         * through {@code floatParamOr} for the same reason: fastutil 8's
+         * primitive {@code getOrDefault} dispatch compares the fetched
+         * value to the default return value, and NaN != NaN would answer
+         * an absent pname as a recorded NaN instead of the fallback. The
+         * sampler record's float ledger keeps the 0f default its
          * cross-ledger readers rely on.
          */
         final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap intParams =
