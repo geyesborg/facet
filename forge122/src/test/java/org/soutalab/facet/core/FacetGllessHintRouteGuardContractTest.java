@@ -226,6 +226,38 @@ final class FacetGllessHintRouteGuardContractTest {
         }
     }
 
+    @Test
+    void hintGetClipPlaneRefusesUndefinedPlaneAndNullOut() {
+        DirectGlExecutor.EXECUTOR.getError();
+        try {
+            // A null out pointer converges on the GLSM guard instead of
+            // being dropped: an undefined plane records GL_INVALID_ENUM and
+            // a defined one records GL_INVALID_VALUE.
+            FacetGllessHint.glGetClipPlanePtr(0x3008, 0L);
+            assertEquals(GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "hint glGetClipPlane with an undefined plane and null out"
+                            + " records GL_INVALID_ENUM");
+            FacetGllessHint.glGetClipPlanePtr(0x3000, 0L);
+            assertEquals(0x0501, DirectGlExecutor.EXECUTOR.getError(),
+                    "hint glGetClipPlane with a defined plane and null out"
+                            + " records GL_INVALID_VALUE");
+
+            java.nio.DoubleBuffer out = org.lwjgl.system.MemoryUtil.memAllocDouble(4);
+            try {
+                out.put(9.0).put(8.0).put(7.0).put(6.0).flip();
+                FacetGllessHint.glGetClipPlanePtr(0x2FFF, org.lwjgl.system.MemoryUtil.memAddress(out));
+                assertEquals(GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                        "hint glGetClipPlane with an undefined plane records GL_INVALID_ENUM");
+                assertEquals(9.0, out.get(0), "a refused hint getter writes nothing");
+                assertEquals(6.0, out.get(3), "a refused hint getter writes nothing");
+            } finally {
+                org.lwjgl.system.MemoryUtil.memFree(out);
+            }
+        } finally {
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
+
     private static void retireTexture(int texture) {
         if (texture == 0) {
             return;
