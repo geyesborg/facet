@@ -63,7 +63,7 @@ class ClsScreenFactoryArrayContractTest {
                 {"renders":[],"factories":[
                   {"parent":"builtin/change","change":"1",
                    "to_create":[
-                     {"parent":"builtin/slideshow"},
+                     {"parent":"builtin/panorama"},
                      {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
                       "colour":"0xff00ff00",
                       "position":{"width":"screen_width","height":"screen_height"}}
@@ -91,7 +91,7 @@ class ClsScreenFactoryArrayContractTest {
                     ],"factories":[
                       {"parent":"builtin/change","change":"1","to_create":[]},
                       {"parent":"builtin/change","change":"1",
-                       "to_create":[{"parent":"builtin/slideshow"}]}
+                       "to_create":[{"parent":"builtin/panorama"}]}
                     ]}
                     """);
             BufferedImage frame = frame(load(), 1);
