@@ -719,8 +719,9 @@ public final class ForgeSectionScanner {
                         net.minecraft.world.chunk.storage.ExtendedBlockStorage storage =
                                 (sections != null && sectionIndex >= 0 && sectionIndex < sections.length)
                                         ? sections[sectionIndex] : null;
-                        slice = new ClonedSectionSlice();
+                        slice = cache.acquireSection();
                         if (!captureSectionInto(slice, storage, table)) {
+                            cache.recycleUnusedSection(slice);
                             return false;
                         }
                         slice.table = table;
@@ -786,6 +787,11 @@ public final class ForgeSectionScanner {
     static boolean captureSectionInto(ClonedSectionSlice slice,
             net.minecraft.world.chunk.storage.ExtendedBlockStorage storage,
             ForgeBlockFaceData table) {
+        // A pooled slice (or one reused directly) starts from fresh-instance
+        // fields/arrays; capture always marks it dirty so the next recycle resets
+        // every field it wrote.
+        slice.reset();
+        slice.markDirty();
         if (storage == null) {
             slice.storagePresent = false;
             slice.storageNonEmpty = false;
@@ -832,6 +838,7 @@ public final class ForgeSectionScanner {
                 pStates[p] = null;
                 pIds[p] = 0;
                 pDyn[p] = false;
+                slice.paletteLive[p] = false;
                 continue;
             }
             int slot = (System.identityHashCode(s) * 0x9E3779B9) >>> 24;
@@ -868,6 +875,7 @@ public final class ForgeSectionScanner {
             pStates[0] = Blocks.AIR.getDefaultState();
             pIds[0] = 0;
             pDyn[0] = false;
+            slice.paletteLive[0] = false;
             if (paletteScan == 0) {
                 paletteScan = 1;
             }
@@ -889,24 +897,28 @@ public final class ForgeSectionScanner {
         return true;
     }
 
-    /** Clones a section's sky/block light arrays into the slice (fresh arrays: the live ones keep mutating). */
+    /**
+     * Clones a section's sky/block light arrays into the slice. The live world's
+     * arrays keep mutating, so the data is copied; a pooled slice reuses its own
+     * 2048-byte capacity buffer in place, while an absent source clears the field
+     * to null exactly as a fresh slice would answer.
+     */
     private static void cloneLightArrays(ClonedSectionSlice slice,
             net.minecraft.world.chunk.storage.ExtendedBlockStorage storage) {
+        int lightBytes = ClonedSectionSlice.LIGHT_BYTES;
         net.minecraft.world.chunk.NibbleArray sky = storage.getSkyLight();
         byte[] skySrc = sky == null ? null : sky.getData();
-        if (skySrc != null && skySrc.length >= 2048) {
-            byte[] dst = new byte[2048];
-            System.arraycopy(skySrc, 0, dst, 0, 2048);
-            slice.skyLight = dst;
+        if (skySrc != null && skySrc.length >= lightBytes) {
+            byte[] dst = slice.skyLightBuffer();
+            System.arraycopy(skySrc, 0, dst, 0, lightBytes);
         } else {
             slice.skyLight = null;
         }
         net.minecraft.world.chunk.NibbleArray blk = storage.getBlockLight();
         byte[] blkSrc = blk == null ? null : blk.getData();
-        if (blkSrc != null && blkSrc.length >= 2048) {
-            byte[] dst = new byte[2048];
-            System.arraycopy(blkSrc, 0, dst, 0, 2048);
-            slice.blockLight = dst;
+        if (blkSrc != null && blkSrc.length >= lightBytes) {
+            byte[] dst = slice.blockLightBuffer();
+            System.arraycopy(blkSrc, 0, dst, 0, lightBytes);
         } else {
             slice.blockLight = null;
         }
