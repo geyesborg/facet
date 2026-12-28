@@ -365,11 +365,17 @@ public final class CemAdditiveGeometry {
         renderers.add(new WeakReference<>(renderer));
         addCubes(renderer, program, entry, part, renderer.cubeList);
         boolean replaces = program.replacesVanillaPart(entry);
+        // A part draws its cubeList before its childModels, so a still submodel may
+        // only bake into the cubeList while every submodel before it baked too.
+        // Once an animated submodel sits in childModels, a later still one must stay
+        // a child of its own or it would draw ahead of its authored place.
+        boolean childDrawn = false;
         for (CemPart child : part.submodels()) {
-            if (replaces && still(program, child)) {
+            if (replaces && !childDrawn && still(program, child)) {
                 bake(model, program, entry, child, renderer.cubeList);
             } else {
                 renderer.addChild(buildPart(model, program, entry, child, slots, renderers));
+                childDrawn = true;
             }
         }
         if (renderer.cubeList.isEmpty()) {
