@@ -85,21 +85,23 @@ public final class GLSMBlend {
         if (anyNaN(red, green, blue, alpha)) {
             return;
         }
-        red = clamp01(red);
-        green = clamp01(green);
-        blue = clamp01(blue);
-        alpha = clamp01(alpha);
+        // Final locals, not the parameters: the record lambda above captures
+        // the raw parameters, so they must stay effectively final.
+        final float clampedRed = clamp01(red);
+        final float clampedGreen = clamp01(green);
+        final float clampedBlue = clamp01(blue);
+        final float clampedAlpha = clamp01(alpha);
         final boolean caching = isCachingEnabled();
-        if (bypassCache(caching) || red != ctx().blendState.getBlendColorR() || green != ctx().blendState.getBlendColorG() || blue != ctx().blendState.getBlendColorB() || alpha != ctx().blendState.getBlendColorA()) {
+        if (bypassCache(caching) || clampedRed != ctx().blendState.getBlendColorR() || clampedGreen != ctx().blendState.getBlendColorG() || clampedBlue != ctx().blendState.getBlendColorB() || clampedAlpha != ctx().blendState.getBlendColorA()) {
             beforeUncapturedStateChange();
             if (caching) {
                 mod(ctx().blendState);
-                ctx().blendState.setBlendColorR(red);
-                ctx().blendState.setBlendColorG(green);
-                ctx().blendState.setBlendColorB(blue);
-                ctx().blendState.setBlendColorA(alpha);
+                ctx().blendState.setBlendColorR(clampedRed);
+                ctx().blendState.setBlendColorG(clampedGreen);
+                ctx().blendState.setBlendColorB(clampedBlue);
+                ctx().blendState.setBlendColorA(clampedAlpha);
             }
-            EXECUTOR.blendColor(red, green, blue, alpha);
+            EXECUTOR.blendColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
         }
     }
 
@@ -249,21 +251,21 @@ public final class GLSMBlend {
         if (anyNaN(red, green, blue, alpha)) {
             return;
         }
-        red = clamp01(red);
-        green = clamp01(green);
-        blue = clamp01(blue);
-        alpha = clamp01(alpha);
-        org.soutalab.facet.vulkan.FramebufferClearState.current().clearColor(red, green, blue, alpha);
+        final float clampedRed = clamp01(red);
+        final float clampedGreen = clamp01(green);
+        final float clampedBlue = clamp01(blue);
+        final float clampedAlpha = clamp01(alpha);
+        org.soutalab.facet.vulkan.FramebufferClearState.current().clearColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
         final boolean caching = isCachingEnabled();
-        if (bypassCache(caching) || red != ctx().clearColor.getRed() || green != ctx().clearColor.getGreen() || blue != ctx().clearColor.getBlue() || alpha != ctx().clearColor.getAlpha()) {
+        if (bypassCache(caching) || clampedRed != ctx().clearColor.getRed() || clampedGreen != ctx().clearColor.getGreen() || clampedBlue != ctx().clearColor.getBlue() || clampedAlpha != ctx().clearColor.getAlpha()) {
             if (caching) {
                 mod(ctx().clearColor);
-                ctx().clearColor.setRed(red);
-                ctx().clearColor.setGreen(green);
-                ctx().clearColor.setBlue(blue);
-                ctx().clearColor.setAlpha(alpha);
+                ctx().clearColor.setRed(clampedRed);
+                ctx().clearColor.setGreen(clampedGreen);
+                ctx().clearColor.setBlue(clampedBlue);
+                ctx().clearColor.setAlpha(clampedAlpha);
             }
-            EXECUTOR.clearColor(red, green, blue, alpha);
+            EXECUTOR.clearColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
         }
     }
 
