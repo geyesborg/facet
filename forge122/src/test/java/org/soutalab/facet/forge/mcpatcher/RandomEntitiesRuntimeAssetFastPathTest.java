@@ -201,6 +201,78 @@ class RandomEntitiesRuntimeAssetFastPathTest {
     }
 
     @Test
+    void concurrentReloadNeverPairsTheNewIndexWithTheOldPacksAsset() throws Exception {
+        // install()/clear() clear the caches before publishing the new
+        // index, so a lock-free probe that read the new index can never
+        // obtain the previous pack's varied asset or cached miss. Race
+        // resolvers against alternating installs: zombie is varied only
+        // by the first pack and pig only by the second, so every answer
+        // must be the base texture or that texture's own variant, and
+        // once the final install has returned and the racers have joined,
+        // answers are exactly the final pack's.
+        MobPackScanner.Index zombiePack = zombiePack();
+        MobPackScanner.Index pigPack = pack(
+                "assets/minecraft/mcpatcher/mob/pig/pig_2.png",
+                "assets/minecraft/mcpatcher/mob/pig/pig_3.png");
+        RandomEntitiesRuntime.install(zombiePack);
+        EntityZombie entity = zombie(5);
+        assertSame(PIG, RandomEntitiesRuntime.resolve(entity, PIG),
+                "seed the cached miss the reload must not pair with the pig pack");
+        assertNotEquals(ZOMBIE, RandomEntitiesRuntime.resolve(entity, ZOMBIE),
+                "seed the varied asset the reload must not pair with the pig pack");
+
+        int racers = 4;
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicReference<Throwable> failure =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        Thread[] threads = new Thread[racers];
+        for (int i = 0; i < racers; i++) {
+            EntityZombie racerEntity = zombie(500 + i);
+            threads[i] = new Thread(() -> {
+                try {
+                    start.await();
+                    while (!stop.get()) {
+                        ResourceLocation zombie = RandomEntitiesRuntime.resolve(racerEntity, ZOMBIE);
+                        if (!zombie.equals(ZOMBIE)
+                                && !zombie.getPath().startsWith("textures/entity/zombie/zombie_")) {
+                            throw new AssertionError("zombie answered with " + zombie);
+                        }
+                        ResourceLocation pig = RandomEntitiesRuntime.resolve(racerEntity, PIG);
+                        if (!pig.equals(PIG)
+                                && !pig.getPath().startsWith("textures/entity/pig/pig_")) {
+                            throw new AssertionError("pig answered with " + pig);
+                        }
+                    }
+                } catch (Throwable t) {
+                    failure.compareAndSet(null, t);
+                    stop.set(true);
+                }
+            }, "re-asset-reload-racer-" + i);
+            threads[i].start();
+        }
+        start.countDown();
+        for (int round = 0; round < 200 && failure.get() == null; round++) {
+            RandomEntitiesRuntime.install(round % 2 == 0 ? pigPack : zombiePack);
+        }
+        RandomEntitiesRuntime.install(pigPack);
+        stop.set(true);
+        for (Thread thread : threads) {
+            thread.join(10_000);
+            assertFalse(thread.isAlive(), "racer thread must finish: " + thread.getName());
+        }
+        if (failure.get() != null) {
+            throw new AssertionError("concurrent reload racer failed", failure.get());
+        }
+
+        int seed = RandomEntitySeed.fromEntityId(5);
+        assertSame(ZOMBIE, RandomEntitiesRuntime.resolve(entity, ZOMBIE),
+                "zombie is unvaried in the final pack, no old-pack asset survives");
+        assertEquals(expected(pigPack, PIG, seed), RandomEntitiesRuntime.resolve(entity, PIG),
+                "pig is varied in the final pack, no old-pack cached miss survives");
+    }
+
+    @Test
     void unvariedTextureResolveDoesNotAllocatePerCall() throws IOException {
         java.lang.management.ThreadMXBean threads = java.lang.management.ManagementFactory.getThreadMXBean();
         Assumptions.assumeTrue(threads instanceof com.sun.management.ThreadMXBean,
@@ -289,6 +361,18 @@ class RandomEntitiesRuntimeAssetFastPathTest {
         assertTrue(source.contains("ConcurrentHashMap<ResourceLocation, MobPackScanner.MobAsset> ASSET_CACHE"),
                 "ASSET_CACHE is concurrent so the cached-miss probe needs no lock");
         assertTrue(source.contains("NO_ASSET"), "cached misses are the NO_ASSET sentinel");
+        // Publication order: install()/clear() clear ASSET_CACHE before
+        // assigning mobIndex, so a probe that read the new index can never
+        // pair it with the previous pack's cached asset or cached miss.
+        for (String method : new String[] {"public static void clear()",
+                "public static void install("}) {
+            int at = source.indexOf(method);
+            assertTrue(at >= 0, method + " must exist");
+            int clear = source.indexOf("ASSET_CACHE.clear();", at);
+            int publish = source.indexOf("mobIndex =", at);
+            assertTrue(clear >= 0 && publish > clear,
+                    method + " clears ASSET_CACHE before publishing mobIndex");
+        }
         int resolve = source.indexOf("public static ResourceLocation resolve");
         int probe = source.indexOf("ASSET_CACHE.get(baseTexture)", resolve);
         int lock = source.indexOf("synchronized (LOCK)", resolve);

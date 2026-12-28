@@ -100,19 +100,26 @@ public final class RandomEntitiesRuntime {
 
     public static void clear() {
         synchronized (LOCK) {
-            mobIndex = MobPackScanner.Index.EMPTY;
+            // Clear before publishing the new index: a lock-free probe in
+            // resolve() that reads the new mobIndex must never pair it with
+            // the previous pack's cached asset (or cached miss). A probe
+            // that read the old index is re-checked against mobIndex inside
+            // LOCK before any varied asset is used.
             TEXTURE_CACHE.clear();
             EXTRA_INFO.clear();
             ASSET_CACHE.clear();
+            mobIndex = MobPackScanner.Index.EMPTY;
         }
     }
 
     public static void install(MobPackScanner.Index index) {
         synchronized (LOCK) {
-            mobIndex = index == null ? MobPackScanner.Index.EMPTY : index;
+            // Same publication order as clear(): caches first, index last,
+            // so the new index is only ever visible with empty caches.
             TEXTURE_CACHE.clear();
             EXTRA_INFO.clear();
             ASSET_CACHE.clear();
+            mobIndex = index == null ? MobPackScanner.Index.EMPTY : index;
         }
     }
 
@@ -139,10 +146,13 @@ public final class RandomEntitiesRuntime {
         // does not vary (the common case) returns from this one lock-free
         // probe, without entering LOCK or building any key or path string.
         // Nothing for such a texture is ever put into TEXTURE_CACHE, so
-        // skipping that cache here returns the same value. A probe that
-        // races clear/install either reads the answer that was current
-        // when it probed or, for a varied asset, is re-checked against
-        // the installed index inside LOCK below before any use.
+        // skipping that cache here returns the same value. clear/install
+        // clear the caches before publishing the new index, so a probe
+        // that read the new index can only see answers cached for it; a
+        // probe that read the old index either returns the answer that
+        // was current when it probed (cached miss) or, for a varied
+        // asset, is re-checked against the installed index inside LOCK
+        // below before any use.
         MobPackScanner.MobAsset asset = ASSET_CACHE.get(baseTexture);
         if (asset == NO_ASSET) {
             return baseTexture;
