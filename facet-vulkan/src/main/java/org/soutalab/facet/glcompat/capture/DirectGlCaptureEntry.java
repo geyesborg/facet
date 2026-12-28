@@ -3732,6 +3732,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         DirectGlCaptureQueryRouter.getTexParameter(name, target, paramPname, out);
     }
 
+    /** The DSA tex-parameter query for the transformer's natives: (texture, pname, out). */
+    public static void getTextureParameter(String name, int textureName, int paramPname, long out) {
+        DirectGlCaptureQueryRouter.getTextureParameter(name, textureName, paramPname, out);
+    }
+
     /**
      * R-287 bundle 3 (DESIGN-R287-RESIDUAL-BY-NEON-2026-12-03 §3.4 Rx 2): under
      * {@code GL_ZERO_TO_ONE} a guest that replaces {@code gluPerspective} with

@@ -782,7 +782,7 @@ public final class FacetGllessHint {
             return;
         }
         if (pname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - four components
-            org.soutalab.facet.glcompat.capture.DirectGlCaptureQueryRouter.getTextureParameter(
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.getTextureParameter(
                     floats ? "glGetTextureParameterfv" : "glGetTextureParameteriv", texture, pname, out);
             return;
         }
@@ -800,7 +800,7 @@ public final class FacetGllessHint {
             return;
         }
         if (pname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - four unsigned normalized components
-            org.soutalab.facet.glcompat.capture.DirectGlCaptureQueryRouter.getTextureParameter(
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.getTextureParameter(
                     "glGetTextureParameterIuiv", texture, pname, out);
             return;
         }
