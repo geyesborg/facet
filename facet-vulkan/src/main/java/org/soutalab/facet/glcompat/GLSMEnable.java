@@ -245,11 +245,12 @@ public final class GLSMEnable {
     /**
      * Applies the cached GLSM context-stack writes for one raw capability toggle. This mirrors
      * the state writes of the inline {@link #glEnable}/{@link #glDisable} switches without
-     * display-list recording, exit-capture rejection, or the GLSM wrapper side effects
-     * (deferred handlers, mirroring, HUD overrides). {@code GL_ALPHA_TEST} and
-     * {@code GL_TEXTURE_2D} are deliberately absent: the raw capability door routes them
-     * through {@code GLSMDepthStencilAlpha}/{@code GLSMTextures}, which own their compile
-     * gate and texture-unit routing.
+     * display-list recording, exit-capture rejection, or mirroring. {@code GL_BLEND} still
+     * routes through {@code GLSMBlend.applyRawCapabilityState} to keep the deferred handler,
+     * HUD cache flag, and vanilla blend-change side effects aligned with the wrapper.
+     * {@code GL_ALPHA_TEST} and {@code GL_TEXTURE_2D} are deliberately absent: the raw
+     * capability door routes them through {@code GLSMDepthStencilAlpha}/{@code GLSMTextures},
+     * which own their compile gate and texture-unit routing.
      */
     public static void applyRawCapabilityState(int cap, boolean enabled) {
         if (ClipPlaneBooleanState.isClipPlane(cap)) {
