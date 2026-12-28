@@ -125,17 +125,37 @@ final class MultiTexCoordRefusalErrorContractTest {
     void trackedBoundaryUnitsLandAndUntrackedDefinedUnitStaysSilent() {
         seedCoordinates();
 
-        GLSMCurrentAttribs.glMultiTexCoord2f(GL13.GL_TEXTURE0, 0.25f, 0.75f);
-        GLSMCurrentAttribs.glMultiTexCoord2f(GL13.GL_TEXTURE3, 0.625f, 0.375f);
+        // Distinct from the seeded (0.25, 0.75) / (0.625, 0.375), so these
+        // assertions fail if either valid-target write branch is a no-op.
+        GLSMCurrentAttribs.glMultiTexCoord2f(GL13.GL_TEXTURE0, 0.9f, 0.8f);
+        GLSMCurrentAttribs.glMultiTexCoord2f(GL13.GL_TEXTURE3, 0.7f, 0.6f);
         assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
                 "tracked boundary units record no error");
-        assertCoordinatesStanding("tracked boundaries");
+        assertEquals(0.9f, ShaderManager.getCurrentTexCoord(0).x, "unit 0 s landed");
+        assertEquals(0.8f, ShaderManager.getCurrentTexCoord(0).y, "unit 0 t landed");
+        assertEquals(0.7f, ShaderManager.getCurrentTexCoord(3).x, "unit 3 s landed");
+        assertEquals(0.6f, ShaderManager.getCurrentTexCoord(3).y, "unit 3 t landed");
+        assertEquals(0.5f, ShaderManager.getCurrentTexCoord(2).x,
+                "unit 2 s untouched by boundary writes");
+        assertEquals(0.125f, ShaderManager.getCurrentTexCoord(2).y,
+                "unit 2 t untouched by boundary writes");
+        assertEquals(-1.0f, GLStateManager.ctx().lastBrightnessX,
+                "lightmap x untouched by boundary writes");
+        assertEquals(-2.0f, GLStateManager.ctx().lastBrightnessY,
+                "lightmap y untouched by boundary writes");
 
         if (4 < GLStateManager.MAX_TEXTURE_UNITS) {
             GLSMCurrentAttribs.glMultiTexCoord2f(GL13.GL_TEXTURE0 + 4, 9.0f, 9.0f);
             assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
                     "a defined but untracked unit is not refused as undefined");
-            assertCoordinatesStanding("untracked defined unit");
+            assertEquals(0.9f, ShaderManager.getCurrentTexCoord(0).x,
+                    "untracked defined unit leaves unit 0 s standing");
+            assertEquals(0.8f, ShaderManager.getCurrentTexCoord(0).y,
+                    "untracked defined unit leaves unit 0 t standing");
+            assertEquals(0.7f, ShaderManager.getCurrentTexCoord(3).x,
+                    "untracked defined unit leaves unit 3 s standing");
+            assertEquals(0.6f, ShaderManager.getCurrentTexCoord(3).y,
+                    "untracked defined unit leaves unit 3 t standing");
         }
     }
 
