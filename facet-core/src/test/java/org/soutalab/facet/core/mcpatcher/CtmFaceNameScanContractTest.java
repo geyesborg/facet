@@ -99,4 +99,22 @@ class CtmFaceNameScanContractTest {
         assertTrue(CtmResolver.faceMatches(ruleWithFaces("west"), "west"));
     }
 
+    @Test
+    void foldableTokenAgainstItselfKeepsTheLowerCasedRuling() {
+        // The token folds; the queried face name does not. An exact
+        // shortcut ahead of the fold would flip every false below.
+        assertFalse(CtmResolver.faceMatches(ruleWithFaces("NORTH"), "NORTH"));
+        assertFalse(CtmResolver.faceMatches(ruleWithFaces("SIDES"), "SIDES"));
+        assertFalse(CtmResolver.faceMatches(ruleWithFaces("TOP"), "TOP"));
+        assertFalse(CtmResolver.faceMatches(ruleWithFaces("BOTTOM"), "BOTTOM"));
+        assertFalse(CtmResolver.faceMatches(ruleWithFaces("\u0130"), "\u0130"));
+        assertFalse(CtmResolver.faceMatches(ruleWithFaces("\u212a"), "\u212a"));
+        assertFalse(CtmResolver.faceMatches(ruleWithFaces("\u00c9"), "\u00c9"));
+        // The group name still matches any face, and a token whose
+        // fold is itself still matches itself through the fold.
+        assertTrue(CtmResolver.faceMatches(ruleWithFaces("ALL"), "ALL"));
+        assertTrue(CtmResolver.faceMatches(ruleWithFaces("\u00e9"), "\u00e9"));
+        assertTrue(CtmResolver.faceMatches(ruleWithFaces("north\u00e9"), "north\u00e9"));
+    }
+
 }
