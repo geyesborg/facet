@@ -203,6 +203,48 @@ class CemReplacedPartContractTest {
         assertNull(custom.childModels);
     }
 
+    /**
+     * A part draws its cubeList before its childModels, so baking a still
+     * submodel that follows an animated one would draw it ahead of its
+     * authored place. It stays a child of its own instead; a still submodel
+     * ahead of every animated one still bakes, as the brim above does.
+     */
+    @Test
+    void aStillSubmodelAfterAnAnimatedOneKeepsItsAuthoredDrawOrder() {
+        String box = "\"boxes\": [ { \"coordinates\": [0, 0, 0, 2, 2, 2],"
+                + " \"textureOffset\": [0, 0] } ]";
+        String animated = "{ \"id\": \"first\", " + box + " }";
+        String still = "{ \"id\": \"second\", " + box + " }";
+
+        ModelVillager model = new ModelVillager(0.0f);
+        ModelRenderer head = part(parts(model, "villager"), "head");
+        attach(model, "villager", """
+                { "models": [ { "part": "head", "id": "new_head",
+                    "animations": [ { "this.ry": "age", "first.ry": "age" } ], %1$s,
+                    "submodels": [ %2$s, %3$s ] } ] }
+                """.formatted(box, animated, still));
+        ModelRenderer custom = head.childModels.get(1);
+        assertEquals(1, custom.cubeList.size(),
+                "only the head's own cube bakes; the still piece must not jump the queue");
+        assertEquals(List.of("first", "second"),
+                custom.childModels.stream().map(child -> child.boxName).toList(),
+                "authored submodel order is the draw order");
+
+        CemAdditiveGeometry.invalidateAll();
+        ModelVillager reversed = new ModelVillager(0.0f);
+        ModelRenderer reversedHead = part(parts(reversed, "villager"), "head");
+        attach(reversed, "villager", """
+                { "models": [ { "part": "head", "id": "new_head",
+                    "animations": [ { "this.ry": "age", "first.ry": "age" } ], %1$s,
+                    "submodels": [ %2$s, %3$s ] } ] }
+                """.formatted(box, still, animated));
+        ModelRenderer reversedCustom = reversedHead.childModels.get(1);
+        assertEquals(2, reversedCustom.cubeList.size(),
+                "a still piece ahead of the animated one still bakes into the head piece");
+        assertEquals(List.of("first"),
+                reversedCustom.childModels.stream().map(child -> child.boxName).toList());
+    }
+
     /** x turn, y turn, z turn, then shift: a corner lands where nested renderers would put it. */
     @Test
     void stillPiecesLandWhereTheirPartsWouldHavePutThem() throws Exception {
