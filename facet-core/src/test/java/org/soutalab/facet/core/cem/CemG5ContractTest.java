@@ -628,23 +628,23 @@ class CemG5ContractTest {
     }
 
     @Test
-    void customGeometryIsReportedIncludingInASubmodel() {
+    void customGeometryOnItsOwnSheetIsReportedIncludingInASubmodel() {
         String direct = """
-                { "models": [ { "part": "head", "id": "hat",
+                { "models": [ { "part": "head", "id": "hat", "texture": "own",
                     "boxes": [ { "coordinates": [0, 0, 0, 2, 2, 2], "textureOffset": [0, 0] } ] } ] }
                 """;
         List<String> reasons = CemModelParser.parse("direct", direct).unsupportedFeatures();
-        assertEquals(1, reasons.size());
+        assertEquals(2, reasons.size(), "the geometry and its sheet");
         assertTrue(reasons.get(0).startsWith("custom geometry is never drawn"), reasons.get(0));
         assertTrue(reasons.get(0).contains("hat"), reasons.get(0));
 
         String nested = """
                 { "models": [ { "part": "body", "id": "root",
-                    "submodels": [ { "id": "deep",
+                    "submodels": [ { "id": "deep", "texture": "own",
                         "boxes": [ { "coordinates": [0, 0, 0, 1, 1, 1], "textureOffset": [0, 0] } ] } ] } ] }
                 """;
         List<String> nestedReasons = CemModelParser.parse("nested", nested).unsupportedFeatures();
-        assertEquals(1, nestedReasons.size());
+        assertEquals(2, nestedReasons.size());
         assertTrue(nestedReasons.get(0).contains("deep"), nestedReasons.get(0));
         assertFalse(nestedReasons.get(0).contains("root"), "an empty parent is not geometry");
     }

@@ -25,15 +25,16 @@ import org.soutalab.facet.core.cem.CemVariableType;
  * ({@link CemAdapterRegistry}) and a loaded {@link CemProgram}, the program is evaluated once
  * for this frame and the resulting per-part variables are written onto the vanilla
  * {@link ModelRenderer}s (rotation point = {@code tx/ty/tz}, offset = {@code ox/oy/oz},
- * angles = {@code rx/ry/rz}), replacing the vanilla pose for the covered parts.
+ * angles = {@code rx/ry/rz}). Only variables the program animates are written; the rest
+ * of a part's pose stays the model's own.
  *
  * <p>State is strictly per entity instance (a {@link WeakHashMap} keyed by the entity, with the
  * entry's weak entity reference guarding against entity-id recycling, recreated when the loaded
  * program instance changes) — no global evaluation state is shared between entities, per the
- * PR #635 "no global state" rule. Additive custom geometry on {@code attach=true} parts is
- * drawn by {@link CemAdditiveGeometry} under the root sheet this seat's entity-texture
- * companion binds; {@code attach=false} replacement and per-part sheets stay named
- * unsupported until phase 2 (issue #2767).</p>
+ * PR #635 "no global state" rule. Custom geometry, added to a vanilla part
+ * ({@code attach=true}) or standing in for it ({@code attach=false}), is drawn by
+ * {@link CemAdditiveGeometry} under the root sheet this seat's entity-texture companion
+ * binds; per-part sheets stay named unsupported (issue #2767).</p>
  */
 public final class CemRenderRuntime {
 
@@ -58,11 +59,17 @@ public final class CemRenderRuntime {
     private static final Map<CemProgram, ResourceLocation> SHEET_CACHE = new WeakHashMap<>();
 
     /** Bit per pose field written by CEM, in the order the fields are restored below. */
-    private static final int MASK_ROTATION_POINT = 0b000000111;
-    private static final int MASK_OFFSET = 0b000111000;
-    private static final int MASK_ANGLE = 0b111000000;
-    private static final int MASK_POSE = MASK_ROTATION_POINT | MASK_ANGLE;
-    private static final int MASK_ALL = MASK_POSE | MASK_OFFSET;
+    private static final int MASK_ROTATION_POINT_X = 0b000000001;
+    private static final int MASK_ROTATION_POINT_Y = 0b000000010;
+    private static final int MASK_ROTATION_POINT_Z = 0b000000100;
+    private static final int MASK_OFFSET_X = 0b000001000;
+    private static final int MASK_OFFSET_Y = 0b000010000;
+    private static final int MASK_OFFSET_Z = 0b000100000;
+    private static final int MASK_ANGLE_X = 0b001000000;
+    private static final int MASK_ANGLE_Y = 0b010000000;
+    private static final int MASK_ANGLE_Z = 0b100000000;
+    private static final int MASK_POSE = MASK_ROTATION_POINT_X | MASK_ROTATION_POINT_Y
+            | MASK_ROTATION_POINT_Z | MASK_ANGLE_X | MASK_ANGLE_Y | MASK_ANGLE_Z;
 
     /**
      * Captured pre-CEM values of the nine transform fields for every renderer CEM has written,
@@ -98,8 +105,8 @@ public final class CemRenderRuntime {
             float rotateAngleX, float rotateAngleY, float rotateAngleZ,
             int writtenMask) {
         /**
-         * Adds {@code mask}'s newly written field groups, snapshotting their current values
-         * from {@code renderer} at the moment CEM first writes them. Groups already in the
+         * Adds {@code mask}'s newly written fields, snapshotting their current values
+         * from {@code renderer} at the moment CEM first writes them. Fields already in the
          * mask keep their originally captured values.
          */
         Baseline withWrittenFields(ModelRenderer renderer, int mask) {
@@ -107,19 +114,19 @@ public final class CemRenderRuntime {
             if (added == 0) {
                 return this;
             }
-            boolean rotationPoint = (added & MASK_ROTATION_POINT) != 0;
-            boolean offset = (added & MASK_OFFSET) != 0;
-            boolean angle = (added & MASK_ANGLE) != 0;
             return new Baseline(
-                    rotationPoint ? renderer.rotationPointX : rotationPointX,
-                    rotationPoint ? renderer.rotationPointY : rotationPointY,
-                    rotationPoint ? renderer.rotationPointZ : rotationPointZ,
-                    offset ? renderer.offsetX : offsetX,
-                    offset ? renderer.offsetY : offsetY,
-                    offset ? renderer.offsetZ : offsetZ,
-                    angle ? renderer.rotateAngleX : rotateAngleX,
-                    angle ? renderer.rotateAngleY : rotateAngleY,
-                    angle ? renderer.rotateAngleZ : rotateAngleZ,
+                    (added & MASK_ROTATION_POINT_X) != 0
+                            ? renderer.rotationPointX : rotationPointX,
+                    (added & MASK_ROTATION_POINT_Y) != 0
+                            ? renderer.rotationPointY : rotationPointY,
+                    (added & MASK_ROTATION_POINT_Z) != 0
+                            ? renderer.rotationPointZ : rotationPointZ,
+                    (added & MASK_OFFSET_X) != 0 ? renderer.offsetX : offsetX,
+                    (added & MASK_OFFSET_Y) != 0 ? renderer.offsetY : offsetY,
+                    (added & MASK_OFFSET_Z) != 0 ? renderer.offsetZ : offsetZ,
+                    (added & MASK_ANGLE_X) != 0 ? renderer.rotateAngleX : rotateAngleX,
+                    (added & MASK_ANGLE_Y) != 0 ? renderer.rotateAngleY : rotateAngleY,
+                    (added & MASK_ANGLE_Z) != 0 ? renderer.rotateAngleZ : rotateAngleZ,
                     writtenMask | mask);
         }
     }
@@ -200,21 +207,66 @@ public final class CemRenderRuntime {
 
     private static void applyBaseline(ModelRenderer renderer, Baseline baseline) {
         int mask = baseline.writtenMask();
-        if ((mask & MASK_ROTATION_POINT) != 0) {
+        if ((mask & MASK_ROTATION_POINT_X) != 0) {
             renderer.rotationPointX = baseline.rotationPointX();
+        }
+        if ((mask & MASK_ROTATION_POINT_Y) != 0) {
             renderer.rotationPointY = baseline.rotationPointY();
+        }
+        if ((mask & MASK_ROTATION_POINT_Z) != 0) {
             renderer.rotationPointZ = baseline.rotationPointZ();
         }
-        if ((mask & MASK_OFFSET) != 0) {
+        if ((mask & MASK_OFFSET_X) != 0) {
             renderer.offsetX = baseline.offsetX();
+        }
+        if ((mask & MASK_OFFSET_Y) != 0) {
             renderer.offsetY = baseline.offsetY();
+        }
+        if ((mask & MASK_OFFSET_Z) != 0) {
             renderer.offsetZ = baseline.offsetZ();
         }
-        if ((mask & MASK_ANGLE) != 0) {
+        if ((mask & MASK_ANGLE_X) != 0) {
             renderer.rotateAngleX = baseline.rotateAngleX();
+        }
+        if ((mask & MASK_ANGLE_Y) != 0) {
             renderer.rotateAngleY = baseline.rotateAngleY();
+        }
+        if ((mask & MASK_ANGLE_Z) != 0) {
             renderer.rotateAngleZ = baseline.rotateAngleZ();
         }
+    }
+
+    /** The pose fields {@code program} actually writes on part {@code index}. */
+    private static int writtenMask(CemProgram program, int index) {
+        int mask = 0;
+        if (program.animates(index, CemVariableType.TX)) {
+            mask |= MASK_ROTATION_POINT_X;
+        }
+        if (program.animates(index, CemVariableType.TY)) {
+            mask |= MASK_ROTATION_POINT_Y;
+        }
+        if (program.animates(index, CemVariableType.TZ)) {
+            mask |= MASK_ROTATION_POINT_Z;
+        }
+        if (program.animates(index, CemVariableType.OX)) {
+            mask |= MASK_OFFSET_X;
+        }
+        if (program.animates(index, CemVariableType.OY)) {
+            mask |= MASK_OFFSET_Y;
+        }
+        if (program.animates(index, CemVariableType.OZ)) {
+            mask |= MASK_OFFSET_Z;
+        }
+        if (program.animates(index, CemVariableType.RX)) {
+            mask |= MASK_ANGLE_X;
+        }
+        if (program.animates(index, CemVariableType.RY)) {
+            mask |= MASK_ANGLE_Y;
+        }
+        if (program.animates(index, CemVariableType.RZ)) {
+            mask |= MASK_ANGLE_Z;
+        }
+        return mask;
     }
 
     private static void restoreBaseline(ModelRenderer renderer) {
@@ -505,17 +557,43 @@ public final class CemRenderRuntime {
             if (renderer == null) {
                 continue;
             }
-            snapshotBaseline(renderer, MASK_ALL);
+            // Only the variables an animation writes belong to the program. The slot table
+            // starts every vanilla part at zero, so copying the rest would pull a part the
+            // pack merely names (a quadruped's head, say) off its own rotation point.
             int i = slot.index();
-            renderer.rotationPointX = state.get(i, CemVariableType.TX);
-            renderer.rotationPointY = state.get(i, CemVariableType.TY);
-            renderer.rotationPointZ = state.get(i, CemVariableType.TZ);
-            renderer.offsetX = state.get(i, CemVariableType.OX);
-            renderer.offsetY = state.get(i, CemVariableType.OY);
-            renderer.offsetZ = state.get(i, CemVariableType.OZ);
-            renderer.rotateAngleX = state.get(i, CemVariableType.RX);
-            renderer.rotateAngleY = state.get(i, CemVariableType.RY);
-            renderer.rotateAngleZ = state.get(i, CemVariableType.RZ);
+            if (!program.animates(i)) {
+                continue;
+            }
+            // Snapshot only the fields this program writes: restoring the rest would
+            // revert edits CEM never made (the sx/sy/sz scale is never written either).
+            snapshotBaseline(renderer, writtenMask(program, i));
+            if (program.animates(i, CemVariableType.TX)) {
+                renderer.rotationPointX = state.get(i, CemVariableType.TX);
+            }
+            if (program.animates(i, CemVariableType.TY)) {
+                renderer.rotationPointY = state.get(i, CemVariableType.TY);
+            }
+            if (program.animates(i, CemVariableType.TZ)) {
+                renderer.rotationPointZ = state.get(i, CemVariableType.TZ);
+            }
+            if (program.animates(i, CemVariableType.OX)) {
+                renderer.offsetX = state.get(i, CemVariableType.OX);
+            }
+            if (program.animates(i, CemVariableType.OY)) {
+                renderer.offsetY = state.get(i, CemVariableType.OY);
+            }
+            if (program.animates(i, CemVariableType.OZ)) {
+                renderer.offsetZ = state.get(i, CemVariableType.OZ);
+            }
+            if (program.animates(i, CemVariableType.RX)) {
+                renderer.rotateAngleX = state.get(i, CemVariableType.RX);
+            }
+            if (program.animates(i, CemVariableType.RY)) {
+                renderer.rotateAngleY = state.get(i, CemVariableType.RY);
+            }
+            if (program.animates(i, CemVariableType.RZ)) {
+                renderer.rotateAngleZ = state.get(i, CemVariableType.RZ);
+            }
         }
         CemAdditiveGeometry.ensureAttached(model, program, parts);
         CemAdditiveGeometry.applyTransforms(model, program, state);

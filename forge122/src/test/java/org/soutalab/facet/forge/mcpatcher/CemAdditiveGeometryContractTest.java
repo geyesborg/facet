@@ -100,20 +100,9 @@ class CemAdditiveGeometryContractTest {
     }
 
     @Test
-    void attachFalseAndOwnTextureGeometryAreNeverAttached() {
-        String replace = """
-                { "models": [ { "part": "head", "id": "hat", "attach": false,
-                      "boxes": [ { "coordinates": [0, 0, 0, 2, 2, 2],
-                                   "textureOffset": [0, 0] } ] } ] }
-                """;
+    void ownTextureGeometryIsNeverAttached() {
         ModelZombie model = new ModelZombie();
         int before = childCount(model.bipedHead);
-        CemAdditiveGeometry.ensureAttached(model, CemModelParser.parse("zombie", replace),
-                parts(model));
-        assertEquals(0, CemAdditiveGeometry.attachedRootCount(model));
-        assertEquals(before, childCount(model.bipedHead),
-                "attach=false is not drawn additively on top of the vanilla part");
-
         String ownSheet = """
                 { "texture": "root_sheet",
                   "models": [ { "part": "head", "id": "hat", "attach": true,
