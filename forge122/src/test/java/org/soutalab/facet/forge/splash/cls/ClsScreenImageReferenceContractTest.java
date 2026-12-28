@@ -133,7 +133,7 @@ class ClsScreenImageReferenceContractTest {
         write("resources/customloadingscreen/image/chain.json", "\"broken2\"");
         write("resources/customloadingscreen/image/broken2.json", "{");
         write("resources/customloadingscreen/image/slides.json",
-                "{\"parent\":\"builtin/slideshow\"}");
+                "{\"parent\":\"builtin/panorama\"}");
         root("""
                 {"renders":[
                   {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
