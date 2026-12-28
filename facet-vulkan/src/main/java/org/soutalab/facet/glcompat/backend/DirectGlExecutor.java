@@ -1007,6 +1007,10 @@ public final class DirectGlExecutor {
         return this.runtime.resourceStore.isBufferDeletePending(buffer);
     }
 
+    public void reclaimDeletedBufferName(int buffer) {
+        this.runtime.resourceStore.reclaimDeletedBuffer(buffer);
+    }
+
     public void bindBufferBase(int target, int index, int buffer) {
         this.runtime.resourceStore.bindBufferBase(target, index, buffer);
     }

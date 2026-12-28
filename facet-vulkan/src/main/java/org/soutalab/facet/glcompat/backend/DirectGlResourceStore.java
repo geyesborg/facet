@@ -2053,6 +2053,14 @@ final class DirectGlResourceStore {
         return rec != null && rec.deletePending;
     }
 
+    /** A newly generated GL buffer name is a fresh object, not a stale deferred-delete record. */
+    void reclaimDeletedBuffer(int buffer) {
+        DirectGlRecords.Buffer rec = this.buffers.get(buffer);
+        if (rec != null && rec.deletePending) {
+            this.buffers.remove(buffer);
+        }
+    }
+
     public void bindBuffer(int target, int buffer) {
         buffer = effectiveBuffer(buffer);
         if (buffer == 0) {

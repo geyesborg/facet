@@ -3301,9 +3301,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return id;
             }
             int scalar = RenderObjectIds.reserve(range);
+            GlsmNameLedger.NameKind kind = GlsmNameLedger.kindForGenerateName(fn.name);
             for (int i = 0; i < range; i++) {
-                GlsmNameLedger.current().addName(scalar + i,
-                        GlsmNameLedger.kindForGenerateName(fn.name));
+                if (kind == GlsmNameLedger.NameKind.BUFFER) {
+                    DirectGlExecutor.EXECUTOR.reclaimDeletedBufferName(scalar + i);
+                }
+                GlsmNameLedger.current().addName(scalar + i, kind);
             }
             return scalar;
         }
@@ -3333,6 +3336,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         GlsmNameLedger.NameKind kind = GlsmNameLedger.kindForGenerateName(fn.name);
         for (int i = 0; i < n; i++) {
             int name = RenderObjectIds.reserve(1);
+            if (kind == GlsmNameLedger.NameKind.BUFFER) {
+                DirectGlExecutor.EXECUTOR.reclaimDeletedBufferName(name);
+            }
             GlsmNameLedger.current().addName(name, kind);
             MemoryUtil.memPutInt(out + (long) i * 4L, name);
         }
