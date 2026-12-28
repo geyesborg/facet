@@ -368,6 +368,7 @@ public class RenderSystem {
     }
 
     public static void vertexAttrib4f(int index, float v0, float v1, float v2, float v3) {
+        if (GLSMCurrentAttribs.refuseVertexAttribIndex(index)) return;
         guarded(() -> EXECUTOR.vertexAttrib4f(index, v0, v1, v2, v3));
     }
 
