@@ -245,6 +245,20 @@ class BakeCensusAccumulationContractTest {
                 "a fresh table's final latch is unarmed: " + freshPrinted);
     }
 
+    /** Final line reports distinct encountered states, not re-populations after eviction. */
+    @Test
+    void finalDumpPopulationCountCountsDistinctStatesAcrossRepopulation() throws Exception {
+        ForgeBlockFaceData data = table(Blocks.STONE.getDefaultState());
+        data.populateRow(0);
+        Object populated = field(data, "rowPopulated");
+        ((java.util.concurrent.atomic.AtomicIntegerArray) populated).set(0, 0);
+        data.populateRow(0);
+
+        String printed = captureStdout(data::printFinalBakeCensus);
+        assertTrue(printed.contains("populatedRowsCount=1"),
+                "final census must count distinct encountered states, not re-populations: " + printed);
+    }
+
     /** After the final line is latched, a late row population must not emit a plain census reprint. */
     @Test
     void lateRowPopulationAfterFinalDumpEmitsNoPlainCensusLine() throws Exception {

@@ -200,6 +200,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     // re-populated, but its quads must count toward the census only once.
     private long bakeCensusTotalQuads;
     private long bakeCensusDuplicateQuads;
+    private long bakeCensusEncounteredStates;
     private final boolean[] bakeCensusCounted;
     private long bakeCensusLastPrintedPopulatedRows;
     /** Whether the end-of-run final census has printed for this table's current world lifecycle. */
@@ -1222,6 +1223,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // total past the number of distinct quads that exist.
         if (!bakeCensusCounted[id]) {
             bakeCensusCounted[id] = true;
+            bakeCensusEncounteredStates++;
             bakeCensusTotalQuads += quadCount;
             bakeCensusDuplicateQuads += duplicateCount;
         }
@@ -1368,7 +1370,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * reprint lines stay byte-identical.
      */
     public String bakeCensusFinalLine() {
-        return bakeCensusLine() + " populatedRowsCount=" + populatedRowsCount
+        return bakeCensusLine() + " populatedRowsCount=" + bakeCensusEncounteredStates
                 + " populationBasis=encounteredStates";
     }
 
