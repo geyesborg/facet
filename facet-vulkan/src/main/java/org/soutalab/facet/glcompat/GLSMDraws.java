@@ -390,11 +390,29 @@ public final class GLSMDraws {
 
     public static int glGenLists(int range) {
         rejectExitCapture();
+        // GL_INVALID_VALUE if range is negative; a range of zero generates
+        // nothing and returns 0 with no error. Neither moves the allocator.
+        if (range < 0) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return 0;
+        }
+        if (range == 0) {
+            return 0;
+        }
         return displayListIdAllocator.allocRange(range);
     }
 
     public static void glDeleteLists(int list, int range) {
         rejectExitCapture();
+        // GL_INVALID_VALUE if range is negative, and no list is deleted; a
+        // range of zero deletes nothing with no error.
+        if (range < 0) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
+        if (range == 0) {
+            return;
+        }
         DisplayListManager.glDeleteLists(list, range);
     }
 
