@@ -4,8 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Field;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
+import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,6 +41,7 @@ final class DsaZeroVaobjRefusalContractTest {
     // Id no other test in this module compiles, so the shared static cache cannot collide.
     private static final int LIST_ID = 780262;
 
+    private final ExecutorAttribs savedExecutorAttribs = ExecutorAttribs.snapshot();
     private final boolean savedBypassCache = GLStateManager.BYPASS_CACHE;
     private final boolean savedEnabled15 = GLStateManager.ctx().vaos.isAttribEnabled(15);
 
@@ -67,7 +70,16 @@ final class DsaZeroVaobjRefusalContractTest {
         GLStateManager.BYPASS_CACHE = savedBypassCache;
         if (savedEnabled15) GLSMVertexInput.glEnableVertexAttribArray(15);
         else GLSMVertexInput.glDisableVertexAttribArray(15);
-        DirectGlExecutor.EXECUTOR.getError();
+        // After the GLSM restore above, whose seat (and the valid-bound-VAO
+        // test) also writes executor records: put the executor's attrib
+        // record at location 15 back exactly as captured (removing any this
+        // test created), so cleanup does not leave a phantom disabled
+        // attrib behind on the bound VAO.
+        try {
+            savedExecutorAttribs.restore();
+        } finally {
+            DirectGlExecutor.EXECUTOR.getError();
+        }
     }
 
     private void assertRefused(String spelling) {
@@ -202,5 +214,104 @@ final class DsaZeroVaobjRefusalContractTest {
         assertNoError("glDisableVertexArrayAttrib on the bound VAO");
         assertFalse(GLStateManager.ctx().vaos.isAttribEnabled(15),
                 "disabling location 15 through the DSA spelling lands");
+    }
+
+    /**
+     * Snapshot of the executor's bound-VAO attrib record at location 15,
+     * taken by reflection because the records are package-private to the
+     * backend. The valid-bound-VAO test and cleanup write this record (the
+     * enable seat re-points, then enables/disables through the executor),
+     * so cleanup restores every field exactly and removes a record this
+     * test created where none stood before. Mirrors the sibling
+     * VertexAttribArrayIndexRefusalContractTest snapshot, scoped to the
+     * location touched. The assembler's attribsVersion is left bumped: it
+     * only keys a resolved-layout cache, and a bump invalidates rather
+     * than stale-serves.
+     */
+    private static final class ExecutorAttribs {
+        private static final String[] FIELDS = {
+            "enabled", "integer", "buffer", "size", "type", "normalized",
+            "stride", "offset", "divisor", "bindingIndex"
+        };
+        private static final int[] LOCATIONS = {15};
+
+        private final Map<Integer, Object> vertexArrays;
+        private final int boundVertexArray;
+        private final Object[][] values;
+
+        private ExecutorAttribs(Map<Integer, Object> vertexArrays, int boundVertexArray,
+                                Object[][] values) {
+            this.vertexArrays = vertexArrays;
+            this.boundVertexArray = boundVertexArray;
+            this.values = values;
+        }
+
+        @SuppressWarnings("unchecked")
+        static ExecutorAttribs snapshot() {
+            try {
+                final Object runtime = field(DirectGlExecutor.EXECUTOR, "runtime");
+                final Object assembler = field(runtime, "drawAssembler");
+                final int bound = (Integer) field(assembler, "boundVertexArray");
+                final Map<Integer, Object> vertexArrays =
+                        (Map<Integer, Object>) field(assembler, "vertexArrays");
+                final Object vao = vertexArrays.get(bound);
+                final Map<Integer, Object> attribs = vao == null ? null
+                        : (Map<Integer, Object>) field(vao, "attribs");
+                final Object[][] values = new Object[LOCATIONS.length][];
+                for (int i = 0; i < LOCATIONS.length; i++) {
+                    final Object attrib = attribs == null ? null : attribs.get(LOCATIONS[i]);
+                    if (attrib != null) {
+                        values[i] = new Object[FIELDS.length];
+                        for (int f = 0; f < FIELDS.length; f++) {
+                            values[i][f] = field(attrib, FIELDS[f]);
+                        }
+                    }
+                }
+                return new ExecutorAttribs(vertexArrays, bound, values);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("could not snapshot executor attrib records", e);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        void restore() {
+            try {
+                // Re-resolve: the bound VAO's record may not have existed
+                // at snapshot time and been created by the test's writes.
+                final Object vao = vertexArrays.get(boundVertexArray);
+                final Map<Integer, Object> attribs = vao == null ? null
+                        : (Map<Integer, Object>) field(vao, "attribs");
+                for (int i = 0; i < LOCATIONS.length; i++) {
+                    if (values[i] == null) {
+                        // No record stood here before; remove any the test made.
+                        if (attribs != null) attribs.remove(LOCATIONS[i]);
+                        continue;
+                    }
+                    final Object attrib = attribs.get(LOCATIONS[i]);
+                    if (attrib == null) {
+                        throw new AssertionError(
+                                "executor attrib record at location " + LOCATIONS[i] + " vanished");
+                    }
+                    for (int f = 0; f < FIELDS.length; f++) {
+                        setField(attrib, FIELDS[f], values[i][f]);
+                    }
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("could not restore executor attrib records", e);
+            }
+        }
+
+        private static Object field(Object target, String name) throws ReflectiveOperationException {
+            final Field field = target.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(target);
+        }
+
+        private static void setField(Object target, String name, Object value)
+                throws ReflectiveOperationException {
+            final Field field = target.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            field.set(target, value);
+        }
     }
 }
