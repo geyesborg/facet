@@ -781,12 +781,31 @@ public final class FacetGllessHint {
         if (out == 0L) {
             return;
         }
+        if (pname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - four components
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureQueryRouter.getTextureParameter(
+                    floats ? "glGetTextureParameterfv" : "glGetTextureParameteriv", texture, pname, out);
+            return;
+        }
         int value = org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.textureParameterValue(texture, pname);
         if (floats) {
             org.lwjgl.system.MemoryUtil.memPutFloat(out, value);
         } else {
             org.lwjgl.system.MemoryUtil.memPutInt(out, value);
         }
+    }
+
+    /** Raw {@code glGetTextureParameterIuiv}: unsigned normalized border-color readback. */
+    public static void glGetTextureParameterIuivNamed(int texture, int pname, long out) {
+        if (out == 0L) {
+            return;
+        }
+        if (pname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - four unsigned normalized components
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureQueryRouter.getTextureParameter(
+                    "glGetTextureParameterIuiv", texture, pname, out);
+            return;
+        }
+        org.lwjgl.system.MemoryUtil.memPutInt(out,
+                org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.textureParameterValue(texture, pname));
     }
 
     /** Raw {@code glGetTextureLevelParameteriv/i64v}: the named level extent. */
@@ -4040,9 +4059,6 @@ public final class FacetGllessHint {
     }
 
     public static void glDepthMask(boolean mask) {
-        var backend = org.soutalab.facet.vulkan.FacetBackends.current();
-        if (backend != null) backend.setDepthMask(mask);
-        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.noteDepthMask(mask);
         org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glDepthMask(mask);
     }
 

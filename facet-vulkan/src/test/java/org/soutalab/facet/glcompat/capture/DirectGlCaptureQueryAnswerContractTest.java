@@ -171,6 +171,36 @@ final class DirectGlCaptureQueryAnswerContractTest {
             assertEquals(0, MemoryUtil.memGetInt(address + 8L));
             assertEquals(0xFFFFFFFF, MemoryUtil.memGetInt(address + 12L));
 
+            int namedTexture = 616163;
+            MemoryUtil.memPutFloat(address, 0.25f);
+            MemoryUtil.memPutFloat(address + 4L, 0.5f);
+            MemoryUtil.memPutFloat(address + 8L, 0.75f);
+            MemoryUtil.memPutFloat(address + 12L, 1.0f);
+            dispatch("glTextureParameterfv", namedTexture, GL_TEXTURE_BORDER_COLOR, address);
+            for (int i = 0; i < 4; i++) {
+                MemoryUtil.memPutFloat(address + (long) i * 4L, -777.0f);
+            }
+            dispatch("glGetTextureParameterfv", namedTexture, GL_TEXTURE_BORDER_COLOR, address);
+            assertEquals(0.25f, MemoryUtil.memGetFloat(address));
+            assertEquals(0.5f, MemoryUtil.memGetFloat(address + 4L));
+            assertEquals(0.75f, MemoryUtil.memGetFloat(address + 8L));
+            assertEquals(1.0f, MemoryUtil.memGetFloat(address + 12L));
+
+            MemoryUtil.memPutInt(address, 0);
+            MemoryUtil.memPutInt(address + 4L, 0xFFFFFFFF);
+            MemoryUtil.memPutInt(address + 8L, 0);
+            MemoryUtil.memPutInt(address + 12L, 0xFFFFFFFF);
+            dispatch("glTextureParameterIuiv", namedTexture, GL_TEXTURE_BORDER_COLOR, address);
+            for (int i = 0; i < 4; i++) {
+                MemoryUtil.memPutInt(address + (long) i * 4L, -777);
+            }
+            dispatch("glGetTextureParameterIuiv", namedTexture, GL_TEXTURE_BORDER_COLOR, address);
+            assertEquals(0, MemoryUtil.memGetInt(address));
+            assertEquals(0xFFFFFFFF, MemoryUtil.memGetInt(address + 4L));
+            assertEquals(0, MemoryUtil.memGetInt(address + 8L));
+            assertEquals(0xFFFFFFFF, MemoryUtil.memGetInt(address + 12L));
+            VulkanTextureRegistry.captureStore().parameters().forget(namedTexture);
+
             MemoryUtil.memPutFloat(address, -777.0f);
             DirectGlCaptureEntry.getTexParameter(
                     "glGetTexParameterfv", GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, address);

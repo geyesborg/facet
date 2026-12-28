@@ -189,6 +189,18 @@ final class DirectGlCaptureQueryRouter {
             int bound = NativeTextureBindings.current().boundTexture(target);
             textureName = bound < 0 ? 0 : bound;
         }
+        answerTexParameter(name, textureName, paramPname, out);
+    }
+
+    /** The DSA tex-parameter query: the explicit texture name is the record key. */
+    public static void getTextureParameter(String name, int textureName, int paramPname, long out) {
+        if (out == 0L) {
+            return;
+        }
+        answerTexParameter(name, textureName, paramPname, out);
+    }
+
+    private static void answerTexParameter(String name, int textureName, int paramPname, long out) {
         if (paramPname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - four components
             float[] border = BORDER_COLOR_SCRATCH.get();
             VulkanTextureRegistry.captureStore().parameters().borderColor(textureName, border);

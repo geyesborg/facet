@@ -3782,13 +3782,18 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
         if ("(IIJ)V".equals(descriptor)
                 && (name.endsWith("glGetTextureParameteriv") || name.endsWith("glGetTextureParameterfv")
                         || name.endsWith("glGetTextureParameterIiv") || name.endsWith("glGetTextureParameterIuiv"))) {
-            boolean floats = name.endsWith("glGetTextureParameterfv");
             method.visitVarInsn(Opcodes.ILOAD, 0);
             method.visitVarInsn(Opcodes.ILOAD, 1);
             method.visitVarInsn(Opcodes.LLOAD, 2);
-            method.visitInsn(floats ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
-            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
-                    "glGetTextureParameterNamed", "(IIJZ)V", false);
+            if (name.endsWith("glGetTextureParameterIuiv")) {
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glGetTextureParameterIuivNamed", "(IIJ)V", false);
+            } else {
+                boolean floats = name.endsWith("glGetTextureParameterfv");
+                method.visitInsn(floats ? Opcodes.ICONST_1 : Opcodes.ICONST_0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glGetTextureParameterNamed", "(IIJZ)V", false);
+            }
             method.visitInsn(Opcodes.RETURN);
             return true;
         }

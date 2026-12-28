@@ -53,6 +53,30 @@ final class FacetGllessHintBorderColorContractTest {
             assertEquals(0xFFFFFFFF, MemoryUtil.memGetInt(out + 4L));
             assertEquals(0, MemoryUtil.memGetInt(out + 8L));
             assertEquals(0xFFFFFFFF, MemoryUtil.memGetInt(out + 12L));
+
+            int namedTexture = 616163;
+            MemoryUtil.memPutFloat(values, 0.25f);
+            MemoryUtil.memPutFloat(values + 4L, 0.5f);
+            MemoryUtil.memPutFloat(values + 8L, 0.75f);
+            MemoryUtil.memPutFloat(values + 12L, 1.0f);
+            FacetGllessHint.glTextureParameterPointer(namedTexture, GL_TEXTURE_BORDER_COLOR, values, true);
+            FacetGllessHint.glGetTextureParameterNamed(namedTexture, GL_TEXTURE_BORDER_COLOR, out, true);
+            assertEquals(0.25f, MemoryUtil.memGetFloat(out));
+            assertEquals(0.5f, MemoryUtil.memGetFloat(out + 4L));
+            assertEquals(0.75f, MemoryUtil.memGetFloat(out + 8L));
+            assertEquals(1.0f, MemoryUtil.memGetFloat(out + 12L));
+
+            MemoryUtil.memPutInt(values, 0);
+            MemoryUtil.memPutInt(values + 4L, 0xFFFFFFFF);
+            MemoryUtil.memPutInt(values + 8L, 0);
+            MemoryUtil.memPutInt(values + 12L, 0xFFFFFFFF);
+            FacetGllessHint.glTextureParameterIuivPointer(namedTexture, GL_TEXTURE_BORDER_COLOR, values);
+            FacetGllessHint.glGetTextureParameterIuivNamed(namedTexture, GL_TEXTURE_BORDER_COLOR, out);
+            assertEquals(0, MemoryUtil.memGetInt(out));
+            assertEquals(0xFFFFFFFF, MemoryUtil.memGetInt(out + 4L));
+            assertEquals(0, MemoryUtil.memGetInt(out + 8L));
+            assertEquals(0xFFFFFFFF, MemoryUtil.memGetInt(out + 12L));
+            VulkanTextureRegistry.captureStore().parameters().forget(namedTexture);
         } finally {
             VulkanTextureRegistry.captureStore().parameters().forget(texture);
             NativeTextureBindings.current().noteBoundTexture(GL_TEXTURE_2D, savedBound);

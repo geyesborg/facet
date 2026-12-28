@@ -152,6 +152,14 @@ public final class GLSMDepthStencilAlpha {
         // direct-capture call can arrive inside a Lane 3 excursion whose tracker seeded
         // an older register value, and the excursion exit publishes that tracker. The
         // fallback query record must follow replay execution too (COMPILE returned above).
+        org.soutalab.facet.vulkan.FacetBackend backend =
+                org.soutalab.facet.vulkan.FacetBackends.current();
+        if (backend != null) {
+            backend.setDepthMask(mask);
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setDepthWriteEnabled(mask);
+        }
         DirectGlCaptureEntry.noteDepthMask(mask);
         EXECUTOR.depthMask(mask);
     }

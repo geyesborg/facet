@@ -2,7 +2,6 @@ package org.soutalab.facet.glcompat.capture;
 
 import java.nio.ByteBuffer;
 import org.lwjgl.system.MemoryUtil;
-import org.soutalab.facet.glcompat.DisplayListManager;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.GLSMAttribStack;
 import org.soutalab.facet.glcompat.GLSMBlend;
@@ -395,18 +394,9 @@ final class DirectGlCaptureNoopRouter {
                 return 0L;
             }
             // fixed-function state with integer payloads
-            case "glDepthMask": {
-                boolean mask = c[0] != 0L;
-                if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
-                    FacetBackend backend = FacetBackends.current();
-                    if (backend != null) backend.setDepthMask(mask);
-                    if (RenderStateTable.SINGLE_TABLE) {
-                        RenderStateTable.current().setDepthWriteEnabled(mask);
-                    }
-                }
-                GLSMDepthStencilAlpha.glDepthMask(mask);
+            case "glDepthMask":
+                GLSMDepthStencilAlpha.glDepthMask(c[0] != 0L);
                 return 0L;
-            }
             case "glDepthFunc":
                 GLSMDepthStencilAlpha.glDepthFunc((int) c[0]);
                 return 0L;

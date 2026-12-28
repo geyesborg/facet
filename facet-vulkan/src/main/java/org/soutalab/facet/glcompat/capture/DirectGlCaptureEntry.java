@@ -3561,6 +3561,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case "glGetVertexAttribPointerv":
                 getVertexAttribPointer(obj, pname, out);
                 return;
+            case "glGetTextureParameteriv":
+            case "glGetTextureParameterfv":
+            case "glGetTextureParameterIiv":
+            case "glGetTextureParameterIuiv":
+                DirectGlCaptureQueryRouter.getTextureParameter(fn.name, obj, pname, out);
+                return;
             case "glGetTexParameteriv":
             case "glGetTexParameterfv":
             case "glGetTexParameterIiv":
