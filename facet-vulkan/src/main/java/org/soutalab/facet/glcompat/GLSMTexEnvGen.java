@@ -150,6 +150,90 @@ public final class GLSMTexEnvGen {
                 || pname == GL11.GL_OBJECT_PLANE || pname == GL11.GL_EYE_PLANE;
     }
 
+
+    /**
+     * The GL error an undefined scalar texenv value records, or 0 when
+     * the value is defined for the pname. Target/pname validity is the
+     * caller's check and runs first, so an undefined pname with an
+     * undefined value still records GL_INVALID_ENUM for the pname.
+     * Enum-valued pnames refuse an undefined value with
+     * GL_INVALID_ENUM, as the texgen generation mode already does;
+     * the scale pnames accept only 1, 2 and 4 and refuse anything
+     * else with GL_INVALID_VALUE. Crossbar sources GL_TEXTURE0..31
+     * are defined sources even though the fragment encoder tracks
+     * only the first four, so they stay accepted. LOD bias takes any
+     * finite value; COORD_REPLACE takes GL_TRUE/GL_FALSE.
+     */
+    private static int texEnvValueError(int target, int pname, int param) {
+        if (target == GL_POINT_SPRITE) {
+            return param == GL11.GL_FALSE || param == GL11.GL_TRUE
+                    ? 0 : GL11.GL_INVALID_ENUM;
+        }
+        if (target != GL11.GL_TEXTURE_ENV) {
+            return 0;
+        }
+        return switch (pname) {
+            case GL11.GL_TEXTURE_ENV_MODE -> switch (param) {
+                case GL11.GL_MODULATE, GL11.GL_DECAL, GL11.GL_BLEND,
+                     GL11.GL_REPLACE, GL11.GL_ADD, GL13.GL_COMBINE -> 0;
+                default -> GL11.GL_INVALID_ENUM;
+            };
+            case GL13.GL_COMBINE_RGB -> switch (param) {
+                case GL11.GL_REPLACE, GL11.GL_MODULATE, GL11.GL_ADD,
+                     GL13.GL_ADD_SIGNED, GL13.GL_INTERPOLATE, GL13.GL_SUBTRACT,
+                     GL13.GL_DOT3_RGB, GL13.GL_DOT3_RGBA -> 0;
+                default -> GL11.GL_INVALID_ENUM;
+            };
+            case GL13.GL_COMBINE_ALPHA -> switch (param) {
+                case GL11.GL_REPLACE, GL11.GL_MODULATE, GL11.GL_ADD,
+                     GL13.GL_ADD_SIGNED, GL13.GL_INTERPOLATE, GL13.GL_SUBTRACT -> 0;
+                default -> GL11.GL_INVALID_ENUM;
+            };
+            case GL13.GL_SOURCE0_RGB, GL13.GL_SOURCE1_RGB, GL13.GL_SOURCE2_RGB,
+                 GL13.GL_SOURCE0_ALPHA, GL13.GL_SOURCE1_ALPHA, GL13.GL_SOURCE2_ALPHA ->
+                    param == GL11.GL_TEXTURE || param == GL13.GL_CONSTANT
+                            || param == GL13.GL_PRIMARY_COLOR || param == GL13.GL_PREVIOUS
+                            || (param >= GL13.GL_TEXTURE0 && param <= GL13.GL_TEXTURE0 + 31)
+                            ? 0 : GL11.GL_INVALID_ENUM;
+            case GL13.GL_OPERAND0_RGB, GL13.GL_OPERAND1_RGB, GL13.GL_OPERAND2_RGB ->
+                    switch (param) {
+                        case GL11.GL_SRC_COLOR, GL11.GL_ONE_MINUS_SRC_COLOR,
+                             GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA -> 0;
+                        default -> GL11.GL_INVALID_ENUM;
+                    };
+            case GL13.GL_OPERAND0_ALPHA, GL13.GL_OPERAND1_ALPHA, GL13.GL_OPERAND2_ALPHA ->
+                    param == GL11.GL_SRC_ALPHA || param == GL11.GL_ONE_MINUS_SRC_ALPHA
+                            ? 0 : GL11.GL_INVALID_ENUM;
+            case GL13.GL_RGB_SCALE, GL11.GL_ALPHA_SCALE ->
+                    param == 1 || param == 2 || param == 4 ? 0 : GL11.GL_INVALID_VALUE;
+            default -> 0;
+        };
+    }
+
+    /**
+     * Float spelling of {@link #texEnvValueError}: scales keep their
+     * float value, and LOD bias takes any finite value. An enum-valued
+     * pname (COORD_REPLACE included) must carry an integral float in
+     * int range: truncating first accepted GL_MODULATE + 0.5f as
+     * GL_MODULATE in the tracked state while the native mirror rounded
+     * it to a different value, with no error either way.
+     */
+    private static int texEnvValueError(int target, int pname, float param) {
+        if (target == GL11.GL_TEXTURE_ENV
+                && (pname == GL13.GL_RGB_SCALE || pname == GL11.GL_ALPHA_SCALE)) {
+            return param == 1.0f || param == 2.0f || param == 4.0f
+                    ? 0 : GL11.GL_INVALID_VALUE;
+        }
+        if (target == GL_POINT_SPRITE) {
+            return param == 0.0f || param == 1.0f ? 0 : GL11.GL_INVALID_ENUM;
+        }
+        if (target == GL11.GL_TEXTURE_ENV && validTexEnvScalarPname(pname)
+                && param != (float) (int) param) {
+            return GL11.GL_INVALID_ENUM;
+        }
+        return texEnvValueError(target, pname, (int) param);
+    }
+
     public static boolean glTexEnvi(int target, int pname, int param) {
         // Recorded before validation, as in GLSMDepthStencilAlpha: a
         // COMPILE-only refusal replays into the guard and errors there.
@@ -162,6 +246,11 @@ public final class GLSMTexEnvGen {
         }
         if (!validTexEnvScalar(target, pname)) {
             recordRefusal(GL11.GL_INVALID_ENUM);
+            return false;
+        }
+        final int valueError = texEnvValueError(target, pname, param);
+        if (valueError != 0) {
+            recordRefusal(valueError);
             return false;
         }
         if (target != GL_POINT_SPRITE) {
@@ -185,6 +274,11 @@ public final class GLSMTexEnvGen {
             }
             if (!Float.isFinite(param)) {
                 recordRefusal(GL11.GL_INVALID_VALUE);
+                return false;
+            }
+            final int valueError = texEnvValueError(target, pname, param);
+            if (valueError != 0) {
+                recordRefusal(valueError);
                 return false;
             }
             if (target != GL_POINT_SPRITE) {
@@ -240,6 +334,18 @@ public final class GLSMTexEnvGen {
             if (params.remaining() < components) {
                 recordRefusal(GL11.GL_INVALID_VALUE);
                 return false;
+            }
+            if (pname != GL11.GL_TEXTURE_ENV_COLOR) {
+                final float value = params.get(params.position());
+                if (!Float.isFinite(value)) {
+                    recordRefusal(GL11.GL_INVALID_VALUE);
+                    return false;
+                }
+                final int valueError = texEnvValueError(target, pname, value);
+                if (valueError != 0) {
+                    recordRefusal(valueError);
+                    return false;
+                }
             }
             if (target == GL11.GL_TEXTURE_ENV && pname == GL11.GL_TEXTURE_ENV_COLOR) {
                 final int pos = params.position();
@@ -298,6 +404,14 @@ public final class GLSMTexEnvGen {
             if (params.remaining() < components) {
                 recordRefusal(GL11.GL_INVALID_VALUE);
                 return false;
+            }
+            if (pname != GL11.GL_TEXTURE_ENV_COLOR) {
+                final int valueError = texEnvValueError(target, pname,
+                        params.get(params.position()));
+                if (valueError != 0) {
+                    recordRefusal(valueError);
+                    return false;
+                }
             }
             if (target == GL11.GL_TEXTURE_ENV && pname != GL11.GL_TEXTURE_ENV_COLOR) {
                 syncActiveUnit();
