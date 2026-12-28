@@ -271,14 +271,17 @@ public interface PackSpirvCompiler {
 
     // Exactly \\binvariant\\s+gl_Position\\s*;: the word boundary is the
     // ASCII one (a non-ASCII neighbour is a boundary, a letter, digit or
-    // underscore is not) and \\s is space, tab, newline, vertical tab,
-    // form feed or carriage return - a non-breaking-space gap never
-    // matched. A refused occurrence advances by one, so a declaration
-    // starting inside it is still found.
+    // underscore is not), except that a non-spacing mark before the word
+    // joins its base character - with a letter or digit base there is no
+    // boundary (a letter, a combining mark, then the word never matched), while a mark on a space,
+    // an underscore or nothing is a boundary. \\s is space, tab, newline,
+    // vertical tab, form feed or carriage return - a non-breaking-space
+    // gap never matched. A refused occurrence advances by one, so a
+    // declaration starting inside it is still found.
     private static boolean invariantPositionDeclared(String source) {
         for (int at = source.indexOf("invariant"); at >= 0;
                 at = source.indexOf("invariant", at + 1)) {
-            if (at > 0 && isAsciiWord(source.charAt(at - 1))) {
+            if (!isWordBoundaryBefore(source, at)) {
                 continue;
             }
             int i = at + "invariant".length();
@@ -308,8 +311,10 @@ public interface PackSpirvCompiler {
     // then the '#', then nothing but spaces and tabs to the start of the
     // source or a line terminator (newline, carriage return, NEL, LS or
     // PS - the multiline anchor's set); a glued word (versionx) fails the
-    // ASCII boundary after it, and a directive line with no newline after
-    // it never matched. A candidate inside an earlier match's line ends
+    // ASCII boundary after it (a non-spacing mark glued to it also fails
+    // the boundary, as it joins the word's last letter), and a directive
+    // line with no newline after it never matched. A candidate inside an
+    // earlier match's line ends
     // at that same newline, so taking the last candidate end lands where
     // the matcher's last match ended.
     private static int lastVersionOrExtensionDirectiveEnd(String source) {
@@ -329,13 +334,14 @@ public interface PackSpirvCompiler {
                 extensionAt = source.indexOf("extension", at + 1);
             }
             int after = at + wordLength;
-            if (after < source.length() && isAsciiWord(source.charAt(after))) {
+            if (after < source.length() && (isAsciiWord(source.charAt(after))
+                    || Character.getType(source.codePointAt(after))
+                            == Character.NON_SPACING_MARK)) {
                 continue;
             }
-            int newline = source.indexOf('\n', after);
-            if (newline < 0) {
-                break;
-            }
+            // Validate the line anchor before scanning for the newline, so
+            // a single line full of version/extension tokens stays linear
+            // instead of rescanning to the line end per token.
             int i = at - 1;
             while (i >= 0 && (source.charAt(i) == ' ' || source.charAt(i) == '\t')) {
                 i--;
@@ -350,9 +356,37 @@ public interface PackSpirvCompiler {
             if (i >= 0 && !isLineTerminator(source.charAt(i))) {
                 continue;
             }
+            int newline = source.indexOf('\n', after);
+            if (newline < 0) {
+                break;
+            }
             insertAt = newline + 1;
         }
         return insertAt;
+    }
+
+    // The boundary before a word starting at at, mirroring the regex
+    // engine's: an ASCII word character before it means no boundary, and
+    // so does a run of non-spacing marks whose base character is a letter
+    // or digit; anything else (including a mark run on a space, an
+    // underscore or the start of the source) is a boundary.
+    private static boolean isWordBoundaryBefore(String source, int at) {
+        if (at == 0) {
+            return true;
+        }
+        char before = source.charAt(at - 1);
+        if (isAsciiWord(before)) {
+            return false;
+        }
+        if (Character.getType(before) != Character.NON_SPACING_MARK) {
+            return true;
+        }
+        int i = at - 1;
+        while (i >= 0 && Character.getType(source.charAt(i))
+                == Character.NON_SPACING_MARK) {
+            i--;
+        }
+        return i < 0 || !Character.isLetterOrDigit(source.charAt(i));
     }
 
     private static boolean isAsciiWord(char c) {

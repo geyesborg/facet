@@ -96,4 +96,26 @@ class PackSpirvCompilerInvariantDirectiveScanContractTest {
         String later = "invariant foo; invariant gl_Position;\n";
         assertSame(later, declare(later));
     }
+
+    @Test
+    void nonSpacingMarksJoinTheirBaseForTheBoundary() {
+        // A combining mark on a letter or digit base is part of that word
+        // for the old pattern's boundary, so this is not a declaration.
+        assertEquals("#version 450\ninvariant gl_Position;\ne\u0301invariant gl_Position;\n",
+                declare("#version 450\ne\u0301invariant gl_Position;\n"));
+        assertEquals("invariant gl_Position;\n1\u0301\u0302invariant gl_Position;\n",
+                declare("1\u0301\u0302invariant gl_Position;\n"));
+        // A mark on a space, an underscore or nothing is a boundary.
+        String spaced = " \u0301invariant gl_Position;\n";
+        assertSame(spaced, declare(spaced));
+        String underscored = "_\u0301invariant gl_Position;\n";
+        assertSame(underscored, declare(underscored));
+        String leading = "\u0301invariant gl_Position;\n";
+        assertSame(leading, declare(leading));
+        // A mark glued to a directive word fails its trailing boundary.
+        assertEquals("invariant gl_Position;\n#version\u0301 450\nvoid main() {}\n",
+                declare("#version\u0301 450\nvoid main() {}\n"));
+        assertEquals("invariant gl_Position;\n#extension\u20d0 GL_X\nvoid main() {}\n",
+                declare("#extension\u20d0 GL_X\nvoid main() {}\n"));
+    }
 }
