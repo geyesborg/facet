@@ -245,15 +245,17 @@ class RandomEntitiesRuntimeAssetFastPathTest {
         }
 
         int epochs = 40;
-        int cleanPerEpoch = racers * 25;
+        int cleanPerRacerPerEpoch = 25;
         java.util.concurrent.atomic.AtomicInteger epoch =
                 new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicBoolean installing =
                 new java.util.concurrent.atomic.AtomicBoolean();
-        java.util.concurrent.atomic.AtomicIntegerArray cleanByEpoch =
-                new java.util.concurrent.atomic.AtomicIntegerArray(epochs + 1);
-        java.util.concurrent.atomic.AtomicInteger overlapped =
-                new java.util.concurrent.atomic.AtomicInteger();
+        // Clean exact assertions counted per racer per epoch, so one
+        // racer delayed after caching a stale entry cannot be covered
+        // by the others satisfying a shared count before the next
+        // install clears the cache ahead of its readback.
+        java.util.concurrent.atomic.AtomicIntegerArray cleanByEpochAndRacer =
+                new java.util.concurrent.atomic.AtomicIntegerArray((epochs + 1) * racers);
         java.util.concurrent.atomic.AtomicInteger observedInstalling =
                 new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicBoolean stop =
@@ -272,94 +274,147 @@ class RandomEntitiesRuntimeAssetFastPathTest {
         }
 
         Thread[] threads = new Thread[racers];
-        for (int i = 0; i < racers; i++) {
-            int racer = i;
-            threads[i] = new Thread(() -> {
-                try {
-                    ready.countDown();
-                    start.await();
-                    while (!stop.get()) {
-                        int epochBefore = epoch.get();
-                        boolean installingBefore = installing.get();
-                        if (installingBefore) {
-                            observedInstalling.incrementAndGet();
+        Throwable installerFailure = null;
+        try {
+            for (int i = 0; i < racers; i++) {
+                int racer = i;
+                threads[i] = new Thread(() -> {
+                    try {
+                        ready.countDown();
+                        start.await();
+                        while (!stop.get()) {
+                            int epochBefore = epoch.get();
+                            boolean installingBefore = installing.get();
+                            if (installingBefore) {
+                                observedInstalling.incrementAndGet();
+                            }
+                            ResourceLocation answer =
+                                    RandomEntitiesRuntime.resolve(entities[racer], ZOMBIE);
+                            int epochAfter = epoch.get();
+                            boolean installingAfter = installing.get();
+                            if (installingBefore || installingAfter || epochBefore != epochAfter) {
+                                // This resolve may have overlapped an install;
+                                // either pack's answer is legitimate for it.
+                                // A stale entry it may have cached is caught
+                                // by the exact assertions in the clean epoch
+                                // after. (The flag observation alone does not
+                                // prove the resolve itself overlapped the
+                                // install, so no overlap claim rests on it:
+                                // the deterministic guard is the source-order
+                                // pin in assetCacheCachedMissProbeIsLockFree.)
+                                continue;
+                            }
+                            // No install overlapped this resolve, so the
+                            // answer must be exactly the active epoch pack's
+                            // variant for this racer.
+                            ResourceLocation expected =
+                                    epochBefore % 2 == 0 ? expectedA[racer] : expectedB[racer];
+                            if (!expected.equals(answer)) {
+                                throw new AssertionError("epoch " + epochBefore
+                                        + " racer " + racer + " expected " + expected
+                                        + " but got " + answer);
+                            }
+                            cleanByEpochAndRacer.incrementAndGet(epochBefore * racers + racer);
                         }
-                        ResourceLocation answer =
-                                RandomEntitiesRuntime.resolve(entities[racer], ZOMBIE);
-                        int epochAfter = epoch.get();
-                        boolean installingAfter = installing.get();
-                        if (installingBefore || installingAfter || epochBefore != epochAfter) {
-                            // This resolve overlapped an install; either
-                            // pack's answer is legitimate for it. A stale
-                            // entry it may have cached is caught by the
-                            // exact assertions in the clean epoch after.
-                            overlapped.incrementAndGet();
-                            continue;
-                        }
-                        // No install overlapped this resolve, so the
-                        // answer must be exactly the active epoch pack's
-                        // variant for this racer.
-                        ResourceLocation expected =
-                                epochBefore % 2 == 0 ? expectedA[racer] : expectedB[racer];
-                        if (!expected.equals(answer)) {
-                            throw new AssertionError("epoch " + epochBefore
-                                    + " racer " + racer + " expected " + expected
-                                    + " but got " + answer);
-                        }
-                        cleanByEpoch.incrementAndGet(epochBefore);
+                    } catch (Throwable t) {
+                        failure.compareAndSet(null, t);
+                        stop.set(true);
                     }
-                } catch (Throwable t) {
-                    failure.compareAndSet(null, t);
-                    stop.set(true);
-                }
-            }, "re-asset-reload-racer-" + i);
-            threads[i].start();
-        }
-        assertTrue(ready.await(10, java.util.concurrent.TimeUnit.SECONDS),
-                "racer threads must start");
-        start.countDown();
+                }, "re-asset-reload-racer-" + i);
+                threads[i].start();
+            }
+            assertTrue(ready.await(10, java.util.concurrent.TimeUnit.SECONDS),
+                    "racer threads must start");
+            start.countDown();
 
-        // Alternate packs. Each install is bracketed by the installing
-        // flag, and the installer waits until racers have both observed
-        // the flag (so resolves really overlap the reload) and completed
-        // cleanPerEpoch exact assertions in the new epoch (so a stale
-        // entry cached during the reload is read back before the next
-        // install clears it). Neither wait can pass vacuously.
-        for (int next = 1; next <= epochs && failure.get() == null; next++) {
-            int observedBefore = observedInstalling.get();
-            epoch.set(next);
-            installing.set(true);
-            long deadline = System.nanoTime()
-                    + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-            while (observedInstalling.get() == observedBefore && failure.get() == null) {
-                assertTrue(System.nanoTime() < deadline,
-                        "racers must observe the installing flag in epoch " + next);
-                Thread.yield();
+            // Alternate packs. The installing flag is published BEFORE the
+            // epoch changes and cleared only after the install, so a racer
+            // that reads the new epoch with the flag down is resolving
+            // against the already-installed pack, never the previous one.
+            // The installer waits until a racer has observed the flag (the
+            // racers are live inside the bracket; the deterministic overlap
+            // guard is the source-order pin, not this observation) and
+            // until EVERY racer has completed cleanPerRacerPerEpoch exact
+            // assertions in the new epoch, so a stale entry any racer
+            // cached during the reload is read back by that same racer
+            // before the next install clears it. Neither wait can pass
+            // vacuously.
+            for (int next = 1; next <= epochs && failure.get() == null; next++) {
+                int observedBefore = observedInstalling.get();
+                installing.set(true);
+                epoch.set(next);
+                long deadline = System.nanoTime()
+                        + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+                while (observedInstalling.get() == observedBefore && failure.get() == null) {
+                    assertTrue(System.nanoTime() < deadline,
+                            "racers must observe the installing flag in epoch " + next);
+                    Thread.yield();
+                }
+                RandomEntitiesRuntime.install(next % 2 == 0 ? packA : packB);
+                installing.set(false);
+                deadline = System.nanoTime()
+                        + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+                boolean everyRacerClean = false;
+                while (!everyRacerClean && failure.get() == null) {
+                    assertTrue(System.nanoTime() < deadline,
+                            "every racer must complete clean assertions in epoch " + next);
+                    everyRacerClean = true;
+                    for (int racer = 0; racer < racers; racer++) {
+                        if (cleanByEpochAndRacer.get(next * racers + racer)
+                                < cleanPerRacerPerEpoch) {
+                            everyRacerClean = false;
+                            break;
+                        }
+                    }
+                    if (!everyRacerClean) {
+                        Thread.yield();
+                    }
+                }
             }
-            RandomEntitiesRuntime.install(next % 2 == 0 ? packA : packB);
+        } catch (Throwable t) {
+            installerFailure = t;
+        } finally {
+            // Whatever failed above (a deadline assertion, a racer
+            // failure, an interrupt), no non-daemon racer is left
+            // running and the installing flag never stays set: stop
+            // and release every started racer and join it before the
+            // failure is rethrown.
+            stop.set(true);
+            start.countDown();
             installing.set(false);
-            deadline = System.nanoTime()
-                    + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-            while (cleanByEpoch.get(next) < cleanPerEpoch && failure.get() == null) {
-                assertTrue(System.nanoTime() < deadline,
-                        "racers must complete clean assertions in epoch " + next
-                                + ", got " + cleanByEpoch.get(next));
-                Thread.yield();
+            for (Thread thread : threads) {
+                if (thread == null) {
+                    continue;
+                }
+                try {
+                    thread.join(10_000);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    if (installerFailure == null) {
+                        installerFailure = interrupted;
+                    }
+                }
             }
         }
-        stop.set(true);
+        if (installerFailure != null) {
+            throw new AssertionError("concurrent reload installer failed", installerFailure);
+        }
         for (Thread thread : threads) {
-            thread.join(10_000);
             assertFalse(thread.isAlive(), "racer thread must finish: " + thread.getName());
         }
         if (failure.get() != null) {
             throw new AssertionError("concurrent reload racer failed", failure.get());
         }
-        assertTrue(overlapped.get() > 0,
-                "some resolves must overlap an install, got " + overlapped.get());
+        assertTrue(observedInstalling.get() >= epochs,
+                "racers observed the installing flag in every epoch, got "
+                        + observedInstalling.get());
         for (int next = 1; next <= epochs; next++) {
-            assertTrue(cleanByEpoch.get(next) >= cleanPerEpoch,
-                    "epoch " + next + " clean assertions " + cleanByEpoch.get(next));
+            for (int racer = 0; racer < racers; racer++) {
+                assertTrue(cleanByEpochAndRacer.get(next * racers + racer)
+                                >= cleanPerRacerPerEpoch,
+                        "epoch " + next + " racer " + racer + " clean assertions "
+                                + cleanByEpochAndRacer.get(next * racers + racer));
+            }
         }
 
         // Final pack (epoch 40, pack A) answers exactly, with no
