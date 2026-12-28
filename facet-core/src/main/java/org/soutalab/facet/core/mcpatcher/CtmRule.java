@@ -31,7 +31,9 @@ public record CtmRule(
         boolean linked,
         int weight,
         List<HeightRange> heights,
-        int randomLoops) {
+        int randomLoops,
+        List<String> connectTiles,
+        List<String> connectBlocks) {
 
     /**
      * The record is documented immutable, so its tables are filed as
@@ -51,7 +53,20 @@ public record CtmRule(
         faces = frozen(faces);
         biomes = frozen(biomes);
         heights = frozen(heights);
+        connectTiles = frozen(connectTiles);
+        connectBlocks = frozen(connectBlocks);
         weights = weights == null ? null : weights.clone();
+    }
+
+    /** A rule naming no {@code connectTiles}/{@code connectBlocks} neighbour list. */
+    public CtmRule(Method method, List<Integer> tiles, Connect connect,
+                   List<String> connectValues, List<String> matchTiles, List<String> matchBlocks,
+                   List<String> faces, List<String> biomes, int minHeight, int maxHeight,
+                   int[] weights, String sourceName, boolean innerSeams, int symmetry,
+                   boolean linked, int weight, List<HeightRange> heights, int randomLoops) {
+        this(method, tiles, connect, connectValues, matchTiles, matchBlocks, faces, biomes,
+                minHeight, maxHeight, weights, sourceName, innerSeams, symmetry, linked, weight,
+                heights, randomLoops, List.of(), List.of());
     }
 
     private static <T> List<T> frozen(List<T> table) {
@@ -392,7 +407,21 @@ public record CtmRule(
     public CtmRule withMatchBlocks(List<String> replacement) {
         return new CtmRule(method, tiles, connect, connectValues, matchTiles,
                 List.copyOf(replacement), faces, biomes, minHeight, maxHeight, weights,
-                sourceName, innerSeams, symmetry, linked, weight, heights, randomLoops);
+                sourceName, innerSeams, symmetry, linked, weight, heights, randomLoops,
+                connectTiles, connectBlocks);
+    }
+
+    /** This rule with its connectBlocks rewritten (legacy numeric ids resolved at scan time). */
+    public CtmRule withConnectBlocks(List<String> replacement) {
+        return new CtmRule(method, tiles, connect, connectValues, matchTiles, matchBlocks,
+                faces, biomes, minHeight, maxHeight, weights,
+                sourceName, innerSeams, symmetry, linked, weight, heights, randomLoops,
+                connectTiles, List.copyOf(replacement));
+    }
+
+    /** Whether a {@code connectTiles}/{@code connectBlocks} neighbour list is present. */
+    public boolean hasConnectLists() {
+        return !connectTiles.isEmpty() || !connectBlocks.isEmpty();
     }
 
     public enum Method {
@@ -600,7 +629,9 @@ public record CtmRule(
                 booleanValue(props, "linked", false),
                 intValue(props, "weight", 0),
                 parseHeights(tokens(props, "heights")),
-                intValue(props, "randomLoops", 0));
+                intValue(props, "randomLoops", 0),
+                tokens(props, "connectTiles"),
+                tokens(props, "connectBlocks"));
     }
 
     /**
@@ -632,6 +663,23 @@ public record CtmRule(
     public static String heightsRefusal(McPatcherProperties props) {
         if (contains(props, "heights") && tokens(props, "heights").isEmpty()) {
             return "heights= has no height range";
+        }
+        return null;
+    }
+
+    /**
+     * Why a present {@code connectTiles=} / {@code connectBlocks=} value
+     * refuses the rule, or {@code null} when both are absent or carry a
+     * token. A blank value tokenises to the empty list that means
+     * "absent", so the overlay would connect by the default
+     * {@code connect=} test instead of to the named neighbours the pack
+     * wrote; refuse it whole, named, like a blank {@code faces=}.
+     */
+    public static String connectListsRefusal(McPatcherProperties props) {
+        for (String key : new String[] {"connectTiles", "connectBlocks"}) {
+            if (contains(props, key) && tokens(props, key).isEmpty()) {
+                return key + "= has no neighbour name";
+            }
         }
         return null;
     }

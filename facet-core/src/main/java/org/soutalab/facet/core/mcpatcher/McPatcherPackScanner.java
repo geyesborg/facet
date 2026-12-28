@@ -192,7 +192,7 @@ public final class McPatcherPackScanner {
             "faces", "biomes", "minHeight", "maxHeight", "heights",
             "weights", "innerSeams", "symmetry", "linked", "weight",
             "randomLoops", "width", "height", "metadata",
-            "tintIndex", "tintBlock", "layer");
+            "tintIndex", "tintBlock", "layer", "connectTiles", "connectBlocks");
 
     /**
      * The keys in {@code keys} no CTM consumer reads, in sorted order:
@@ -447,6 +447,15 @@ public final class McPatcherPackScanner {
                     refusals.put(path, facesBiomesRefusal);
                     continue;
                 }
+                // A blank connectTiles=/connectBlocks= read as absent, so
+                // the overlay connected by the default connect= test
+                // instead of to the named neighbours; refuse it whole.
+                String connectListsRefusal = CtmRule.connectListsRefusal(props);
+                if (connectListsRefusal != null) {
+                    skipped.add(path);
+                    refusals.put(path, connectListsRefusal);
+                    continue;
+                }
                 // A present-but-garbled width/height/tintIndex/weight/
                 // innerSeams/linked/symmetry reads as its default, so the
                 // rule would apply with different matching than the pack
@@ -523,6 +532,15 @@ public final class McPatcherPackScanner {
                     continue;
                 }
                 parsed = parsed.withMatchBlocks(matchBlocks.tokens());
+                var connectBlocks = LegacyNumericIdResolver.resolve(
+                        parsed.connectBlocks(), false, numericIds);
+                if (connectBlocks.refusedToken() != null) {
+                    skipped.add(path);
+                    refusals.put(path, "connectBlocks=" + connectBlocks.refusedToken()
+                            + " is a legacy numeric id that does not resolve");
+                    continue;
+                }
+                parsed = parsed.withConnectBlocks(connectBlocks.tokens());
                 List<String> inferred = inferMatchBlocks(path);
                 Integer filenameId = filenameNumericId(path);
                 if (parsed.matchBlocks().isEmpty() && filenameId != null) {
@@ -561,6 +579,16 @@ public final class McPatcherPackScanner {
                 // dotless-i m\u0131nHeight counted as known and stayed
                 // silent, while no consumer ever read it and the rule
                 // applied wider than the pack wrote it.
+                // The template scopes connectTiles/connectBlocks to the
+                // overlay methods; on any other method no consumer reads
+                // them, so name that instead of dropping them silently
+                // now that they are known keys.
+                if (parsed.hasConnectLists()
+                        && parsed.method() != CtmRule.Method.OVERLAY
+                        && parsed.method() != CtmRule.Method.OVERLAY_CTM) {
+                    unknownCtmKeys.add("connectTiles/connectBlocks in " + path
+                            + " (ignored; only overlay/overlay_ctm connect to named neighbours)");
+                }
                 List<String> unknown = unknownCtmKeyNames(props.asMap().keySet());
                 if (!unknown.isEmpty()) {
                     unknownCtmKeys.add("unknown CTM key(s) " + unknown + " in " + path

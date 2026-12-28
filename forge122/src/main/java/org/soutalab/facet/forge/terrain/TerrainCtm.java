@@ -1109,6 +1109,25 @@ final class TerrainCtm {
         if (joins != null) {
             return modConnects(joins, state, other);
         }
+        // connectTiles/connectBlocks name the neighbours an overlay
+        // connects to, replacing the connect= test: a transition
+        // overlay on dirt connecting toward grass must not also
+        // connect toward more dirt. Either list naming the neighbour
+        // (its block, or the sprite on the face toward this face)
+        // connects it.
+        if (scanned.rule().hasConnectLists()) {
+            if (!scanned.rule().connectBlocks().isEmpty()
+                    && scanned.connectBlockMatches(blockNames.apply(other),
+                            property -> properties.value(other, property))) {
+                return true;
+            }
+            if (scanned.rule().connectTiles().isEmpty()) {
+                return false;
+            }
+            int neighbourTexture = faceTextureIndex(snapshot, data, i, other, dir, quad);
+            return neighbourTexture >= 0
+                    && scanned.connectTileMatches(spriteNames.apply(neighbourTexture));
+        }
         return switch (scanned.rule().connect()) {
             case NONE, UNKNOWN -> false;
             case STATE -> state == other;
@@ -1184,14 +1203,50 @@ final class TerrainCtm {
                 && blockMetadata.applyAsInt(other) == stateMeta);
     }
 
-    private static boolean faceHasTexture(WorldSectionSnapshot snapshot, BlockFaceData data,
-                                          int i, int state, int dir, int original,
-                                          BlockFaceData.ModelQuadView quad) {
+    /**
+     * The sprite index on the neighbour cell's face toward {@code dir},
+     * or -1 when it cannot be read (a dynamic apron cell with no
+     * captured quads, or no quad on that face): the connectTiles test
+     * then simply does not connect, never guesses a sprite.
+     */
+    private static int faceTextureIndex(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                        int i, int state, int dir,
+                                        BlockFaceData.ModelQuadView quad) {
         if (data.isFullCube(state) && !data.faceEscapesToGeneral(state, dir)) {
             int size = WorldSectionSnapshot.SIZE;
             BlockFaceData.FaceLook look = SectionMesher.faceLook(snapshot, data, state, dir,
                     i % size - 1, i / (size * size) - 1, i / size % size - 1);
-            return (look == null ? data.faceTexture(state, dir) : look.texture()) == original;
+            return look == null ? data.faceTexture(state, dir) : look.texture();
+        }
+        boolean dynamic = data.isDynamicModel(state);
+        boolean forgeRow = !dynamic && data instanceof ForgeBlockFaceData;
+        ForgeBlockFaceData.StateQuads pinnedQuads = forgeRow
+                ? ((ForgeBlockFaceData) data).pinGeneralQuads(state) : null;
+        int count = dynamic ? snapshot.dynamicQuadCount(i)
+                : forgeRow ? (pinnedQuads == null ? 0 : pinnedQuads.count)
+                : data.generalQuadCount(state);
+        for (int q = 0; q < count; q++) {
+            if (dynamic) {
+                snapshot.readDynamicQuad(i, q, quad);
+            } else if (forgeRow) {
+                if (pinnedQuads != null) {
+                    pinnedQuads.readInto(q, quad);
+                }
+            } else {
+                data.readGeneralQuad(state, q, quad);
+            }
+            if (quad.cullFace == dir || (quad.cullFace < 0 && quad.layerFace == dir)) {
+                return quad.textureIndex;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean faceHasTexture(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                          int i, int state, int dir, int original,
+                                          BlockFaceData.ModelQuadView quad) {
+        if (data.isFullCube(state) && !data.faceEscapesToGeneral(state, dir)) {
+            return faceTextureIndex(snapshot, data, i, state, dir, quad) == original;
         }
         // Dynamic apron cells have no captured quads. Do not guess their sprite.
         boolean dynamic = data.isDynamicModel(state);
