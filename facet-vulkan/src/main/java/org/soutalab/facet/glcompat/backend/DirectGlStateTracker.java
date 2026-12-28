@@ -163,6 +163,13 @@ public final class DirectGlStateTracker {
     // a guest-set one (seam census C-7).
     private boolean scissorSet;
     float pointSize = 1.0f;
+    // glSampleCoverage's pair, mirrored from the GLSM seat (which clamps the
+    // value into [0,1] and refuses NaN before calling the executor): the
+    // bypass-cache query route answers GL_SAMPLE_COVERAGE_VALUE /
+    // GL_SAMPLE_COVERAGE_INVERT from here, so without this record it answered
+    // the blanket 0/false. GL initial values are 1.0 and false.
+    float sampleCoverageValue = 1.0f;
+    boolean sampleCoverageInvert;
     int logicOp = 0x1503; // GL_COPY
     final Int2IntOpenHashMap pixelStore = new Int2IntOpenHashMap();
     private DirectGlVulkanSink.ExtendedFixedState lastPushedExtendedState;
@@ -1620,6 +1627,11 @@ public final class DirectGlStateTracker {
         this.clearStencil = s;
     }
 
+    public void sampleCoverage(float value, boolean invert) {
+        this.sampleCoverageValue = value;
+        this.sampleCoverageInvert = invert;
+    }
+
     // -- generic state queries ---------------------------------------------------------
 
     public int getInteger(int pname) {
@@ -1675,6 +1687,7 @@ public final class DirectGlStateTracker {
             case 0x0BF0 -> this.logicOp; // GL_LOGIC_OP_MODE
             case 0x0B91 -> this.clearStencil; // GL_STENCIL_CLEAR_VALUE
             case 0x0B72 -> this.depthMask ? 1 : 0; // GL_DEPTH_WRITEMASK
+            case 0x80AB -> this.sampleCoverageInvert ? 1 : 0; // GL_SAMPLE_COVERAGE_INVERT
             case 0x0BC2 -> (int) (GLStateManager.ctx().alphaState.getReference() * (double) Integer.MAX_VALUE); // GL_ALPHA_TEST_REF, fixed point
             case 0x0C01 -> this.shell.framebufferController.drawBuffer(); // GL_DRAW_BUFFER
             case 0x0C02 -> this.shell.framebufferController.readBuffer(); // GL_READ_BUFFER
@@ -1847,6 +1860,7 @@ public final class DirectGlStateTracker {
             case 0x8038 -> this.polygonOffsetFactor; // GL_POLYGON_OFFSET_FACTOR
             case 0x2A00 -> this.polygonOffsetUnits; // GL_POLYGON_OFFSET_UNITS
             case 0x0B73 -> (float) this.clearDepth; // GL_DEPTH_CLEAR_VALUE
+            case 0x80AA -> this.sampleCoverageValue; // GL_SAMPLE_COVERAGE_VALUE
             default -> 0.0f;
         };
     }
@@ -1916,6 +1930,9 @@ public final class DirectGlStateTracker {
         }
         if (pname == 0x0B72) { // GL_DEPTH_WRITEMASK
             return this.depthMask;
+        }
+        if (pname == 0x80AB) { // GL_SAMPLE_COVERAGE_INVERT
+            return this.sampleCoverageInvert;
         }
         return this.enabledCaps.contains(pname);
     }

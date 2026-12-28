@@ -13,11 +13,12 @@ import org.soutalab.facet.vulkan.NativeRasterState;
 
 /**
  * {@code glSampleCoverage} clamps its value into [0,1] in GL rather than
- * erroring, and the GLSM seat is the only place the pair lives (the
- * executor's {@code sampleCoverage} is an empty sink), so storing the raw
- * value made {@code GL_SAMPLE_COVERAGE_VALUE} answer a coverage GL never
- * held. The clamp now happens once in the seat, so the recorded pair and
- * the query agree. NaN cannot be clamped into order, so the whole call is
+ * erroring, and the GLSM seat's recorded pair (mirrored into the executor
+ * tracker for the bypass-cache query route) is what
+ * {@code GL_SAMPLE_COVERAGE_VALUE} answers from, so storing the raw value
+ * made the query answer a coverage GL never held. The clamp now happens
+ * once in the seat, so both records and both query routes agree. NaN
+ * cannot be clamped into order, so the whole call is
  * refused with {@code GL_INVALID_VALUE}: neither the value nor the invert
  * flag moves and the batch-state generation does not bump. Display-list
  * recording still comes first, so compile-only records silently and the
@@ -33,15 +34,25 @@ final class SampleCoverageClampContractTest {
     private final boolean savedBypassCache = GLStateManager.BYPASS_CACHE;
     private final float savedValue = GLStateManager.ctx().sampleCoverageValue;
     private final boolean savedInvert = GLStateManager.ctx().sampleCoverageInvert;
+    private final int savedGeneration = GLStateManager.ctx().batchStateGeneration;
+    // The executor tracker's mirror, read through its own query answers.
+    private final float savedTrackerValue =
+            DirectGlExecutor.EXECUTOR.getFloat(GL13.GL_SAMPLE_COVERAGE_VALUE);
+    private final boolean savedTrackerInvert =
+            DirectGlExecutor.EXECUTOR.getBoolean(GL13.GL_SAMPLE_COVERAGE_INVERT);
 
     @AfterEach
     void cleanup() {
         DisplayListManager.glDeleteLists(LIST_ID, 1);
         DisplayListManager.abortIfLeaked();
         GLStateManager.BYPASS_CACHE = savedBypassCache;
-        // Restore the pair exactly as found, without going through the seat.
+        // Restore the pair exactly as found, without going through the seat;
+        // a successful call bumps the batch generation, so restore that too,
+        // and put the executor tracker's mirror back as found.
         GLStateManager.ctx().sampleCoverageValue = savedValue;
         GLStateManager.ctx().sampleCoverageInvert = savedInvert;
+        GLStateManager.ctx().batchStateGeneration = savedGeneration;
+        DirectGlExecutor.EXECUTOR.sampleCoverage(savedTrackerValue, savedTrackerInvert);
         DirectGlExecutor.EXECUTOR.getError();
     }
 

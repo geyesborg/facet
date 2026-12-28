@@ -537,9 +537,9 @@ public final class GLSMRasterizer {
                 }
             }
             // GL clamps the coverage value into [0,1] rather than erroring, so
-            // clamp once here: the recorded pair is the only seat (the
-            // executor's sampleCoverage is an empty sink) and the
-            // GL_SAMPLE_COVERAGE_VALUE query answers from it, so storing the
+            // clamp once here: this seat's recorded pair and the executor
+            // tracker's mirror of it are what the GL_SAMPLE_COVERAGE_VALUE
+            // queries answer from (cached and bypass-cache), so storing the
             // raw value made the query report a coverage GL never held.
             // NaN cannot be clamped into order, so the whole call is refused
             // with GL_INVALID_VALUE and neither the value nor the invert flag
