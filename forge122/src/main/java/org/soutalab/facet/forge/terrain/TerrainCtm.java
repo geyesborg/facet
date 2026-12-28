@@ -1114,8 +1114,13 @@ final class TerrainCtm {
         // overlay on dirt connecting toward grass must not also
         // connect toward more dirt. Either list naming the neighbour
         // (its block, or the sprite on the face toward this face)
-        // connects it.
-        if (scanned.rule().hasConnectLists()) {
+        // connects it. Only overlay/overlay_ctm read the lists; on
+        // every other method reaching neighbours() (ctm, horizontal,
+        // top, ...) the scanner warns they are ignored, so the
+        // connect= test below must decide there.
+        if (scanned.rule().hasConnectLists()
+                && (scanned.rule().method() == CtmRule.Method.OVERLAY
+                    || scanned.rule().method() == CtmRule.Method.OVERLAY_CTM)) {
             if (!scanned.rule().connectBlocks().isEmpty()
                     && scanned.connectBlockMatches(blockNames.apply(other),
                             property -> properties.value(other, property))) {
