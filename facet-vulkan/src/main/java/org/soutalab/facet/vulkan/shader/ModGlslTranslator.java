@@ -5796,13 +5796,121 @@ public final class ModGlslTranslator {
         return -1;
     }
 
-    // Package-private so the absent-literal guard contract test can pin it directly.
+    /**
+     * The legacy texture calls renamed to their modern spellings, exactly
+     * as the 25 {@code \b<name>\s*\(} replaceAll scans ruled, in one
+     * candidate pass over the {@code texture} occurrences instead of a
+     * whole-source regex scan per name in every family a stage mentions
+     * (a stage sampling with {@code texture2D} paid ten scans and nine
+     * intermediate copies). A candidate renames exactly when it spells
+     * one of the 25 names followed by optional whitespace and {@code (},
+     * with no ASCII word character before it, which is the patterns'
+     * word-boundary ruling, so longer identifiers, unlisted forms
+     * ({@code texture2DRectLod}, {@code textureCubeProj}) and bare
+     * mentions stay verbatim and a source with no renaming comes back as
+     * the same instance. A candidate that would rename beside a
+     * non-ASCII neighbour hands the whole source back to the original
+     * patterns, whose combining-mark boundary ruling is not the ASCII
+     * one.
+     */
+    // Package-private so the contract tests can pin it directly.
     static String lowerTextureCalls(String s) {
-        // Every pattern in a family requires that family's literal name, so a
-        // stage that never mentions it (the common case: modern texture()
-        // calls, or no sampling at all) skips the family's regex scans
-        // entirely. When the literal is present the original patterns still
-        // decide, in the original order.
+        int at = s.indexOf("texture");
+        if (at < 0) {
+            return s;
+        }
+        StringBuilder out = null;
+        int copied = 0;
+        while (at >= 0) {
+            String replacement = null;
+            int end = -1;
+            int pos = at + 7;
+            boolean cube = false;
+            boolean rect = false;
+            if (pos + 1 < s.length()
+                    && (s.charAt(pos) == '1' || s.charAt(pos) == '2' || s.charAt(pos) == '3')
+                    && s.charAt(pos + 1) == 'D') {
+                rect = s.charAt(pos) == '2';
+                pos += 2;
+            } else if (s.startsWith("Cube", pos)) {
+                cube = true;
+                pos += 4;
+            } else {
+                pos = -1;
+            }
+            if (pos >= 0) {
+                if (rect && s.startsWith("Rect", pos)) {
+                    pos += 4;
+                    if (s.startsWith("ProjGradARB", pos)) {
+                        replacement = "textureProjGrad(";
+                        pos += 11;
+                    } else if (s.startsWith("GradARB", pos)) {
+                        replacement = "textureGrad(";
+                        pos += 7;
+                    } else if (s.startsWith("Proj", pos)) {
+                        replacement = "textureProj(";
+                        pos += 4;
+                    } else {
+                        replacement = "texture(";
+                    }
+                } else if (!cube && s.startsWith("ProjLod", pos)) {
+                    replacement = "textureProjLod(";
+                    pos += 7;
+                } else if (!cube && s.startsWith("ProjGradARB", pos)) {
+                    replacement = "textureProjGrad(";
+                    pos += 11;
+                } else if (s.startsWith("GradARB", pos)) {
+                    replacement = "textureGrad(";
+                    pos += 7;
+                } else if (!cube && s.startsWith("Proj", pos)) {
+                    replacement = "textureProj(";
+                    pos += 4;
+                } else if (s.startsWith("Lod", pos)) {
+                    replacement = "textureLod(";
+                    pos += 3;
+                } else {
+                    replacement = "texture(";
+                }
+                int tail = pos;
+                while (tail < s.length()) {
+                    char c = s.charAt(tail);
+                    if (c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r') {
+                        tail++;
+                    } else {
+                        break;
+                    }
+                }
+                if (tail < s.length() && s.charAt(tail) == '(') {
+                    end = tail + 1;
+                } else {
+                    replacement = null;
+                }
+            }
+            if (replacement != null && at > 0 && s.charAt(at - 1) > 127) {
+                return lowerTextureCallsByPattern(s);
+            }
+            if (replacement != null && at > 0 && isAsciiWordChar(s.charAt(at - 1))) {
+                replacement = null;
+            }
+            if (replacement != null) {
+                if (out == null) {
+                    out = new StringBuilder(s.length() + 16);
+                }
+                out.append(s, copied, at).append(replacement);
+                copied = end;
+                at = s.indexOf("texture", end);
+            } else {
+                at = s.indexOf("texture", at + 7);
+            }
+        }
+        if (out == null) {
+            return s;
+        }
+        return out.append(s, copied, s.length()).toString();
+    }
+
+    /** The original per-name regex cascade, kept for the non-ASCII flank ruling above. */
+    private static String lowerTextureCallsByPattern(String s) {
         if (s.contains("texture1D")) {
             s = TEX1D_PROJ_LOD_PATTERN.matcher(s).replaceAll("textureProjLod(");
             s = TEX1D_LOD_PATTERN.matcher(s).replaceAll("textureLod(");
