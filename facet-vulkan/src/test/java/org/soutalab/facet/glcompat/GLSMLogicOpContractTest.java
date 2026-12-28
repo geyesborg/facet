@@ -12,9 +12,17 @@ import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
  * {@code GL_INVALID_ENUM} and leaves the recorded state unchanged. The GLSM
  * setter recorded whatever it was handed, so the {@code GL_LOGIC_OP_MODE}
  * query answered a refused opcode back and the executor's Vulkan mapping
- * silently fell back to COPY for it.
+ * silently fell back to COPY for it. The call has a display-list command,
+ * so compile-only records silently and replay records the error, while
+ * compile-and-execute errors at once and again on replay; dropping the
+ * refused call before recording made replay silent.
  */
 final class GLSMLogicOpContractTest {
+
+    private static final int GL_COMPILE = 0x1300;
+    private static final int GL_COMPILE_AND_EXECUTE = 0x1301;
+    // Id no other test in this module compiles, so the shared static cache cannot collide.
+    private static final int LIST_ID = 780264;
 
     @Test
     void undefinedLogicOpsAreRefusedAndTheQueryKeepsTheOldState() {
@@ -66,6 +74,66 @@ final class GLSMLogicOpContractTest {
             }
         } finally {
             GLStateManager.BYPASS_CACHE = bypassCache;
+            GLSMBlend.glLogicOp(GL11.GL_COPY);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
+
+    @Test
+    void refusalInsideDisplayListCompileStaysSilentUntilReplay() {
+        try {
+            GLSMBlend.glLogicOp(GL11.GL_XOR);
+            DirectGlExecutor.EXECUTOR.getError();
+            final int generation = GLStateManager.ctx().batchStateGeneration;
+
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+            GLSMBlend.glLogicOp(GL11.GL_SET + 1);
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "GL_COMPILE records no error at compile time");
+            DisplayListManager.glEndList();
+            assertEquals(GL11.GL_XOR, GLSMQueries.glGetInteger(GL11.GL_LOGIC_OP_MODE),
+                    "compiling a refused call moves no opcode");
+
+            DisplayListManager.glCallList(LIST_ID);
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "replay validates and records the refusal error");
+            assertEquals(GL11.GL_XOR, GLSMQueries.glGetInteger(GL11.GL_LOGIC_OP_MODE),
+                    "replaying a refused call moves no opcode");
+            assertEquals(generation, GLStateManager.ctx().batchStateGeneration,
+                    "a refused call moves no generation at compile or replay");
+        } finally {
+            DisplayListManager.glDeleteLists(LIST_ID, 1);
+            DisplayListManager.abortIfLeaked();
+            GLSMBlend.glLogicOp(GL11.GL_COPY);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
+    }
+
+    @Test
+    void refusalInsideCompileAndExecuteErrorsAtOnceAndAgainOnReplay() {
+        try {
+            GLSMBlend.glLogicOp(GL11.GL_XOR);
+            DirectGlExecutor.EXECUTOR.getError();
+            final int generation = GLStateManager.ctx().batchStateGeneration;
+
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE_AND_EXECUTE);
+            GLSMBlend.glLogicOp(GL11.GL_CLEAR - 1);
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "COMPILE_AND_EXECUTE records the refusal error at once");
+            DisplayListManager.glEndList();
+            assertEquals(GL11.GL_XOR, GLSMQueries.glGetInteger(GL11.GL_LOGIC_OP_MODE),
+                    "compile-and-execute refusal moves no opcode");
+
+            DisplayListManager.glCallList(LIST_ID);
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "replaying the list records the refusal error again");
+            assertEquals(GL11.GL_XOR, GLSMQueries.glGetInteger(GL11.GL_LOGIC_OP_MODE),
+                    "replayed refusal moves no opcode");
+            assertEquals(generation, GLStateManager.ctx().batchStateGeneration,
+                    "a refused call moves no generation in either record mode");
+        } finally {
+            DisplayListManager.glDeleteLists(LIST_ID, 1);
+            DisplayListManager.abortIfLeaked();
             GLSMBlend.glLogicOp(GL11.GL_COPY);
             DirectGlExecutor.EXECUTOR.getError();
         }
