@@ -1125,31 +1125,54 @@ public final class CitMatcher {
      * value refuses instead of silently widening.
      */
     private static String parseRawTypedElement(String token, char kind) {
-        // In-place scan of the fixed grammar ([+-]?\d+)([bBlL])? this
-        // used to Pattern.compile on every call, plus a Matcher, two
-        // group substrings and a toUpperCase copy of the suffix:
+        // In-place scan of the fixed grammar ([+-]?\d+)([bBlL])?:
         // rawMatches reparses the pack-written body on every
         // evaluation, once per typed-array element. \d without
         // UNICODE_CHARACTER_CLASS is exactly [0-9], so non-ASCII
         // digits refuse here exactly as they refused the pattern;
         // the suffix set stays b/B/l/L only (an i/I suffix is not an
-        // int suffix), folded by char against the kind. Nothing is
-        // cached, so nothing can drift or need sync.
+        // int suffix), folded by char against the kind. The magnitude
+        // accumulates in the validation scan (#1822) instead of
+        // copying the digits out and letting a parse call rescan them
+        // (throwing on overflow): leading zeros contribute no
+        // significant digit, so a long zero run still lands, and past
+        // 19 significant digits the value is out of every kind's
+        // range. An already-canonical element returns itself; only a
+        // sign, leading zeros, signed zero, suffix case or a missing
+        // suffix rebuilds. Nothing is cached, so nothing can drift or
+        // need sync.
         int length = token.length();
         int i = 0;
+        boolean negative = false;
+        boolean plus = false;
         if (i < length && (token.charAt(i) == '+' || token.charAt(i) == '-')) {
+            negative = token.charAt(i) == '-';
+            plus = !negative;
             i++;
         }
         int digitStart = i;
+        long magnitude = 0;
+        int significant = 0;
+        boolean overflow = false;
         while (i < length && token.charAt(i) >= '0' && token.charAt(i) <= '9') {
+            int digit = token.charAt(i) - '0';
+            if (significant > 0 || digit != 0) {
+                significant++;
+                if (significant <= 19) {
+                    magnitude = magnitude * 10 + digit;
+                } else {
+                    overflow = true;
+                }
+            }
             i++;
         }
         if (i == digitStart) {
             return null;
         }
         int digitEnd = i;
+        char suffix = 0;
         if (i < length) {
-            char suffix = token.charAt(i);
+            suffix = token.charAt(i);
             if (i + 1 != length
                     || (suffix != 'b' && suffix != 'B'
                             && suffix != 'l' && suffix != 'L')) {
@@ -1160,16 +1183,34 @@ public final class CitMatcher {
                 return null;
             }
         }
-        String digits = digitEnd == length ? token : token.substring(0, digitEnd);
-        try {
-            return switch (kind) {
-                case 'B' -> Byte.parseByte(digits) + "b";
-                case 'I' -> Integer.parseInt(digits) + "";
-                default -> Long.parseLong(digits) + "L";
-            };
-        } catch (NumberFormatException e) {
+        if (overflow) {
             return null;
         }
+        // Unsigned magnitude limit; Long.MIN_VALUE as unsigned is
+        // 9223372036854775808, the negative long bound.
+        long limit = switch (kind) {
+            case 'B' -> negative ? 128L : 127L;
+            case 'I' -> negative ? 2147483648L : 2147483647L;
+            default -> negative ? Long.MIN_VALUE : Long.MAX_VALUE;
+        };
+        if (Long.compareUnsigned(magnitude, limit) > 0) {
+            return null;
+        }
+        boolean canonical = !plus
+                && (digitEnd - digitStart == 1
+                        || token.charAt(digitStart) != '0')
+                && !(negative && magnitude == 0)
+                && (kind == 'B' ? suffix == 'b'
+                        : kind == 'I' ? suffix == 0 : suffix == 'L');
+        if (canonical) {
+            return token;
+        }
+        long value = negative ? -magnitude : magnitude;
+        return switch (kind) {
+            case 'B' -> value + "b";
+            case 'I' -> value + "";
+            default -> value + "L";
+        };
     }
 
     // The raw-scalar grammar
