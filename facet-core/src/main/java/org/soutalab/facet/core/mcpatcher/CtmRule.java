@@ -272,25 +272,50 @@ public record CtmRule(
     // was never kept. Rulings are the copying form's: ASCII pads
     // stripped, a control or Unicode pad stays in the value and
     // refuses, plain digits with '-' only before a non-zero value.
+    // The value accumulates in the validation scan itself instead
+    // of being rescanned by Integer.parseInt: the magnitude stops
+    // growing once past the bound (so a long digit run cannot wrap
+    // the long), a non-digit anywhere still refuses with the whole
+    // value even after overflowing digits, signed zero is the
+    // accumulated zero under '-', and only an all-digit overflow
+    // refuses with parseInt's own error message, its index found
+    // on that throw path only.
     private static int parsePlainInt(String v) {
         int start = asciiTrimStart(v, 0, v.length());
         int end = asciiTrimEnd(v, start, v.length());
-        int digitsFrom = start < end && v.charAt(start) == '-' ? start + 1 : start;
+        boolean negative = start < end && v.charAt(start) == '-';
+        int digitsFrom = negative ? start + 1 : start;
         if (digitsFrom == end) {
             throw new NumberFormatException(v);
         }
-        boolean nonZero = false;
+        long limit = negative ? 2147483648L : Integer.MAX_VALUE;
+        long magnitude = 0;
         for (int i = digitsFrom; i < end; i++) {
             char c = v.charAt(i);
             if (c < '0' || c > '9') {
                 throw new NumberFormatException(v);
             }
-            nonZero |= c != '0';
+            if (magnitude <= limit) {
+                magnitude = magnitude * 10 + (c - '0');
+            }
         }
-        if (digitsFrom > start && !nonZero) {
+        if (negative && magnitude == 0) {
             throw new NumberFormatException(v);
         }
-        return Integer.parseInt(v, start, end, 10);
+        if (magnitude > limit) {
+            long partial = 0;
+            int at = end - 1;
+            for (int i = digitsFrom; i < end; i++) {
+                partial = partial * 10 + (v.charAt(i) - '0');
+                if (partial > limit) {
+                    at = i;
+                    break;
+                }
+            }
+            throw new NumberFormatException("Error at index " + (at - start)
+                    + " in: \"" + v.substring(start, end) + "\"");
+        }
+        return negative ? (int) -magnitude : (int) magnitude;
     }
 
     /**
