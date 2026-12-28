@@ -20,12 +20,20 @@ distribution jar) for every route by which a name lookup can reach a member:
   (including concatenated literals, which are never guessed at);
 - iteration in disguise: `.getName()` comparisons (`equals`, `startsWith`,
   ...) against a literal or a variable, in every spelling - direct
-  (`f.getName().equals("colorValue")`), reversed
-  (`"colorValue".equals(f.getName())`), through a local assigned from
-  `getName()` (`String n = f.getName(); n.equals("colorValue")`), and
-  `Objects.equals(f.getName(), "colorValue")` either way round - which is
-  how a `getDeclaredFields()` / `getMethods()` scan matches a member by
-  name;
+  (`f.getName().equals("colorValue")`), reversed with a literal, a
+  string constant/literal local (`MCP.equals(f.getName())`), or any
+  other receiver expression
+  (`ProgramId.Water.getSourceName().equals(source.getName())`), through
+  a local assigned from `getName()`
+  (`String n = f.getName(); n.equals("colorValue")`),
+  `Objects.equals(f.getName(), "colorValue")` either way round, a
+  static-imported bare `equals(f.getName(), "colorValue")`, and an
+  `::equals` method reference on a literal, constant, tracked local,
+  `getName()` result, `String`, or `Objects` - which is how a
+  `getDeclaredFields()` / `getMethods()` scan matches a member by
+  name. A string constant/literal local is resolved to its value
+  wherever it is the compared or looked-up name, so renaming the
+  constant does not hide the spelling;
 - name-agnostic iteration itself (`getDeclaredFields()`, `getMethods()`,
   constructor lookups) carries no name and is allowed, only counted.
 
@@ -34,9 +42,16 @@ call + name/expression, with multiplicity). A new or changed site fails
 until a person classifies it here with a reason: `vanilla-paired` (SRG proof is required:
 either paired literal lookups, or the pinned tied-literal census of a
 table-driven resolver - the SRG and MCP spellings that appear together in
-a pairing unit, meaning one resolver/table call or array row carrying
-both; an SRG spelling in an unrelated string, such as a log message,
-proves nothing and does not count),
+a pairing unit, meaning one resolver call (`findField`/`resolveField`/
+`lookupMethod`-shaped names only, never a generic `getProperty`-style
+call), table entry (`Map.entry`, `Map.of` pair, `List.of`/`Set.of`/
+`Arrays.asList`), or string-array row carrying both. Every such unit in
+a `vanilla-paired` file must itself carry an SRG spelling, down to a
+single-literal row, so a dead paired unit elsewhere in the file cannot
+rescue a live MCP-only row; a genuinely unrelated unit is pinned in the
+census entry's `allowed_unpaired` with the file's reason. An SRG
+spelling in an unrelated string, such as a log message, proves nothing
+and does not count),
 `srg-only` (resolves in the shipped jar; the dev miss is deliberate),
 `mod` / `jdk` / `facet` (names the remapper never touches), or
 `not-reflection` (a `getName()` comparison that is not member matching).
@@ -48,7 +63,10 @@ Named limits, not silent skips: ASM transformer member names and mixin
 and are not scanned; test code (`src/test`) is dev-only and not scanned;
 a helper wrapper in a new file is still caught, because the wrapper body
 contains the variable lookup site; a `switch` on `getName()` is not
-scanned. Pairing proves an SRG spelling is
+scanned; an `::equals` reference on a named type other than `String`/
+`Objects` (a shader `Vector2f::equals`) cannot compare a member name
+and is not scanned; a constant defined in another file is a variable
+site here, pinned by expression. Pairing proves an SRG spelling is
 present, not that it is the right one - that remains review/live proof.
 Exit status is 0 when clean and 1 when a problem is reported, like
 `scripts/check_patch_groups.py`.
@@ -73,15 +91,26 @@ LOOKUP = re.compile(r"\.(getDeclaredField|getField|getDeclaredMethod|getMethod)\
 HANDLE = re.compile(
     r"\.(findVirtual|findStatic|findSpecial|findGetter|findSetter|"
     r"findStaticGetter|findStaticSetter|findVarHandle|findStaticVarHandle)\s*\(")
-GETNAME = re.compile(r"\.getName\(\)\s*\.\s*(equals|equalsIgnoreCase|startsWith|endsWith|contains|matches)\s*\(")
-GETNAME_REVERSED = re.compile(
-    r'"\x01(\d+)\x01"\s*\.\s*(equals|equalsIgnoreCase)\s*\(')
+GETNAME = re.compile(
+    r"\.getName\(\)\s*\.\s*"
+    r"(equals|equalsIgnoreCase|contentEquals|startsWith|endsWith|contains|matches)\s*\(")
+# Any receiver compared against a getName() result: the reversed route.
+REVERSED_COMPARE = re.compile(
+    r"\.\s*(equals|equalsIgnoreCase|contentEquals|startsWith|endsWith|contains|matches)\s*\(")
 OBJECTS_EQUALS = re.compile(r"\bObjects\s*\.\s*equals\s*\(")
-# A call that can carry an MCP/SRG pairing: a resolver wrapper
-# (findField/resolveField/lookup...) or a table row (Map.entry).
+BARE_EQUALS = re.compile(r"(?<![\w.])equals\s*\(")
+METHOD_REF_EQUALS = re.compile(r"::\s*equals\b")
+# A call that can carry an MCP/SRG pairing: a resolver wrapper whose name
+# says so (findField/resolveField/lookupMethod...), or a table row
+# (Map.entry, or a static-imported entry). A generic two-string call
+# (properties.getProperty, map.getOrDefault, getString) is not a pairing
+# unit: it can neither supply SRG proof nor fail a vanilla-paired file.
 PAIRING_CALL = re.compile(
-    r"\b(?:Map\s*\.\s*entry|entry|(?:find|resolve|lookup|getDeclared|get)"
-    r"(?:Field|Method|Member|Name)?\w*)\s*\(")
+    r"\b(?:Map\s*\.\s*entry|entry|(?:find|resolve|lookup)"
+    r"(?:Field|Method|Member)\w*)\s*\(")
+COLLECTION_CALL = re.compile(
+    r"\b(?:List|Set)\s*\.\s*of\s*\(|\bArrays\s*\.\s*asList\s*\(")
+MAP_OF = re.compile(r"\bMap\s*\.\s*of\s*\(")
 PLACEHOLDER = re.compile(r'"\x01(\d+)\x01"')
 ITERATION = re.compile(
     r"\.(getDeclaredFields|getFields|getDeclaredMethods|getMethods|"
@@ -98,7 +127,7 @@ CLASSIFIED = {
     'facet-core/src/main/java/org/soutalab/facet/core/mcpatcher/PackResourceSource.java': {
         'category': 'not-reflection', 'reason': 'ZipEntry.getName comparison, not a reflection lookup',
         'getname_literal': [('endsWith', '/')],
-        'getname_variable': [('equals', 'listed')],
+        'getname_variable': [('equals', 'kept'), ('equals', 'listed')],
     },
     'facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLDebug.java': {
         'category': 'jdk', 'reason': 'LWJGL debug callback invoke handle',
@@ -167,6 +196,7 @@ CLASSIFIED = {
         'variable': [('getField', 'field'), ('getField', 'field'), ('getField', 'field'), ('getMethod', 'getter')],
         'getname_literal': [('startsWith', 'java.'), ('startsWith', 'jdk.'),
             ('startsWith', 'org.lwjgl.'), ('startsWith', 'org.lwjglx.')],
+        'getname_variable': [('equals', 'caller')],
     },
     'forge122/src/main/java/org/soutalab/facet/forge/FacetCommand.java': {
         'category': 'facet', 'reason': 'Facet VulkanBootstrap entry point',
@@ -211,9 +241,10 @@ CLASSIFIED = {
         'category': 'vanilla-paired', 'reason': 'ModelBox/ModelRenderer fields resolved MCP+SRG pairs; SRG census pinned below',
         'variable': [('getDeclaredField', 'name')],
         'srg_literals': ['field_78246_f', 'field_78248_d', 'field_78249_e', 'field_78250_b', 'field_78251_c',
-            'field_78252_a', 'field_78254_i'],
+            'field_78252_a', 'field_78254_i', 'field_78811_r', 'field_78812_q'],
 
-        'paired_literals': ['posX1', 'posX2', 'posY1', 'posY2', 'posZ1', 'posZ2', 'quadList'],    },
+        'paired_literals': ['compiled', 'displayList', 'posX1', 'posX2', 'posY1', 'posY2', 'posZ1', 'posZ2',
+            'quadList'],    },
     'forge122/src/main/java/org/soutalab/facet/forge/mcpatcher/CustomColorTableSwap.java': {
         'category': 'vanilla-paired', 'reason': 'MapColor/EnumDyeColor/cache fields resolved SRG+MCP pairs; SRG census pinned below',
         'variable': [('getDeclaredField', 'name')],
@@ -307,6 +338,58 @@ CLASSIFIED = {
     'forge122/src/main/java/org/soutalab/facet/impl/compat/modernui/MuiGuiScaleHook.java': {
         'category': 'mod', 'reason': 'ModernUI calcGuiScales',
         'literal': [('getDeclaredMethod', 'calcGuiScales')],
+    },
+    # Reversed-receiver sites the widened route now records: every one
+    # compares a program/option/uniform/class/package name, never a
+    # reflected member name.
+    'facet-vulkan/src/main/java/org/soutalab/facet/shader/compiler/FacetPackCompiler.java': {
+        'category': 'not-reflection', 'reason': 'shader source name against ProgramId.Water source name',
+        'getname_variable': [('equals', 'ProgramId.Water.getSourceName()')],
+    },
+    'facet-vulkan/src/main/java/org/soutalab/facet/shader/shaderpack/ProgramDirectives.java': {
+        'category': 'not-reflection', 'reason': 'qualified shader program name against source program name',
+        'getname_variable': [('equals', 'qualifiedName'), ('equals', 'qualifiedName')],
+    },
+    'facet-vulkan/src/main/java/org/soutalab/facet/shader/shaderpack/option/OptionAnnotatedSource.java': {
+        'category': 'not-reflection', 'reason': 'shader option name in boolean define references',
+        'getname_variable': [('contains', 'booleanDefineReferences')],
+    },
+    'facet-vulkan/src/main/java/org/soutalab/facet/shader/shaderpack/option/OptionSet.java': {
+        'category': 'not-reflection', 'reason': 'shader option name in ambiguous-option sets',
+        'getname_variable': [('contains', 'ambiguousBooleanOptions'),
+            ('contains', 'ambiguousStringOptions')],
+    },
+    'facet-vulkan/src/main/java/org/soutalab/facet/shader/uniforms/custom/CustomUniforms.java': {
+        'category': 'not-reflection', 'reason': 'custom uniform name in exported-uniform set',
+        'getname_variable': [('contains', 'exportedUniformNames')],
+    },
+    'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/ImmediateFogState.java': {
+        'category': 'not-reflection', 'reason': 'stack frame class name against Thread/own class name',
+        'getname_variable': [('equals', 'className'), ('equals', 'className')],
+    },
+    'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PortalRingTrace.java': {
+        'category': 'not-reflection', 'reason': 'stack frame class name against Facet class names',
+        'getname_variable': [('equals', 'className'), ('equals', 'className')],
+    },
+    'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/TextureCaptureStore.java': {
+        'category': 'not-reflection', 'reason': 'stack frame class name against own class name',
+        'getname_variable': [('equals', 'cls')],
+    },
+    'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanDirectGlSink.java': {
+        'category': 'not-reflection', 'reason': 'stack frame class name against Facet class names',
+        'getname_variable': [('equals', 'className'), ('startsWith', 'className')],
+    },
+    'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanHostBuffer.java': {
+        'category': 'not-reflection', 'reason': 'stack frame class name against own class name',
+        'getname_variable': [('equals', 'frame.getClassName()')],
+    },
+    'forge122/src/main/java/org/soutalab/facet/forge/terrain/StaticBlockEntityRouter.java': {
+        'category': 'not-reflection', 'reason': 'renderer package name against the vanilla TESR package constant; class names are not remapped',
+        'getname_literal': [('equals', 'net.minecraft.client.renderer.tileentity')],
+    },
+    'forge122/src/main/java/org/soutalab/facet/impl/render/particle/FacetParticleTickPolicy.java': {
+        'category': 'not-reflection', 'reason': 'particle class name in the async allowlist; class names are not remapped',
+        'getname_variable': [('contains', 'allowlist')],
     },
 }
 
@@ -434,21 +517,121 @@ def scan_file(path, text, problems):
     def line(at):
         return bisect_right(newlines, at) + 1
 
+    # Brace matching once, so scope lookup is not a rescan per site.
+    _openings = []
+    _matching = {}
+    _stack = []
+    for _index, _char in enumerate(code):
+        if _char == "{":
+            _stack.append(_index)
+            _openings.append(_index)
+        elif _char == "}" and _stack:
+            _matching[_stack.pop()] = _index
+    _scope_cache = {}
+
+    def scope_end(at):
+        if at not in _scope_cache:
+            result = len(code)
+            index = bisect_right(_openings, at) - 1
+            while index >= 0:
+                opening = _openings[index]
+                closing = _matching.get(opening, len(code))
+                if opening < at < closing:
+                    result = closing
+                    break
+                index -= 1
+            _scope_cache[at] = result
+        return _scope_cache[at]
+
+    # String constants and literal locals, resolved to their values:
+    # `MCP.equals(f.getName())`, `getDeclaredField(MCP)`, and a resolver
+    # row `{MCP}` carry the spelling "colorValue", not the name MCP.
+    # A later non-literal assignment to the same name in scope
+    # invalidates the resolution from that point. Shadowing by a
+    # parameter is not modelled (named limit in the module docstring).
+    constants = []  # (name, value, assignment end, scope end)
+    invalidated = []  # (name, assignment end, scope end)
+    for match in re.finditer(r"(?<![\w.])(\w+)\s*=(?!=)\s*([^;]+);", code):
+        name, initializer = match.group(1), match.group(2).strip()
+        pieces = re.findall(r'"\x01(\d+)\x01"', initializer)
+        literal_only = re.fullmatch(
+            r'"\x01\d+\x01"(?:\s*\+\s*"\x01\d+\x01")*', initializer)
+        if literal_only and all(literals[int(piece)] is not None for piece in pieces):
+            constants.append((name, "".join(literals[int(piece)] for piece in pieces),
+                              match.end(), scope_end(match.start())))
+        elif re.search(r"\b(?:String|var)\s+$", code[max(0, match.start() - 16):match.start()]) or \
+                any(name == known for known, _v, _s, _e in constants):
+            invalidated.append((name, match.end(), scope_end(match.start())))
+
+    _constants_by_name = {}
+    for _name, _value, _start, _end in constants:
+        _constants_by_name.setdefault(_name, []).append((_value, _start, _end))
+    _invalidated_by_name = {}
+    for _name, _at, _end in invalidated:
+        _invalidated_by_name.setdefault(_name, []).append((_at, _end))
+
+    def resolve_constant(name, at):
+        best = None
+        for value, start, end in _constants_by_name.get(name, ()):
+            if start <= at < end:
+                if any(start < bad_at <= at < bad_end
+                       for bad_at, bad_end in _invalidated_by_name.get(name, ())):
+                    continue
+                if best is None or start > best[0]:
+                    best = (start, value)
+        return best[1] if best else None
+
+    def literal_value(argument, at):
+        """The exact string an argument carries, or None if not literal."""
+        text = argument.strip()
+        pieces = re.findall(r'"\x01(\d+)\x01"', text)
+        if re.fullmatch(r'"\x01\d+\x01"(?:\s*\+\s*"\x01\d+\x01")*', text) and \
+                all(literals[int(piece)] is not None for piece in pieces):
+            return "".join(literals[int(piece)] for piece in pieces)
+        if re.fullmatch(r"\w+", text):
+            return resolve_constant(text, at)
+        return None
+
+    def restore(expression):
+        expression = re.sub(r"\s+", " ", expression.strip())
+        return re.sub(r'"\x01(\d+)\x01"',
+                      lambda marker: '"%s"' % literals[int(marker.group(1))],
+                      expression)
+
     def record(kind, call, argument, at):
-        literal = STRING_LITERAL.match(argument)
-        value = None
-        if literal:
-            marker = re.fullmatch(r"\x01(\d+)\x01", literal.group(1))
-            value = literals[int(marker.group(1))] if marker else literal.group(1)
+        value = literal_value(argument, at)
         if value is not None:
             sites["literal" if kind == "lookup" else "getname_literal"].append((call, value, line(at)))
         else:
-            expression = re.sub(r"\s+", " ", argument.strip())
-            expression = re.sub(
-                r'"\x01(\d+)\x01"',
-                lambda marker: '"%s"' % literals[int(marker.group(1))],
-                expression)
-            sites["variable" if kind == "lookup" else "getname_variable"].append((call, expression, line(at)))
+            sites["variable" if kind == "lookup" else "getname_variable"].append(
+                (call, restore(argument), line(at)))
+
+    # Locals assigned from getName(), scoped to their enclosing block:
+    # `String n = f.getName(); n.equals("colorValue")` is the same
+    # member-matching route as the direct chain.
+    tracked = []  # (name, assignment end, scope end)
+    for match in re.finditer(
+            r"\b(?:String|var)\s+(\w+)\s*=\s*[^;]*\.getName\(\)[^;]*;", code):
+        tracked.append((match.group(1), match.end(),
+                        scope_end(match.start())))
+    for match in re.finditer(
+            r"(?<![\w.!=<>])(\w+)\s*=(?!=)\s*[^;]*\.getName\(\)[^;]*;", code):
+        # A declaration matched above is not a second assignment.
+        if match.group(1) in ("String", "var") or re.search(
+                r"\b(?:String|var)\s+$", code[max(0, match.start() - 16):match.start()]):
+            continue
+        tracked.append((match.group(1), match.end(),
+                        scope_end(match.start())))
+    tracked = sorted(set(tracked))
+
+    def is_tracked(name, at):
+        return any(name == var and start <= at < end
+                   for var, start, end in tracked)
+
+    def is_getname_expression(expression, at):
+        if ".getName()" in expression:
+            return True
+        return is_tracked(expression.strip(), at)
 
     for match in LOOKUP.finditer(code):
         arguments = split_arguments(code, match.end() - 1)
@@ -472,87 +655,199 @@ def scan_file(path, text, problems):
             continue
         record("getname", match.group(1), arguments[0], match.start())
 
-    # Locals assigned from getName(), scoped to their enclosing block:
-    # `String n = f.getName(); n.equals("colorValue")` is the same
-    # member-matching route as the direct chain.
-    tracked = []  # (name, assignment end, scope end)
-    for match in re.finditer(
-            r"\b(?:String|var)\s+(\w+)\s*=\s*[^;]*\.getName\(\)[^;]*;", code):
-        tracked.append((match.group(1), match.end(),
-                        _scope_end(code, match.start())))
-    for match in re.finditer(
-            r"(?<![\w.!=<>])(\w+)\s*=(?!=)\s*[^;]*\.getName\(\)[^;]*;", code):
-        # A declaration matched above is not a second assignment.
-        if match.group(1) in ("String", "var") or re.search(
-                r"\b(?:String|var)\s+$", code[:match.start()]):
+    def receiver_before(end):
+        """Receiver expression text ending just before offset `end`."""
+        index = end - 1
+        while index >= 0 and code[index] in " \t\r\n":
+            index -= 1
+        last_was_call = False
+        while index >= 0:
+            char = code[index]
+            last_was_call = char in ")]"
+            if char in ")]":
+                depth = 0
+                while index >= 0:
+                    if code[index] in ")]":
+                        depth += 1
+                    elif code[index] in "([{":
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    index -= 1
+                index -= 1
+            elif char == '"':
+                index = code.rfind('"', 0, index) - 1
+            elif char.isalnum() or char == "_":
+                while index >= 0 and (code[index].isalnum() or code[index] == "_"):
+                    index -= 1
+            else:
+                break
+            before_space = index
+            while index >= 0 and code[index] in " \t\r\n":
+                index -= 1
+            spaced = index != before_space
+            if index >= 0 and code[index] == "." and not code.startswith("..", index):
+                index -= 1
+                while index >= 0 and code[index] in " \t\r\n":
+                    index -= 1
+                continue
+            if index >= 0 and (code[index].isalnum() or code[index] in '_)]"') \
+                    and (last_was_call or not spaced or code[index] in ")]"):
+                continue  # attached name/call/literal: getSourceName(), (cast)name
+            break
+        return code[index + 1:end].strip()
+
+    # Reversed: any receiver compared against a getName() result or a
+    # tracked local - literal, constant/literal local, identifier, or
+    # a wider expression. The direct chain and a tracked receiver are
+    # recorded by their own routes above/below, never twice.
+    for match in REVERSED_COMPARE.finditer(code):
+        statement_end = code.find(";", match.end())
+        statement = code[match.end():statement_end if statement_end >= 0 else len(code)]
+        if ".getName()" not in statement and not any(
+                re.search(r"\b" + re.escape(var) + r"\b", statement)
+                for var, _s, _e in tracked):
             continue
-        tracked.append((match.group(1), match.end(),
-                        _scope_end(code, match.start())))
-    tracked = sorted(set(tracked))
-
-    def is_getname_expression(expression, at):
-        if ".getName()" in expression:
-            return True
-        name = expression.strip()
-        return any(name == var and start <= at < end
-                   for var, start, end in tracked)
-
-    # Reversed: "colorValue".equals(f.getName()) / .equals(trackedVar)
-    for match in GETNAME_REVERSED.finditer(code):
         arguments = split_arguments(code, match.end() - 1)
         if not arguments or not is_getname_expression(arguments[0], match.start()):
             continue
-        value = literals[int(match.group(1))]
-        if value is not None:
-            sites["getname_literal"].append((match.group(2), value, line(match.start())))
+        receiver = receiver_before(match.start())
+        if not receiver or receiver.endswith(".getName()") \
+                or receiver.rsplit(".", 1)[-1] == "Objects":
+            continue
+        if re.fullmatch(r"\w+", receiver) and is_tracked(receiver, match.start()):
+            continue
+        record("getname", match.group(1), receiver, match.start())
     # Tracked local as receiver: n.equals("colorValue")
     for var, start, end in tracked:
         receiver = re.compile(
             r"\b" + re.escape(var) +
-            r"\s*\.\s*(equals|equalsIgnoreCase|startsWith|endsWith|contains|matches)\s*\(")
+            r"\s*\.\s*(equals|equalsIgnoreCase|contentEquals|startsWith|endsWith|contains|matches)\s*\(")
         for match in receiver.finditer(code, start, end):
             arguments = split_arguments(code, match.end() - 1)
             if arguments:
                 record("getname", match.group(1), arguments[0], match.start())
-    # Objects.equals(f.getName(), "colorValue") either way round.
-    for match in OBJECTS_EQUALS.finditer(code):
-        arguments = split_arguments(code, match.end() - 1)
-        if not arguments or len(arguments) != 2:
+    # Objects.equals(f.getName(), "colorValue") either way round, and a
+    # static-imported bare equals(...) in the same shape.
+    for pattern in (OBJECTS_EQUALS, BARE_EQUALS):
+        for match in pattern.finditer(code):
+            arguments = split_arguments(code, match.end() - 1)
+            if not arguments or len(arguments) != 2:
+                continue
+            first, second = arguments
+            if is_getname_expression(first, match.start()):
+                record("getname", "equals", second, match.start())
+            elif is_getname_expression(second, match.start()):
+                record("getname", "equals", first, match.start())
+    # ::equals on a literal, constant, tracked local, getName() result,
+    # String, or Objects. A named type's ::equals (Vector2f::equals)
+    # cannot compare a member name and is not a site.
+    for match in METHOD_REF_EQUALS.finditer(code):
+        receiver = receiver_before(match.start())
+        if not receiver:
             continue
-        first, second = arguments
-        if is_getname_expression(first, match.start()):
-            record("getname", "equals", second, match.start())
-        elif is_getname_expression(second, match.start()):
-            record("getname", "equals", first, match.start())
+        if literal_value(receiver, match.start()) is not None:
+            record("getname", "equals", receiver, match.start())
+        elif receiver.endswith(".getName()") or \
+                receiver.rsplit(".", 1)[-1] in ("String", "Objects") or \
+                (re.fullmatch(r"\w+", receiver) and
+                 (is_tracked(receiver, match.start()) or receiver[0].islower())):
+            sites["getname_variable"].append(
+                ("equals", restore(receiver) + "::equals", line(match.start())))
 
     # Pairing units: one resolver/table call or string-array row
-    # carrying the spellings together. Only literals inside a unit
-    # that also carries an SRG spelling are tied proof; an SRG
-    # spelling in an unrelated string (a log message) counts for
-    # nothing, and a unit with MCP spellings but no SRG sibling is
-    # reported for vanilla-paired files in analyze().
-    units = []
-    for match in PAIRING_CALL.finditer(code):
+    # carrying the spellings together, down to a single literal or
+    # resolved constant. Only spellings inside a unit that also
+    # carries an SRG spelling are tied proof; an SRG spelling in an
+    # unrelated string (a log message) counts for nothing, and every
+    # unit in a vanilla-paired file must itself carry an SRG sibling
+    # (or be pinned allowed_unpaired), so a dead paired unit cannot
+    # rescue a live MCP-only row. A unit nested inside a wider unit
+    # (List.of inside Map.entry) is judged as part of the outer unit.
+    def unit_values(fragments, at):
+        values = []
+        for fragment in fragments:
+            for token in re.finditer(r'"\x01(\d+)\x01"|\b(\w+)\b', fragment):
+                if token.group(1) is not None:
+                    value = literals[int(token.group(1))]
+                    if value is not None:
+                        values.append(value)
+                else:
+                    value = resolve_constant(token.group(2), at)
+                    if value is not None:
+                        values.append(value)
+        return values
+
+    def call_end(open_index):
+        depth = 0
+        for index in range(open_index, len(code)):
+            if code[index] in "([{":
+                depth += 1
+            elif code[index] in ")]}":
+                depth -= 1
+                if depth == 0:
+                    return index + 1
+        return len(code)
+
+    units = []  # (values, start, end)
+    for pattern in (PAIRING_CALL, COLLECTION_CALL):
+        for match in pattern.finditer(code):
+            arguments = split_arguments(code, match.end() - 1)
+            if not arguments:
+                continue
+            values = unit_values(arguments, match.start())
+            if values:
+                units.append((values, match.start(), call_end(match.end() - 1)))
+    for match in MAP_OF.finditer(code):
         arguments = split_arguments(code, match.end() - 1)
         if not arguments:
             continue
-        values = [literals[int(marker.group(1))]
-                  for argument in arguments
-                  for marker in PLACEHOLDER.finditer(argument)]
-        values = [value for value in values if value is not None]
-        if len(values) >= 2:
-            units.append((values, match.start()))
-    for match in re.finditer(r"new\s+String\s*\[\]\s*\{", code):
-        body = _brace_body(code, match.end() - 1)
+        # Map.of pairs key/value; each pair is its own unit, so an
+        # SRG spelling in a later pair cannot pair an earlier one.
+        for index in range(0, len(arguments), 2):
+            values = unit_values(arguments[index:index + 2], match.start())
+            if values:
+                units.append((values, match.start(), call_end(match.end() - 1)))
+    array_rows = [match.end() - 1 for match in
+                  re.finditer(r"new\s+String\s*\[\]\s*\{", code)]
+    array_rows += [match.end() - 1 for match in re.finditer(
+        r"\bString\s*\[\]\s*\w+\s*=\s*\{", code)]
+    array_rows += [match.end() - 1 for match in re.finditer(
+        r"(?:new\s+String\s*\[\]\s*\[\]|\bString\s*\[\]\s*\[\]\s*\w+\s*=)\s*\{", code)]
+    for open_index in sorted(set(array_rows)):
+        body = _brace_body(code, open_index)
         if body is None:
             continue
-        values = [literals[int(marker.group(1))]
-                  for marker in PLACEHOLDER.finditer(body)]
-        values = [value for value in values if value is not None]
-        if len(values) >= 2:
-            units.append((values, match.start()))
+        # Innermost brace groups are the rows; an outer group carrying
+        # an SRG spelling must not pair a sibling row that lacks one.
+        groups = []
+        stack = []
+        for offset, char in enumerate(body):
+            if char == "{":
+                stack.append([offset, False])
+            elif char == "}" and stack:
+                start, has_child = stack.pop()
+                if stack:
+                    stack[-1][1] = True
+                if not has_child:
+                    groups.append((body[start + 1:offset],
+                                   open_index + 1 + start,
+                                   open_index + 1 + offset + 1))
+        if not groups:
+            groups = [(body, open_index, open_index + len(body) + 2)]
+        for fragment, start, end in groups:
+            values = unit_values([fragment], start)
+            if values:
+                units.append((values, start, end))
+    kept_units = []
+    for unit in sorted(units, key=lambda item: (item[1], -item[2])):
+        if kept_units and kept_units[-1][1] <= unit[1] and unit[2] <= kept_units[-1][2] \
+                and (kept_units[-1][2] - kept_units[-1][1]) > (unit[2] - unit[1]):
+            continue  # nested inside the wider unit just kept
+        kept_units.append(unit)
+    units = kept_units
     tied = set()
-    for values, at in units:
+    for values, at, _end in units:
         if any(SRG_NAME.match(value) for value in values):
             tied.update(values)
         else:
@@ -670,11 +965,23 @@ def analyze(root=ROOT, classified=None, require_modules=False):
                     problems.append(
                         f"{relative}: paired sibling {srg!r} for {mcp!r} is not an "
                         "SRG spelling")
+            allowed = Counter(tuple(item) for item in entry.get("allowed_unpaired", []))
+            actual_unpaired = Counter(values for values, _line in sites["unpaired_units"])
+            unpaired_lines = {}
             for values, line in sites["unpaired_units"]:
+                unpaired_lines.setdefault(values, []).append(line)
+            for values, count in sorted((actual_unpaired - allowed).items()):
                 problems.append(
-                    f"{relative}:{line}: resolver/table unit {list(values)!r} carries "
-                    "MCP spellings with no SRG sibling in the same unit; the shipped "
-                    "jar only carries the SRG spelling")
+                    f"{relative}:{unpaired_lines[values][0]}: resolver/table unit "
+                    f"{list(values)!r} x{count} carries MCP spellings with no SRG "
+                    "sibling in the same unit; the shipped jar only carries the "
+                    "SRG spelling (pin it in allowed_unpaired only if it is "
+                    "genuinely not a vanilla name row)")
+            for values, count in sorted((allowed - actual_unpaired).items()):
+                problems.append(
+                    f"{relative}: allowed_unpaired unit {list(values)!r} x{count} "
+                    "no longer present; update the census in "
+                    "scripts/check_srg_reflection.py")
         if entry["category"] == "srg-only":
             for _call, name, line in sites["literal"]:
                 if not SRG_NAME.match(name):
