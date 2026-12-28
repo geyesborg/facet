@@ -41,6 +41,18 @@ final class FacetGllessHintBorderColorContractTest {
             assertEquals(0.25f, MemoryUtil.memGetFloat(out + 4L));
             assertEquals(0.5f, MemoryUtil.memGetFloat(out + 8L));
             assertEquals(1.0f, MemoryUtil.memGetFloat(out + 12L));
+
+            MemoryUtil.memPutInt(values, 0);
+            MemoryUtil.memPutInt(values + 4L, 0xFFFFFFFF);
+            MemoryUtil.memPutInt(values + 8L, 0);
+            MemoryUtil.memPutInt(values + 12L, 0xFFFFFFFF);
+            FacetGllessHint.glTexParameterIuivPointer(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, values);
+            DirectGlCaptureEntry.getTexParameter(
+                    "glGetTexParameterIuiv", GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, out);
+            assertEquals(0, MemoryUtil.memGetInt(out));
+            assertEquals(0xFFFFFFFF, MemoryUtil.memGetInt(out + 4L));
+            assertEquals(0, MemoryUtil.memGetInt(out + 8L));
+            assertEquals(0xFFFFFFFF, MemoryUtil.memGetInt(out + 12L));
         } finally {
             VulkanTextureRegistry.captureStore().parameters().forget(texture);
             NativeTextureBindings.current().noteBoundTexture(GL_TEXTURE_2D, savedBound);

@@ -942,13 +942,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 return 0L;
             case SEM_TEX_PARAM_IV:
-                if ((int) c[1] == 0x1004 && fn.name.endsWith("fv") && c[2] != 0L) {
+                if ((int) c[1] == 0x1004 && c[2] != 0L) {
                     // GL_TEXTURE_BORDER_COLOR is the one four-component pname (#2760): the
                     // whole vector is recorded, not the first component the scalar seat reads.
-                    CaptureUploadContext.current().setTextureBorderColorBound((int) c[0],
-                            MemoryUtil.memGetFloat(c[2]), MemoryUtil.memGetFloat(c[2] + 4L),
-                            MemoryUtil.memGetFloat(c[2] + 8L), MemoryUtil.memGetFloat(c[2] + 12L),
-                            paramSite());
+                    setBorderColorVector(false, fn.name, (int) c[0], c[2]);
                 } else if (fn.name.endsWith("fv")) {
                     CaptureUploadContext.current().setTextureParameterBoundFloat((int) c[0], (int) c[1],
                             firstParamFloatValue(c[2]), paramSite());
@@ -967,12 +964,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 return 0L;
             case SEM_TEX_PARAM_IV_DSA:
-                if ((int) c[1] == 0x1004 && fn.name.endsWith("fv") && c[2] != 0L) {
+                if ((int) c[1] == 0x1004 && c[2] != 0L) {
                     // The DSA twin of the border-colour vector seat above (#2760).
-                    CaptureUploadContext.current().setTextureBorderColor((int) c[0],
-                            MemoryUtil.memGetFloat(c[2]), MemoryUtil.memGetFloat(c[2] + 4L),
-                            MemoryUtil.memGetFloat(c[2] + 8L), MemoryUtil.memGetFloat(c[2] + 12L),
-                            paramSite());
+                    setBorderColorVector(true, fn.name, (int) c[0], c[2]);
                 } else if (fn.name.endsWith("fv")) {
                     CaptureUploadContext.current().setTextureParameterFloat((int) c[0], (int) c[1],
                             firstParamFloatValue(c[2]), paramSite());
@@ -2726,6 +2720,38 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         return org.soutalab.facet.vulkan.VulkanDiagnostics.withinLimit(
                 org.soutalab.facet.vulkan.TextureParameterRecord.paramShapeCount(), 24)
                 ? callSite(5) : "";
+    }
+
+    /** Records a four-component GL_TEXTURE_BORDER_COLOR vector from either pointer spelling. */
+    private static void setBorderColorVector(boolean dsa, String name, int targetOrTexture, long values) {
+        float red;
+        float green;
+        float blue;
+        float alpha;
+        if (name.endsWith("fv")) {
+            red = MemoryUtil.memGetFloat(values);
+            green = MemoryUtil.memGetFloat(values + 4L);
+            blue = MemoryUtil.memGetFloat(values + 8L);
+            alpha = MemoryUtil.memGetFloat(values + 12L);
+        } else {
+            boolean unsigned = name.endsWith("Iuiv");
+            red = borderColorComponent(MemoryUtil.memGetInt(values), unsigned);
+            green = borderColorComponent(MemoryUtil.memGetInt(values + 4L), unsigned);
+            blue = borderColorComponent(MemoryUtil.memGetInt(values + 8L), unsigned);
+            alpha = borderColorComponent(MemoryUtil.memGetInt(values + 12L), unsigned);
+        }
+        CaptureUploadContext context = CaptureUploadContext.current();
+        if (dsa) {
+            context.setTextureBorderColor(targetOrTexture, red, green, blue, alpha, paramSite());
+        } else {
+            context.setTextureBorderColorBound(targetOrTexture, red, green, blue, alpha, paramSite());
+        }
+    }
+
+    private static float borderColorComponent(int bits, boolean unsigned) {
+        return unsigned
+                ? ((long) bits & 0xFFFFFFFFL) / (float) 0xFFFFFFFFL
+                : bits / (float) Integer.MAX_VALUE;
     }
 
     /** The first element of an array-valued texture parameter: every scalar pname this record carries is one wide. */

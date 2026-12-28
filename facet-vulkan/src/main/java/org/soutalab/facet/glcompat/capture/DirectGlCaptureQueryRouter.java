@@ -197,8 +197,10 @@ final class DirectGlCaptureQueryRouter {
                     MemoryUtil.memPutFloat(out + (long) i * 4L, border[i]);
                 }
             } else {
+                boolean unsigned = name.endsWith("Iuiv");
                 for (int i = 0; i < 4; i++) {
-                    MemoryUtil.memPutInt(out + (long) i * 4L, colorToInt(border[i]));
+                    MemoryUtil.memPutInt(out + (long) i * 4L,
+                            unsigned ? colorToUnsignedInt(border[i]) : colorToInt(border[i]));
                 }
             }
             return;
@@ -220,6 +222,16 @@ final class DirectGlCaptureQueryRouter {
     /** Color state queried as an integer reports fixed-point components, matching GL's color queries. */
     private static int colorToInt(float value) {
         return (int) (value * COLOR_SCALE);
+    }
+
+    private static int colorToUnsignedInt(float value) {
+        if (!(value > 0.0f)) {
+            return 0;
+        }
+        if (value >= 1.0f) {
+            return 0xFFFFFFFF;
+        }
+        return (int) Math.round(value * (double) 0xFFFFFFFFL);
     }
 
     /** The scalar half of {@link #getInts}; {@link Integer#MIN_VALUE} means "not a tracked scalar pname". */

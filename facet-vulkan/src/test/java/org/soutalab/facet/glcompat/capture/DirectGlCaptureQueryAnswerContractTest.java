@@ -143,6 +143,34 @@ final class DirectGlCaptureQueryAnswerContractTest {
             assertEquals((int) (0.75f * (double) Integer.MAX_VALUE), MemoryUtil.memGetInt(address + 8L));
             assertEquals(Integer.MAX_VALUE, MemoryUtil.memGetInt(address + 12L));
 
+            MemoryUtil.memPutInt(address, 0);
+            MemoryUtil.memPutInt(address + 4L, Integer.MAX_VALUE);
+            MemoryUtil.memPutInt(address + 8L, 0);
+            MemoryUtil.memPutInt(address + 12L, Integer.MAX_VALUE);
+            dispatch("glTexParameteriv", GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, address);
+            for (int i = 0; i < 4; i++) {
+                MemoryUtil.memPutInt(address + (long) i * 4L, -777);
+            }
+            dispatch("glGetTexParameterIiv", GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, address);
+            assertEquals(0, MemoryUtil.memGetInt(address));
+            assertEquals(Integer.MAX_VALUE, MemoryUtil.memGetInt(address + 4L));
+            assertEquals(0, MemoryUtil.memGetInt(address + 8L));
+            assertEquals(Integer.MAX_VALUE, MemoryUtil.memGetInt(address + 12L));
+
+            MemoryUtil.memPutInt(address, 0);
+            MemoryUtil.memPutInt(address + 4L, 0xFFFFFFFF);
+            MemoryUtil.memPutInt(address + 8L, 0);
+            MemoryUtil.memPutInt(address + 12L, 0xFFFFFFFF);
+            dispatch("glTexParameterIuiv", GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, address);
+            for (int i = 0; i < 4; i++) {
+                MemoryUtil.memPutInt(address + (long) i * 4L, -777);
+            }
+            dispatch("glGetTexParameterIuiv", GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, address);
+            assertEquals(0, MemoryUtil.memGetInt(address));
+            assertEquals(0xFFFFFFFF, MemoryUtil.memGetInt(address + 4L));
+            assertEquals(0, MemoryUtil.memGetInt(address + 8L));
+            assertEquals(0xFFFFFFFF, MemoryUtil.memGetInt(address + 12L));
+
             MemoryUtil.memPutFloat(address, -777.0f);
             DirectGlCaptureEntry.getTexParameter(
                     "glGetTexParameterfv", GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, address);

@@ -620,6 +620,23 @@ public final class FacetGllessHint {
         if (values == 0L) {
             return;
         }
+        if (pname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - the one four-component vector pname
+            if (floats) {
+                org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureBorderColor(texture,
+                        org.lwjgl.system.MemoryUtil.memGetFloat(values),
+                        org.lwjgl.system.MemoryUtil.memGetFloat(values + 4L),
+                        org.lwjgl.system.MemoryUtil.memGetFloat(values + 8L),
+                        org.lwjgl.system.MemoryUtil.memGetFloat(values + 12L), "transformer");
+            } else {
+                org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureBorderColor(texture,
+                        org.lwjgl.system.MemoryUtil.memGetInt(values) / (float) Integer.MAX_VALUE,
+                        org.lwjgl.system.MemoryUtil.memGetInt(values + 4L) / (float) Integer.MAX_VALUE,
+                        org.lwjgl.system.MemoryUtil.memGetInt(values + 8L) / (float) Integer.MAX_VALUE,
+                        org.lwjgl.system.MemoryUtil.memGetInt(values + 12L) / (float) Integer.MAX_VALUE,
+                        "transformer");
+            }
+            return;
+        }
         if (floats) {
             org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameterFloat(texture, pname,
                     org.lwjgl.system.MemoryUtil.memGetFloat(values), "transformer");
@@ -627,6 +644,44 @@ public final class FacetGllessHint {
             org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameter(texture, pname,
                     org.lwjgl.system.MemoryUtil.memGetInt(values), "transformer");
         }
+    }
+
+    /** The unsigned-int pointer spelling of the texture-parameter setter, for glTexParameterIuiv. */
+    public static void glTexParameterIuivPointer(int target, int pname, long values) {
+        if (values == 0L) {
+            return;
+        }
+        if (pname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - unsigned normalized components
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureBorderColorBound(target,
+                    unsignedColor(org.lwjgl.system.MemoryUtil.memGetInt(values)),
+                    unsignedColor(org.lwjgl.system.MemoryUtil.memGetInt(values + 4L)),
+                    unsignedColor(org.lwjgl.system.MemoryUtil.memGetInt(values + 8L)),
+                    unsignedColor(org.lwjgl.system.MemoryUtil.memGetInt(values + 12L)), "transformer");
+            return;
+        }
+        org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameterBound(target, pname,
+                org.lwjgl.system.MemoryUtil.memGetInt(values), "transformer");
+    }
+
+    /** The DSA unsigned-int pointer spelling, for glTextureParameterIuiv. */
+    public static void glTextureParameterIuivPointer(int texture, int pname, long values) {
+        if (values == 0L) {
+            return;
+        }
+        if (pname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - unsigned normalized components
+            org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureBorderColor(texture,
+                    unsignedColor(org.lwjgl.system.MemoryUtil.memGetInt(values)),
+                    unsignedColor(org.lwjgl.system.MemoryUtil.memGetInt(values + 4L)),
+                    unsignedColor(org.lwjgl.system.MemoryUtil.memGetInt(values + 8L)),
+                    unsignedColor(org.lwjgl.system.MemoryUtil.memGetInt(values + 12L)), "transformer");
+            return;
+        }
+        org.soutalab.facet.vulkan.CaptureUploadContext.current().setTextureParameter(texture, pname,
+                org.lwjgl.system.MemoryUtil.memGetInt(values), "transformer");
+    }
+
+    private static float unsignedColor(int bits) {
+        return ((long) bits & 0xFFFFFFFFL) / (float) 0xFFFFFFFFL;
     }
 
     /** The float and pointer spellings of the texture-parameter setter, as glTexParameterf/iv/fv/Iiv/Iuiv. */
