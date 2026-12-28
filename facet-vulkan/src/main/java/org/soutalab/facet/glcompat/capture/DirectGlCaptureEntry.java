@@ -1515,15 +1515,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * seat mapping both the raw capability door and the GLSM enable/disable wrappers use.
      */
     public static void mirrorCapability(int capability, boolean enabled) {
+        mirrorCapability(capability, enabled, -1);
+    }
+
+    /** Mirror variant for a texture-2D toggle that already knows the unit it landed on. */
+    public static void mirrorCapability(int capability, boolean enabled, int textureUnit) {
         if (capability < 0 || capability >= 0x10000) {
             return;
         }
-        mirrorCapabilitySeats(capability, enabled);
+        mirrorCapabilitySeats(capability, enabled, textureUnit);
         GlsmEnableState.current().set(capability, enabled);
     }
 
     /** The owner writes of {@link #mirrorCapability}, without the flat-record broadcast. */
     private static void mirrorCapabilitySeats(int capability, boolean enabled) {
+        mirrorCapabilitySeats(capability, enabled, -1);
+    }
+
+    private static void mirrorCapabilitySeats(int capability, boolean enabled, int textureUnit) {
         switch (capability) {
             case 0x0B60: // GL_FOG
                 ImmediateFogState.current().enabled(enabled);
@@ -1612,14 +1621,23 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
                     org.soutalab.facet.vulkan.lane2.RenderStateTable table =
                             org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
-                    int unit = table.activeTextureUnit();
+                    int unit = textureUnit >= 0 ? textureUnit : table.activeTextureUnit();
+                    if (textureUnit < 0) {
+                        int nativeUnit = bindings.activeUnit();
+                        if (nativeUnit >= org.soutalab.facet.vulkan.lane2.RenderStateTable.TEXTURE_UNITS) {
+                            unit = nativeUnit;
+                        }
+                    }
                     bindings.enabled2d(unit, enabled);
-                    // In single-table mode the table is the state store every route writes.
-                    table.setTexture2dEnabled(enabled);
-                    // The mirror's single texture-2D flag is the base sampler's, adopted by
-                    // syncFromHousehold at excursion exit; a base-unit toggle must move it or
-                    // the exit adoption resurrects the pre-excursion value.
-                    if (unit == 0) Lane2StateMirror.current().setTexture2dEnabled(enabled);
+                    if (unit >= 0 && unit < org.soutalab.facet.vulkan.lane2.RenderStateTable.TEXTURE_UNITS) {
+                        // In single-table mode the table is the state store every route writes;
+                        // a selected unit above the 16-seat table has no table slot to update.
+                        table.setTexture2dEnabled(enabled);
+                        // The mirror's single texture-2D flag is the base sampler's, adopted by
+                        // syncFromHousehold at excursion exit; a base-unit toggle must move it or
+                        // the exit adoption resurrects the pre-excursion value.
+                        if (unit == 0) Lane2StateMirror.current().setTexture2dEnabled(enabled);
+                    }
                 } else {
                     bindings.enabled2d(enabled);
                     Lane2StateMirror.current().setTexture2dEnabled(enabled);
@@ -1683,6 +1701,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     break;
                 default:
                     break;
+            }
+            if (capability == 0x0C11) {
+                NativeRasterState.current().noteScissorToggle();
             }
             mirrorCapabilitySeats(capability, enabled);
             return;

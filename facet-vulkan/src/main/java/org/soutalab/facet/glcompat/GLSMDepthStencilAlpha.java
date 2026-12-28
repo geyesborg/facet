@@ -450,23 +450,25 @@ public final class GLSMDepthStencilAlpha {
         }
 
     public static void enableAlphaTest() {
-            applyAlphaTestEnabledState(true);
-            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_ALPHA_TEST, true);
+            if (applyAlphaTestEnabledState(true)) {
+                org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_ALPHA_TEST, true);
+            }
         }
 
     public static void disableAlphaTest() {
-            applyAlphaTestEnabledState(false);
-            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_ALPHA_TEST, false);
+            if (applyAlphaTestEnabledState(false)) {
+                org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_ALPHA_TEST, false);
+            }
         }
 
     /** GLSM cache/deferral update for the raw/indexed doors that own their flat record. */
-    public static void applyAlphaTestEnabledState(boolean enabled) {
+    public static boolean applyAlphaTestEnabledState(boolean enabled) {
             final RecordMode mode = DisplayListManager.getRecordMode();
             if (mode != RecordMode.NONE) {
                 if (enabled) DisplayListManager.recordEnable(GL11.GL_ALPHA_TEST);
                 else DisplayListManager.recordDisable(GL11.GL_ALPHA_TEST);
                 if (mode == RecordMode.COMPILE) {
-                    return;
+                    return false;
                 }
             }
             final DeferredAlphaHandler ah = GLSMHooks.alphaHandler;
@@ -480,6 +482,7 @@ public final class GLSMDepthStencilAlpha {
                 ctx().alphaTest.disable();
             }
             ctx().fragmentGeneration++;
+            return true;
         }
 
     public static void enableDepthTest() {

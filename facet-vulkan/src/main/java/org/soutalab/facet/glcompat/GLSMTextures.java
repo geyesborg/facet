@@ -332,7 +332,7 @@ public final class GLSMTextures {
         else ctx().textures.getTextureUnitStates(textureUnit).disable();
         if (mirror) {
             org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry
-                    .mirrorCapability(GL11.GL_TEXTURE_2D, enabled);
+                    .mirrorCapability(GL11.GL_TEXTURE_2D, enabled, textureUnit);
         }
     }
 
