@@ -163,7 +163,38 @@ public final class GLSMMatrices {
         }
     }
 
+    /**
+     * Whether a translate/scale triple is finite on the float values the
+     * stack actually receives (the glRotated convention): a NaN/infinite
+     * component, or a finite double that casts to float infinity, would
+     * write NaN/Infinity into the tracked stack top and the recorded
+     * relative transform, poisoning every later draw until pop/load.
+     * GL defines no error for these inputs, so the refusal is silent,
+     * as with glRotatef; zero and negative scale factors stay valid.
+     */
+    public static boolean finiteTransform(float x, float y, float z) {
+        return Float.isFinite(x) && Float.isFinite(y) && Float.isFinite(z);
+    }
+
+    /** Double form of {@link #finiteTransform(float, float, float)}, judged on the float cast. */
+    public static boolean finiteTransform(double x, double y, double z) {
+        return finiteTransform((float) x, (float) y, (float) z);
+    }
+
     public static void glTranslatef(float x, float y, float z) {
+        if (!finiteTransform(x, y, z)) {
+            // Record first, then refuse (the glOrtho placement): a refused
+            // call compiled into a list is recorded as the raw TRANSLATE
+            // command so replay re-enters this guard and refuses again,
+            // instead of baking NaN/Infinity into the relative transform.
+            // The guard sits before beforeMatrixChange, so no stack,
+            // generation or exit-capture state moves.
+            final RecordMode recordMode = DisplayListManager.getRecordMode();
+            if (recordMode != RecordMode.NONE) {
+                DisplayListManager.recordTranslate(x, y, z);
+            }
+            return;
+        }
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -178,6 +209,13 @@ public final class GLSMMatrices {
     }
 
     public static void glTranslated(double x, double y, double z) {
+        if (!finiteTransform(x, y, z)) {
+            final RecordMode recordMode = DisplayListManager.getRecordMode();
+            if (recordMode != RecordMode.NONE) {
+                DisplayListManager.recordTranslate(x, y, z);
+            }
+            return;
+        }
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -192,6 +230,14 @@ public final class GLSMMatrices {
     }
 
     public static void glScalef(float x, float y, float z) {
+        if (!finiteTransform(x, y, z)) {
+            // Record first, then refuse, as with glTranslatef above.
+            final RecordMode recordMode = DisplayListManager.getRecordMode();
+            if (recordMode != RecordMode.NONE) {
+                DisplayListManager.recordScale(x, y, z);
+            }
+            return;
+        }
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -206,6 +252,13 @@ public final class GLSMMatrices {
     }
 
     public static void glScaled(double x, double y, double z) {
+        if (!finiteTransform(x, y, z)) {
+            final RecordMode recordMode = DisplayListManager.getRecordMode();
+            if (recordMode != RecordMode.NONE) {
+                DisplayListManager.recordScale(x, y, z);
+            }
+            return;
+        }
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
         final RecordMode mode = DisplayListManager.getRecordMode();
