@@ -103,15 +103,19 @@ final class ClsScreen {
         final ClsExpression textScale;
         final ClsExpression shadow;
         final BufferedImage image;
+        final List<BufferedImage> slides;
+        final ClsExpression frame;
         final ClsFont font;
 
         Element(JsonObject data, List<ClsExpression> wrapperConditions, ClsAssets assets,
                 Map<String, ClsFont> fonts) throws IOException {
-            boolean isText = switch (property(data, "parent", "")) {
+            String parent = property(data, "parent", "");
+            boolean isText = switch (parent) {
                 case "builtin/text" -> true;
-                case "builtin/image" -> false;
+                case "builtin/image", "builtin/slideshow" -> false;
                 default -> throw invalid("unsupported render parent");
             };
+            boolean isSlideshow = parent.equals("builtin/slideshow");
             positionAnchor = Anchor.valueOf(property(data, "position_type", "TOP_LEFT"));
             offsetAnchor = Anchor.valueOf(property(data, "offset_pos", positionAnchor.name()));
             this.wrapperConditions = wrapperConditions;
@@ -122,8 +126,31 @@ final class ClsScreen {
             textScale = isText ? expression(data, "scale", ONE) : ONE;
             shadow = expression(data, "shadow", ALWAYS);
             String id = property(data, "image", isText ? ClsAssets.DEFAULT_FONT : "");
-            image = isText ? null : assets.image(id);
-            if (!isText && image == null) throw new IOException("missing image " + id);
+            // A slideshow inherits the image fields except loop:
+            // every '#' in the pattern takes the slide index, slides
+            // load in index order until the first missing one (a
+            // missing index 0 is skipped, not the end), and frame
+            // selects the slide instead of a GIF frame.
+            frame = isSlideshow ? expression(data, "frame", ClsExpression.compile("time")) : null;
+            if (isSlideshow) {
+                List<BufferedImage> loaded = new ArrayList<>();
+                for (int index = 0; index <= 999; index++) {
+                    BufferedImage slide = assets.image(id.replace("#", Integer.toString(index)));
+                    if (slide == null) {
+                        if (index == 0 && id.contains("#")) continue;
+                        break;
+                    }
+                    loaded.add(slide);
+                    if (!id.contains("#")) break;
+                }
+                if (loaded.isEmpty()) throw new IOException("missing slideshow image " + id);
+                slides = List.copyOf(loaded);
+                image = slides.get(0);
+            } else {
+                slides = null;
+                image = isText ? null : assets.image(id);
+                if (!isText && image == null) throw new IOException("missing image " + id);
+            }
             if (isText && !fonts.containsKey(id)) {
                 if (fonts.size() >= 8) throw invalid("font sheet limit");
                 BufferedImage sheet = assets.image(id);
@@ -572,10 +599,11 @@ final class ClsScreen {
             }
             {
                 String ref = parent.getAsString();
-                if (ref.equals("builtin/slideshow") || ref.equals("builtin/panorama")) {
+                if (ref.equals("builtin/panorama")) {
                     throw invalid("unsupported render parent: " + ref);
                 }
-                if (!ref.equals("builtin/text") && !ref.equals("builtin/image")) {
+                if (!ref.equals("builtin/text") && !ref.equals("builtin/image")
+                        && !ref.equals("builtin/slideshow")) {
                     // A copy: the merged element's own image may reuse a
                     // file already in this parent chain without cycling.
                     return element(inheritParent(wrapper, parentSeen), conditions, seen,
@@ -642,14 +670,18 @@ final class ClsScreen {
         JsonObject parent;
         if (parentData.isJsonPrimitive() && parentData.getAsJsonPrimitive().isString()) {
             String aliasRef = parentData.getAsString();
-            if (aliasRef.equals("builtin/slideshow")
-                    || aliasRef.equals("builtin/panorama")) {
+            if (aliasRef.equals("builtin/panorama")) {
                 throw new IOException("parent reference " + ref
                         + " ignored: unsupported render parent: " + aliasRef);
             }
             JsonObject alias = new JsonObject();
             alias.add("parent", parentData);
-            parent = inheritParent(alias, parentSeen);
+            // An alias naming a builtin type is the type itself,
+            // with the child's fields supplying the rest; only a
+            // reference to another file recurses.
+            parent = aliasRef.equals("builtin/text") || aliasRef.equals("builtin/image")
+                            || aliasRef.equals("builtin/slideshow") ? alias
+                    : inheritParent(alias, parentSeen);
         } else if (parentData.isJsonObject()) {
             parent = parentData.getAsJsonObject();
             JsonElement grandparent = parent.get("parent");
@@ -664,8 +696,7 @@ final class ClsScreen {
                             + " ignored: invalid parent field");
                 }
                 String grandparentRef = grandparent.getAsString();
-                if (grandparentRef.equals("builtin/slideshow")
-                        || grandparentRef.equals("builtin/panorama")) {
+                if (grandparentRef.equals("builtin/panorama")) {
                     throw new IOException("parent reference " + ref
                             + " ignored: unsupported render parent: "
                             + grandparentRef);
@@ -1042,12 +1073,21 @@ final class ClsScreen {
                     }
                 }
             } else {
+                BufferedImage drawn = item.image;
+                if (item.slides != null) {
+                    // frame is the slide index; dimension refuses a
+                    // non-finite value, and an out-of-range index
+                    // holds the nearest loaded slide rather than
+                    // wrapping or drawing nothing.
+                    int index = (int) Math.floor(dimension(item.frame, env));
+                    drawn = item.slides.get(Math.clamp(index, 0, item.slides.size() - 1));
+                }
                 int w = coordinate(dimension(item.position.width, env));
                 int h = coordinate(dimension(item.position.height, env));
                 double u = dimension(item.uv.x, env);
                 double v = dimension(item.uv.y, env);
-                int iw = item.image.getWidth();
-                int ih = item.image.getHeight();
+                int iw = drawn.getWidth();
+                int ih = drawn.getHeight();
                 int u1 = coordinate(u * iw);
                 int v1 = coordinate(v * ih);
                 int u2 = coordinate((u + dimension(item.uv.width, env)) * iw);
@@ -1055,7 +1095,7 @@ final class ClsScreen {
                 x -= coordinate(item.offsetAnchor.x * w);
                 y -= coordinate(item.offsetAnchor.y * h);
                 if (w > 0 && h > 0 && u1 != u2 && v1 != v2 && color >>> 24 != 0) {
-                    g.drawImage(tintedImage(item.image, color), x, y, x + w, y + h, u1, v1, u2, v2, null);
+                    g.drawImage(tintedImage(drawn, color), x, y, x + w, y + h, u1, v1, u2, v2, null);
                 }
             }
             return true;
