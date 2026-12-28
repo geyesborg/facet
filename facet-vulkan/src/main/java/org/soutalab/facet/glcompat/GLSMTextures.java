@@ -369,8 +369,23 @@ public final class GLSMTextures {
     }
 
     public static void glClientActiveTexture(int texture) {
+        // An enum outside GL_TEXTURE0..GL_TEXTURE0+MAX_TEXTURE_UNITS-1 is
+        // undefined and records GL_INVALID_ENUM, as glActiveTexture's guard
+        // does; returning silently would make glGetError report GL_NO_ERROR.
+        // A defined unit past the tracked coordinate table
+        // (MAX_TEXTURE_COORDS) is valid but untracked: warn and leave the
+        // client unit standing, with no error. Client state is not compiled
+        // into a display list, so both refusals answer at call time in
+        // every record mode and neither moves the unit or the exit capture.
+        if (texture < GL13.GL_TEXTURE0
+                || texture - GL13.GL_TEXTURE0 >= GLStateManager.MAX_TEXTURE_UNITS) {
+            warnOnce("client-active-texture-" + texture,
+                "glClientActiveTexture({}) is not a valid texture unit enum; ignoring", texture);
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         final int unit = texture - GL13.GL_TEXTURE0;
-        if (unit < 0 || unit >= MAX_TEXTURE_COORDS) {
+        if (unit >= MAX_TEXTURE_COORDS) {
             warnOnce("client-active-texture-" + texture,
                 "glClientActiveTexture({}) is outside the {} supported texture coordinate units; ignoring", texture, MAX_TEXTURE_COORDS);
             return;
