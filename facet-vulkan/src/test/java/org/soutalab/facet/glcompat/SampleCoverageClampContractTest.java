@@ -1,0 +1,159 @@
+package org.soutalab.facet.glcompat;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL13;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
+import org.soutalab.facet.vulkan.NativeRasterState;
+
+/**
+ * {@code glSampleCoverage} clamps its value into [0,1] in GL rather than
+ * erroring, and the GLSM seat is the only place the pair lives (the
+ * executor's {@code sampleCoverage} is an empty sink), so storing the raw
+ * value made {@code GL_SAMPLE_COVERAGE_VALUE} answer a coverage GL never
+ * held. The clamp now happens once in the seat, so the recorded pair and
+ * the query agree. NaN cannot be clamped into order, so the whole call is
+ * refused with {@code GL_INVALID_VALUE}: neither the value nor the invert
+ * flag moves and the batch-state generation does not bump. Display-list
+ * recording still comes first, so compile-only records silently and the
+ * refusal (or the clamp) lands on replay.
+ */
+final class SampleCoverageClampContractTest {
+
+    private static final int GL_COMPILE = 0x1300;
+    private static final int GL_COMPILE_AND_EXECUTE = 0x1301;
+    // Id no other test in this module compiles, so the shared static cache cannot collide.
+    private static final int LIST_ID = 780261;
+
+    private final boolean savedBypassCache = GLStateManager.BYPASS_CACHE;
+    private final float savedValue = GLStateManager.ctx().sampleCoverageValue;
+    private final boolean savedInvert = GLStateManager.ctx().sampleCoverageInvert;
+
+    @AfterEach
+    void cleanup() {
+        DisplayListManager.glDeleteLists(LIST_ID, 1);
+        DisplayListManager.abortIfLeaked();
+        GLStateManager.BYPASS_CACHE = savedBypassCache;
+        // Restore the pair exactly as found, without going through the seat.
+        GLStateManager.ctx().sampleCoverageValue = savedValue;
+        GLStateManager.ctx().sampleCoverageInvert = savedInvert;
+        DirectGlExecutor.EXECUTOR.getError();
+    }
+
+    private static float queriedValue() {
+        return GLSMQueries.glGetFloat(GL13.GL_SAMPLE_COVERAGE_VALUE);
+    }
+
+    @Test
+    void outOfRangeValuesClampOnceInBothCacheModes() {
+        for (boolean bypass : new boolean[] {false, true}) {
+            GLStateManager.BYPASS_CACHE = bypass;
+            DirectGlExecutor.EXECUTOR.getError();
+
+            GLSMRasterizer.glSampleCoverage(-0.5f, true);
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "a value below 0 clamps, it does not error (BYPASS_CACHE=" + bypass + ")");
+            assertEquals(0.0f, queriedValue(), "a value below 0 answers as 0");
+            assertTrue(GLSMQueries.glGetBoolean(GL13.GL_SAMPLE_COVERAGE_INVERT),
+                    "the invert flag still lands with a clamped value");
+
+            GLSMRasterizer.glSampleCoverage(1.5f, false);
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "a value above 1 clamps, it does not error");
+            assertEquals(1.0f, queriedValue(), "a value above 1 answers as 1");
+            assertFalse(GLSMQueries.glGetBoolean(GL13.GL_SAMPLE_COVERAGE_INVERT),
+                    "the invert flag still lands with a clamped value");
+
+            GLSMRasterizer.glSampleCoverage(Float.POSITIVE_INFINITY, false);
+            assertEquals(1.0f, queriedValue(), "+Infinity clamps to 1");
+            GLSMRasterizer.glSampleCoverage(Float.NEGATIVE_INFINITY, false);
+            assertEquals(0.0f, queriedValue(), "-Infinity clamps to 0");
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "infinite values clamp, they do not error");
+
+            GLSMRasterizer.glSampleCoverage(0.25f, true);
+            assertEquals(0.25f, queriedValue(), "an in-range value lands unchanged");
+            GLSMRasterizer.glSampleCoverage(0.0f, false);
+            assertEquals(0.0f, queriedValue(), "the 0 boundary stays valid");
+            GLSMRasterizer.glSampleCoverage(1.0f, false);
+            assertEquals(1.0f, queriedValue(), "the 1 boundary stays valid");
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "boundary values record no error");
+        }
+    }
+
+    @Test
+    void nanIsRefusedWholeAndMovesNothing() {
+        for (boolean bypass : new boolean[] {false, true}) {
+            GLStateManager.BYPASS_CACHE = bypass;
+            GLSMRasterizer.glSampleCoverage(0.25f, true);
+            DirectGlExecutor.EXECUTOR.getError();
+            final int generation = GLStateManager.ctx().batchStateGeneration;
+
+            GLSMRasterizer.glSampleCoverage(Float.NaN, false);
+            assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                    "NaN records GL_INVALID_VALUE (BYPASS_CACHE=" + bypass + ")");
+            GLStateManager.glSampleCoverage(Float.NaN, false);
+            assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                    "the GLStateManager spelling converges on the same refusal");
+            NativeRasterState.glSampleCoverage(Float.NaN, false);
+            assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                    "the transformer door converges on the same refusal");
+
+            assertEquals(0.25f, queriedValue(), "a refused NaN leaves the value unchanged");
+            assertTrue(GLSMQueries.glGetBoolean(GL13.GL_SAMPLE_COVERAGE_INVERT),
+                    "a refused NaN leaves the invert flag unchanged");
+            assertEquals(generation, GLStateManager.ctx().batchStateGeneration,
+                    "a refused NaN must not bump the batch generation");
+            assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                    "the recorded error is read-and-clear");
+        }
+    }
+
+    @Test
+    void displayListRecordsFirstThenClampsOrRefusesOnReplay() {
+        GLSMRasterizer.glSampleCoverage(0.25f, true);
+        DirectGlExecutor.EXECUTOR.getError();
+        final int generation = GLStateManager.ctx().batchStateGeneration;
+
+        DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+        GLSMRasterizer.glSampleCoverage(Float.NaN, false);
+        assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                "compile-only records a NaN silently, with no error at record time");
+        DisplayListManager.glEndList();
+        assertEquals(0.25f, queriedValue(), "compile-only does not execute the call");
+        DisplayListManager.glCallList(LIST_ID);
+        assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                "replay validates and records GL_INVALID_VALUE");
+        assertEquals(0.25f, queriedValue(), "replaying a refused NaN moves no value");
+        assertTrue(GLSMQueries.glGetBoolean(GL13.GL_SAMPLE_COVERAGE_INVERT),
+                "replaying a refused NaN moves no invert flag");
+        assertEquals(generation, GLStateManager.ctx().batchStateGeneration,
+                "a refused NaN in a list must not bump the batch generation");
+
+        DisplayListManager.glNewList(LIST_ID, GL_COMPILE_AND_EXECUTE);
+        GLSMRasterizer.glSampleCoverage(Float.NaN, false);
+        assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                "compile-and-execute errors at once");
+        DisplayListManager.glEndList();
+        DisplayListManager.glCallList(LIST_ID);
+        assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                "compile-and-execute errors again on replay");
+
+        DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+        GLSMRasterizer.glSampleCoverage(2.0f, false);
+        DisplayListManager.glEndList();
+        assertEquals(0.25f, queriedValue(), "compile-only does not execute a clamped value");
+        DisplayListManager.glCallList(LIST_ID);
+        assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                "replaying an out-of-range value clamps, it does not error");
+        assertEquals(1.0f, queriedValue(), "replay clamps the recorded value to 1");
+        assertFalse(GLSMQueries.glGetBoolean(GL13.GL_SAMPLE_COVERAGE_INVERT),
+                "replay lands the recorded invert flag");
+    }
+}

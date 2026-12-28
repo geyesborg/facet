@@ -536,11 +536,27 @@ public final class GLSMRasterizer {
                     return;
                 }
             }
+            // GL clamps the coverage value into [0,1] rather than erroring, so
+            // clamp once here: the recorded pair is the only seat (the
+            // executor's sampleCoverage is an empty sink) and the
+            // GL_SAMPLE_COVERAGE_VALUE query answers from it, so storing the
+            // raw value made the query report a coverage GL never held.
+            // NaN cannot be clamped into order, so the whole call is refused
+            // with GL_INVALID_VALUE and neither the value nor the invert flag
+            // moves. Validation sits after display-list recording and before
+            // beforeUncapturedStateChange(), so a refused call bumps no
+            // batch-state generation, compile-only records silently, and
+            // replay (which re-enters here) records the error again.
+            if (Float.isNaN(value)) {
+                EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+                return;
+            }
+            final float clamped = Math.max(0.0f, Math.min(1.0f, value));
             beforeUncapturedStateChange();
             final GLContextState glCtx = ctx();
-            glCtx.sampleCoverageValue = value;
+            glCtx.sampleCoverageValue = clamped;
             glCtx.sampleCoverageInvert = invert;
-            EXECUTOR.sampleCoverage(value, invert);
+            EXECUTOR.sampleCoverage(clamped, invert);
         }
 
     // Tessellation / sample-shading seats (e192). No seat and no raw route
