@@ -3,6 +3,7 @@ package org.soutalab.facet.core.cem;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -65,6 +66,97 @@ public final class CemModelParser {
         }
         segments[segment] = value.substring(start);
         return segments;
+    }
+
+    // Perf seat 521 (under #1822): a numeric animation value was spelled
+    // out through new BigDecimal(Double.toString(value)).toPlainString()
+    // on every numeric entry while parsing a CEM model. The plain
+    // spelling is now read off the Double.toString token in place: a
+    // token with no exponent already is its plain spelling (except
+    // -0.0, whose sign BigDecimal dropped), and an exponent token is
+    // the same digits with the point shifted by the exponent, filled
+    // into one exact-sized char array. Trailing mantissa zeros keep
+    // their places exactly as BigDecimal's scale ruled (1.0E-4 stays
+    // 0.00010, 1.0E7 stays 10000000). Caller keeps the finite check:
+    // Double.toString of a finite value is [-]digits.digits with an
+    // optional E exponent, which is all this scan accepts.
+    static String plainDecimalSpelling(double value) {
+        String token = Double.toString(value);
+        int e = token.indexOf('E');
+        if (e < 0) {
+            return token.equals("-0.0") ? "0.0" : token;
+        }
+        int exponent = 0;
+        int i = e + 1;
+        boolean exponentNegative = false;
+        if (token.charAt(i) == '-') {
+            exponentNegative = true;
+            i++;
+        }
+        for (; i < token.length(); i++) {
+            exponent = exponent * 10 + (token.charAt(i) - '0');
+        }
+        if (exponentNegative) {
+            exponent = -exponent;
+        }
+        int dot = token.indexOf('.');
+        boolean negative = token.charAt(0) == '-';
+        int start = negative ? 1 : 0;
+        int intLength = dot - start;
+        int fracLength = e - dot - 1;
+        int digitsLength = intLength + fracLength;
+        int scale = fracLength - exponent;
+        int signLength = negative ? 1 : 0;
+        char[] out;
+        int p = 0;
+        if (scale <= 0) {
+            out = new char[signLength + digitsLength - scale];
+            if (negative) {
+                out[p++] = '-';
+            }
+            token.getChars(start, dot, out, p);
+            p += intLength;
+            token.getChars(dot + 1, e, out, p);
+            p += fracLength;
+            Arrays.fill(out, p, out.length, '0');
+        } else {
+            int point = digitsLength - scale;
+            if (point > 0) {
+                out = new char[signLength + digitsLength + 1];
+                if (negative) {
+                    out[p++] = '-';
+                }
+                if (point <= intLength) {
+                    token.getChars(start, start + point, out, p);
+                    p += point;
+                    out[p++] = '.';
+                    token.getChars(start + point, dot, out, p);
+                    p += intLength - point;
+                    token.getChars(dot + 1, e, out, p);
+                } else {
+                    token.getChars(start, dot, out, p);
+                    p += intLength;
+                    int take = point - intLength;
+                    token.getChars(dot + 1, dot + 1 + take, out, p);
+                    p += take;
+                    out[p++] = '.';
+                    token.getChars(dot + 1 + take, e, out, p);
+                }
+            } else {
+                out = new char[signLength + 2 - point + digitsLength];
+                if (negative) {
+                    out[p++] = '-';
+                }
+                out[p++] = '0';
+                out[p++] = '.';
+                Arrays.fill(out, p, p - point, '0');
+                p += -point;
+                token.getChars(start, dot, out, p);
+                p += intLength;
+                token.getChars(dot + 1, e, out, p);
+            }
+        }
+        return new String(out);
     }
 
     private CemModelParser() {}
@@ -616,7 +708,7 @@ public final class CemModelParser {
                 if (!Double.isFinite(n.value())) {
                     throw new CemParseException("Animation value for '" + key + "' must be a finite number");
                 }
-                return new java.math.BigDecimal(Double.toString(n.value())).toPlainString();
+                return plainDecimalSpelling(n.value());
             }
             throw new CemParseException("Animation value for '" + key + "' must be a string or number");
         }
