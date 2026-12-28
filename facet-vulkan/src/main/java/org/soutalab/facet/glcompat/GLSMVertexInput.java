@@ -289,12 +289,33 @@ public final class GLSMVertexInput {
         }
 
     public static void glInterleavedArrays(int format, int stride, long pointer) {
+            // Validate before the shader-active gate and before any array
+            // state moves: an undefined format is GL_INVALID_ENUM and a
+            // negative stride is GL_INVALID_VALUE, with every client array
+            // left standing. Returning silently (or, for a negative stride,
+            // installing the pointers anyway) made glGetError report
+            // GL_NO_ERROR for a refused call. Client-array state is not
+            // compiled into a display list, so both refusals answer at call
+            // time in every record mode and neither rejects the exit
+            // capture. Format is checked first, so a call that is wrong in
+            // both ways records GL_INVALID_ENUM.
+            final InterleavedLayout layout = layoutFor(format);
+            if (layout == null) {
+                warnOnce("interleaved-format-" + format,
+                    "glInterleavedArrays format 0x{} is not a defined interleaved format; ignoring",
+                    Integer.toHexString(format));
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+                return;
+            }
+            if (stride < 0) {
+                warnOnce("interleaved-stride-" + stride,
+                    "glInterleavedArrays stride {} is negative; ignoring", stride);
+                EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+                return;
+            }
             if (!ShaderManager.getInstance().isActive()) {
                 return;
             }
-
-            final InterleavedLayout layout = layoutFor(format);
-            if (layout == null) return; // Invalid format
 
             if (stride == 0) stride = layout.defstride();
 
