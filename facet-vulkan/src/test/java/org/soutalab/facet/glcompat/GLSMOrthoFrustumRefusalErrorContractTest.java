@@ -28,7 +28,7 @@ final class GLSMOrthoFrustumRefusalErrorContractTest {
     private static final int GL_COMPILE = 0x1300;
     private static final int GL_COMPILE_AND_EXECUTE = 0x1301;
     // Id no other test in this module compiles, so the shared static cache cannot collide.
-    private static final int LIST_ID = 780237;
+    private static final int LIST_ID = 780295;
 
     @BeforeEach
     void holder() {
