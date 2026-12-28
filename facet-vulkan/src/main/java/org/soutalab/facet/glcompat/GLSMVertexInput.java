@@ -172,6 +172,8 @@ public final class GLSMVertexInput {
      * still reached the executor but does not re-run the pre-bind hook.
      */
     private static void noteVertexArrayBound(GLContextState glCtx, int array) {
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindVertexArray(array);
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindAttribs(array);
         if (glCtx.boundVAO != array) {
             glCtx.boundVAO = array;
             glCtx.vaos.onBindVertexArrayPre(array);

@@ -1331,6 +1331,18 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         return FramebufferBindings.current().bindSerial();
     }
 
+    /** Mirrors the bound pixel-pack buffer into the installed capture entry the readback paths read. */
+    public static void notePixelPackBuffer(int buffer) {
+        DirectGlCaptureEntry entry = installed;
+        if (entry != null) entry.pixelPackBuffer = buffer;
+    }
+
+    /** Clears the installed capture entry's pixel-pack binding when it named the deleted buffer. */
+    public static void forgetPixelPackBuffer(int buffer) {
+        DirectGlCaptureEntry entry = installed;
+        if (entry != null && entry.pixelPackBuffer == buffer) entry.pixelPackBuffer = 0;
+    }
+
     /** The bound pixel pack buffer record (the unpack half lives in {@link PixelUnpackState}). */
     public static int pixelPackBuffer() {
         DirectGlCaptureEntry entry = installed;
@@ -3016,13 +3028,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     /** The transformer's buffer-binding route: the same seat writes the dispatch makes. */
     public static void bindBufferRoute(int target, int name) {
         DirectGlCaptureEntry entry = installed;
-        if (entry == null) {
-            if (target == 0x8892) { // GL_ARRAY_BUFFER
-                NativeGeometryBuffer.bindId(name);
-            }
-            return;
-        }
-        entry.bindBuffer(target, name);
+        if (entry != null) entry.bindBuffer(target, name);
         GLSMBuffers.glBindBuffer(target, name);
     }
 

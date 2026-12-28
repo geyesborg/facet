@@ -1679,6 +1679,27 @@ public final class DirectGlStateTracker {
             case 0x0C01 -> this.shell.framebufferController.drawBuffer(); // GL_DRAW_BUFFER
             case 0x0C02 -> this.shell.framebufferController.readBuffer(); // GL_READ_BUFFER
             case 0x8919 -> this.shell.resourceStore.boundSampler(this.shell.resourceStore.activeTextureUnit); // GL_SAMPLER_BINDING
+            case 0x84E0 -> 0x84C0 + this.shell.resourceStore.activeTextureUnit; // GL_ACTIVE_TEXTURE
+            case 0x85B5 -> this.shell.drawAssembler.boundVertexArray; // GL_VERTEX_ARRAY_BINDING
+            case 0x8CA6 -> this.shell.framebufferController.boundFramebufferId(0x8D40); // GL_FRAMEBUFFER_BINDING / GL_DRAW_FRAMEBUFFER_BINDING
+            case 0x8CAA -> this.shell.framebufferController.boundFramebufferId(0x8CA8); // GL_READ_FRAMEBUFFER_BINDING
+            case 0x8CA7 -> this.shell.framebufferController.boundRenderbuffer; // GL_RENDERBUFFER_BINDING
+            case 0x8894 -> org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId(); // GL_ARRAY_BUFFER_BINDING
+            case 0x8895 -> this.shell.resourceStore.boundBuffers.getOrDefault(0x8893, 0); // GL_ELEMENT_ARRAY_BUFFER_BINDING
+            case 0x88ED -> this.shell.resourceStore.boundBuffers.getOrDefault(0x88EB, 0); // GL_PIXEL_PACK_BUFFER_BINDING
+            case 0x88EF -> this.shell.resourceStore.boundBuffers.getOrDefault(0x88EC, 0); // GL_PIXEL_UNPACK_BUFFER_BINDING
+            case 0x8F36 -> this.shell.resourceStore.boundBuffers.getOrDefault(0x8F36, 0); // GL_COPY_READ_BUFFER_BINDING
+            case 0x8F37 -> this.shell.resourceStore.boundBuffers.getOrDefault(0x8F37, 0); // GL_COPY_WRITE_BUFFER_BINDING
+            case 0x8A28 -> this.shell.resourceStore.boundBuffers.getOrDefault(0x8A11, 0); // GL_UNIFORM_BUFFER_BINDING
+            case 0x90D6 -> this.shell.resourceStore.boundBuffers.getOrDefault(0x90D2, 0); // GL_SHADER_STORAGE_BUFFER_BINDING
+            case 0x0BA2 -> this.viewport[0]; // GL_VIEWPORT
+            case 0x0C10 -> this.scissor[0]; // GL_SCISSOR_BOX
+            case 0x0C23 -> this.colorMask[0] ? 1 : 0; // GL_COLOR_WRITEMASK
+            case 0x0B22, 0x846E -> roundToInt(org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMin()); // GL_LINE_WIDTH_RANGE
+            case 0x0B12, 0x846D -> roundToInt(org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin()); // GL_POINT_SIZE_RANGE
+            case 0x0B70 -> roundToInt((float) this.depthRange[0]); // GL_DEPTH_RANGE
+            case 0x8005 -> colorToInt(this.blendColor[0]); // GL_BLEND_COLOR
+            case 0x0C22 -> colorToInt(this.clearColor[0]); // GL_COLOR_CLEAR_VALUE
             // The texture binding family answers from the resource store's per-(unit, target)
             // binding record: a texture bound to a non-2D target stays bound to that target
             // while the unit's other targets are rebound, so each pname reads its own target's
@@ -1729,24 +1750,57 @@ public final class DirectGlStateTracker {
     }
 
     public void getInteger(int pname, IntBuffer params) {
-        if (pname == GL_VIEWPORT) {
-            for (int i = 0; i < 4 && params.hasRemaining(); i++) {
-                params.put(params.position() + i, this.viewport[i]);
-            }
-            return;
+        final int pos = params.position();
+        final int remaining = params.remaining();
+        switch (pname) {
+            case GL_VIEWPORT:
+                for (int i = 0; i < 4 && i < remaining; i++) params.put(pos + i, this.viewport[i]);
+                return;
+            case 0x0C10: // GL_SCISSOR_BOX
+                for (int i = 0; i < 4 && i < remaining; i++) params.put(pos + i, this.scissor[i]);
+                return;
+            case 0x0C23: // GL_COLOR_WRITEMASK
+                for (int i = 0; i < 4 && i < remaining; i++) params.put(pos + i, this.colorMask[i] ? 1 : 0);
+                return;
+            case 0x0B40: // GL_POLYGON_MODE: both faces
+                if (remaining >= 1) params.put(pos, this.polygonMode);
+                if (remaining >= 2) params.put(pos + 1, this.polygonModeBack);
+                return;
+            case 0x0D3A: // GL_MAX_VIEWPORT_DIMS
+                if (remaining >= 1) params.put(pos, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
+                if (remaining >= 2) params.put(pos + 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight());
+                return;
+            case 0x0B12, 0x846D: // GL_POINT_SIZE_RANGE / GL_ALIASED_POINT_SIZE_RANGE
+                if (remaining >= 1) params.put(pos, roundToInt(org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin()));
+                if (remaining >= 2) params.put(pos + 1, roundToInt(org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMax()));
+                return;
+            case 0x0B22, 0x846E: // GL_LINE_WIDTH_RANGE / GL_ALIASED_LINE_WIDTH_RANGE
+                if (remaining >= 1) params.put(pos, roundToInt(org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMin()));
+                if (remaining >= 2) params.put(pos + 1, roundToInt(org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMax()));
+                return;
+            case 0x0B70: // GL_DEPTH_RANGE
+                if (remaining >= 1) params.put(pos, roundToInt((float) this.depthRange[0]));
+                if (remaining >= 2) params.put(pos + 1, roundToInt((float) this.depthRange[1]));
+                return;
+            case 0x8005: // GL_BLEND_COLOR
+                for (int i = 0; i < 4 && i < remaining; i++) params.put(pos + i, colorToInt(this.blendColor[i]));
+                return;
+            case 0x0C22: // GL_COLOR_CLEAR_VALUE
+                for (int i = 0; i < 4 && i < remaining; i++) params.put(pos + i, colorToInt(this.clearColor[i]));
+                return;
+            default:
+                if (remaining >= 1) params.put(pos, getInteger(pname));
         }
-        if (pname == 0x0D3A) { // GL_MAX_VIEWPORT_DIMS: a two-component answer.
-            if (params.remaining() >= 1) {
-                params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
-            }
-            if (params.remaining() >= 2) {
-                params.put(params.position() + 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight());
-            }
-            return;
-        }
-        if (params.hasRemaining()) {
-            params.put(params.position(), getInteger(pname));
-        }
+    }
+
+    private static int roundToInt(float value) {
+        if (Float.isNaN(value)) return 0;
+        final int magnitude = (int) Math.floor(Math.abs(value) + 0.5f);
+        return value < 0.0f ? -magnitude : magnitude;
+    }
+
+    private static int colorToInt(float value) {
+        return (int) (value * (double) Integer.MAX_VALUE);
     }
 
     public int getIntegerIndexed(int pname, int index) {
@@ -1754,6 +1808,12 @@ public final class DirectGlStateTracker {
         if (compute != Integer.MIN_VALUE) return compute;
         if (pname == GL_BLEND || pname == GL_SCISSOR_TEST) {
             return isEnabledIndexed(pname, index) ? 1 : 0;
+        }
+        if (pname == 0x8A28) { // GL_UNIFORM_BUFFER_BINDING
+            return this.shell.resourceStore.getIndexedBufferBinding(0x8A11, index);
+        }
+        if (pname == 0x90D6) { // GL_SHADER_STORAGE_BUFFER_BINDING
+            return this.shell.resourceStore.getIndexedBufferBinding(0x90D2, index);
         }
         return getInteger(pname);
     }
@@ -1789,6 +1849,15 @@ public final class DirectGlStateTracker {
     }
 
     public void getFloat(int pname, FloatBuffer params) {
+        if (pname == 0x0D3A) { // GL_MAX_VIEWPORT_DIMS: a two-component answer.
+            if (params.remaining() >= 1) {
+                params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
+            }
+            if (params.remaining() >= 2) {
+                params.put(params.position() + 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight());
+            }
+            return;
+        }
         if (pname == 0x0B12 || pname == 0x846D) { // GL_POINT_SIZE_RANGE / GL_ALIASED_POINT_SIZE_RANGE: a two-component answer.
             if (params.remaining() >= 1) {
                 params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin());
