@@ -1075,12 +1075,20 @@ final class ClsScreen {
             } else {
                 BufferedImage drawn = item.image;
                 if (item.slides != null) {
-                    // frame is the slide index; dimension refuses a
-                    // non-finite value, and an out-of-range index
-                    // holds the nearest loaded slide rather than
-                    // wrapping or drawing nothing.
-                    int index = (int) Math.floor(dimension(item.frame, env));
-                    drawn = item.slides.get(Math.clamp(index, 0, item.slides.size() - 1));
+                    // frame is the slide index, evaluated in a child
+                    // context where frame_count is the loaded slide
+                    // count (the shipped CLS sample passes it to
+                    // slideshow_frame); it shadows any user variable
+                    // of that name inside frame only and does not
+                    // leak to other expressions. dimension refuses a
+                    // non-finite value; a positive index past the end
+                    // wraps (the default frame is monotonic time, so
+                    // clamping would freeze after one pass) and a
+                    // negative index is the first slide.
+                    Map<String, Object> frameEnv = new HashMap<>(env);
+                    frameEnv.put("frame_count", (long) item.slides.size());
+                    int index = (int) Math.floor(dimension(item.frame, frameEnv));
+                    drawn = item.slides.get(index < 0 ? 0 : index % item.slides.size());
                 }
                 int w = coordinate(dimension(item.position.width, env));
                 int h = coordinate(dimension(item.position.height, env));

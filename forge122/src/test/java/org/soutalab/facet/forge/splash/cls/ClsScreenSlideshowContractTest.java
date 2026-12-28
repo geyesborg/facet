@@ -17,8 +17,11 @@ import org.junit.jupiter.api.io.TempDir;
  * at the first missing slide after a skipped missing 0), and
  * redefines {@code frame} as that index, defaulting to {@code time}
  * as for image. It was refused as {@code unsupported render parent}
- * and the element skipped. An out-of-range frame holds the nearest
- * loaded slide; a pattern with no loadable slide warns naming the
+ * and the element skipped. The frame expression sees a scoped
+ * {@code frame_count} (the loaded slide count, as the shipped CLS
+ * sample's {@code slideshow_frame(transition_duration, frame_count)}
+ * needs); a positive index past the end wraps, a negative index is
+ * the first slide. A pattern with no loadable slide warns naming the
  * pattern and skips just that element; {@code builtin/panorama}
  * stays refused by name for its own slice.
  */
@@ -34,10 +37,16 @@ class ClsScreenSlideshowContractTest {
                 "frame is an expression, so 1 + 1 is the third slide");
         assertEquals(0xff00ff00, centre(show("\"frame\":\"1.9\"")),
                 "a fractional frame floors to its slide");
-        assertEquals(0xff0000ff, centre(show("\"frame\":\"99\"")),
-                "a frame past the end holds the last slide");
+        assertEquals(0xff00ff00, centre(show("\"frame\":\"4\"")),
+                "a frame past the end wraps to the next cycle");
+        assertEquals(0xffff0000, centre(show("\"frame\":\"99\"")),
+                "99 wraps through 3 slides back to the first");
         assertEquals(0xffff0000, centre(show("\"frame\":\"-5\"")),
-                "a negative frame holds the first slide");
+                "a negative frame is the first slide, not a wrap");
+        assertEquals(0xff0000ff, centre(show("\"frame\":\"frame_count - 1\"")),
+                "frame_count is the loaded slide count inside frame");
+        assertEquals(0xffff0000, centre(show("\"frame\":\"frame_count\"")),
+                "frame_count itself wraps to the first slide");
         // No frame field defaults to time: at 1.2 seconds the
         // second slide shows, at 0 the first.
         root(show(""));
@@ -45,6 +54,44 @@ class ClsScreenSlideshowContractTest {
                 "default frame at time 0 is the first slide");
         assertEquals(0xff00ff00, frame(load(), 1.2).getRGB(50, 50),
                 "default frame follows time to the second slide");
+        assertEquals(0xffff0000, frame(load(), 3.2).getRGB(50, 50),
+                "default frame wraps after one full cycle of time");
+        assertEquals(0xff00ff00, frame(load(), 4.2).getRGB(50, 50),
+                "default frame keeps cycling instead of freezing");
+    }
+
+    @Test
+    void frameCountIsScopedToTheFrameExpression() throws IOException {
+        slides();
+        colour("pixel.png", 0xffffffff);
+        // A user variable of the same name must not move the scoped
+        // count inside frame: frame_count - 1 is still the last slide.
+        root("""
+                {"variables":{"frame_count":"1"},
+                 "renders":[{"parent":"builtin/slideshow",
+                   "image":"customloadingscreen:slide#.png","frame":"frame_count - 1",
+                   "position":{"width":"screen_width","height":"screen_height"}}]}
+                """);
+        assertEquals(0xff0000ff, frame(load(), 1).getRGB(50, 50),
+                "scoped frame_count shadows the user variable inside frame");
+        // And it must not leak: the following element has no
+        // frame_count, so it is skipped and the slide stays.
+        root("""
+                {"renders":[
+                  {"parent":"builtin/slideshow","image":"customloadingscreen:slide#.png",
+                   "frame":"0","position":{"width":"screen_width","height":"screen_height"}},
+                  {"parent":"builtin/image","image":"customloadingscreen:pixel.png",
+                   "colour":"0xff00ff00",
+                   "position":{"width":"frame_count * 100","height":"screen_height"}}
+                ]}
+                """);
+        String output = capture(() -> {
+            BufferedImage frame = frame(load(), 1);
+            assertNotNull(frame, "screen renders without the leaking element");
+            assertEquals(0xffff0000, frame.getRGB(50, 50),
+                    "frame_count does not leak to later elements");
+        });
+        assertTrue(output.contains("unknown variable frame_count"), output);
     }
 
     @Test
@@ -62,7 +109,7 @@ class ClsScreenSlideshowContractTest {
         assertEquals(0xff0000ff, centre(showPattern("gap#.png", "\"frame\":\"1\"")),
                 "the next loaded slide follows");
         assertEquals(0xffff0000, centre(showPattern("stop#.png", "\"frame\":\"1\"")),
-                "loading stops at missing stop1, so frame 1 holds stop0");
+                "loading stops at missing stop1, so frame 1 wraps to the one slide");
         assertEquals(0xff00ff00, centre(showPattern("single.png", "\"frame\":\"3\"")),
                 "a pattern without '#' draws its one image");
     }
