@@ -3348,6 +3348,14 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static final float CENTROID_EPSILON = 1e-3f;
 
     /**
+     * Per-thread scratch for the eight corner atlas UVs {@link #appendQuad} reads
+     * through {@link #extractAtlasUvs} and copies into the pool lists synchronously.
+     * Never retained past the append; each thread owns its array.
+     */
+    private static final ThreadLocal<float[]> APPEND_CORNER_UV_SCRATCH =
+            ThreadLocal.withInitial(() -> new float[8]);
+
+    /**
      * Appends one baked quad to the pool; false when the vertex format carries no positions.
      * The quad's corner UVs are extracted, normalised against its sprite and packed Q1.15
      * (ruling section 5.2). A quad whose sprite is missing/degenerate or does not contain its
@@ -3414,7 +3422,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         meta.add(quad.getTintIndex());
         meta.add(diffuseShadeByte(quad) | (bakedAlphaByte(quad) << 8) | (bakedLight(quad) << 16));
 
-        float[] cornerUv = new float[8];
+        float[] cornerUv = APPEND_CORNER_UV_SCRATCH.get();
         boolean hasUv = extractAtlasUvs(quad, cornerUv);
         TextureAtlasSprite sprite = quad.getSprite();
         float du = sprite == null ? 0.0f : sprite.getMaxU() - sprite.getMinU();
