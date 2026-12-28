@@ -178,12 +178,17 @@ final class CustomColorTableSwap {
     }
 
     /**
-     * Vanilla's sheep fleece table, resolved by shape: the unique
-     * static {@code float[16][3]} on {@link EntitySheep}. A name
-     * literal would need the shipped SRG spelling and could silently
-     * miss there (the Dec 26 MCP-only failures); shape cannot. A
-     * missing or ambiguous table resolves to null and sheep entries
-     * are refused by name instead of guessed at.
+     * Vanilla's sheep fleece colours, resolved by shape. There is
+     * no {@code float[16][3]} table on {@link EntitySheep} in
+     * 1.12.2 (the first shape tried here; CI proved it absent):
+     * the wool colours live in a static
+     * {@code Map<EnumDyeColor, float[3]>} built once from the dye
+     * components, which is also why a later {@code dye.*} swap
+     * cannot move sheep. A name literal would need the shipped SRG
+     * spelling and could silently miss there (the Dec 26 MCP-only
+     * failures); shape cannot. A missing or ambiguous candidate
+     * resolves to null and sheep entries are refused by name
+     * instead of guessed at.
      */
     private static float[][] fleeceTable() {
         if (!fleeceResolved) {
@@ -193,32 +198,35 @@ final class CustomColorTableSwap {
         return fleeceTable;
     }
 
-    /** The unique static {@code float[16][3]} field's value, else null. */
+    /**
+     * The unique static fleece-colour holder's rows, indexed by
+     * dye metadata, else null. Two shapes count: a static
+     * {@code float[16][3]}, or a static map holding exactly one
+     * {@code float[3]} row per {@link EnumDyeColor} (the 1.12.2
+     * form; the returned array references the map's own rows, so
+     * component writes land in the map vanilla reads). More than
+     * one candidate of either shape is ambiguous and refuses.
+     */
     static float[][] findFleeceTable(Class<?> type) {
         float[][] found = null;
         for (Field field : type.getDeclaredFields()) {
-            if (!Modifier.isStatic(field.getModifiers())
-                    || field.getType() != float[][].class) {
+            if (!Modifier.isStatic(field.getModifiers())) {
                 continue;
             }
-            float[][] table;
+            Object value;
             try {
                 field.setAccessible(true);
-                table = (float[][]) field.get(null);
+                value = field.get(null);
             } catch (ReflectiveOperationException | RuntimeException e) {
                 continue;
             }
-            if (table == null || table.length != 16) {
-                continue;
+            float[][] table = null;
+            if (value instanceof float[][] rows) {
+                table = rows.length == 16 && rowsOk(rows) ? rows : null;
+            } else if (value instanceof Map<?, ?> map) {
+                table = fleeceRowsByMetadata(map);
             }
-            boolean rowsOk = true;
-            for (float[] row : table) {
-                if (row == null || row.length != 3) {
-                    rowsOk = false;
-                    break;
-                }
-            }
-            if (!rowsOk) {
+            if (table == null) {
                 continue;
             }
             if (found != null) {
@@ -227,6 +235,49 @@ final class CustomColorTableSwap {
             found = table;
         }
         return found;
+    }
+
+    private static boolean rowsOk(float[][] rows) {
+        for (float[] row : rows) {
+            if (row == null || row.length != 3) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Rows of a dye-keyed colour map by dye metadata, or null
+     * unless the map holds exactly the 16 dyes, each with its own
+     * {@code float[3]} row. Indexing is by metadata, never by
+     * map iteration order.
+     */
+    private static float[][] fleeceRowsByMetadata(Map<?, ?> map) {
+        if (map.size() != 16) {
+            return null;
+        }
+        float[][] rows = new float[16][];
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (!(entry.getKey() instanceof EnumDyeColor dye)
+                    || !(entry.getValue() instanceof float[] row)
+                    || row.length != 3) {
+                return null;
+            }
+            int metadata = dye.getMetadata();
+            if (metadata < 0 || metadata >= rows.length
+                    || rows[metadata] != null) {
+                return null;
+            }
+            // A row shared between dyes would move both colours
+            // when one is written; refuse rather than guess.
+            for (float[] placed : rows) {
+                if (placed == row) {
+                    return null;
+                }
+            }
+            rows[metadata] = row;
+        }
+        return rowsOk(rows) ? rows : null;
     }
 
     private static boolean resolveFields() {
