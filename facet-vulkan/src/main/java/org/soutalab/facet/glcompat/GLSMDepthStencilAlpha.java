@@ -450,28 +450,21 @@ public final class GLSMDepthStencilAlpha {
         }
 
     public static void enableAlphaTest() {
-            final RecordMode mode = DisplayListManager.getRecordMode();
-            if (mode != RecordMode.NONE) {
-                DisplayListManager.recordEnable(GL11.GL_ALPHA_TEST);
-                if (mode == RecordMode.COMPILE) {
-                    return;
-                }
-            }
-            final DeferredAlphaHandler ah = GLSMHooks.alphaHandler;
-            if (ah != null && ah.isAlphaTestLocked()) {
-                ctx().exitCapture.capability(GL11.GL_ALPHA_TEST, -1);
-                ctx().alphaTest.beforeModify();
-                ah.deferAlphaTestToggle(true);
-            } else {
-                ctx().alphaTest.enable();
-            }
-            ctx().fragmentGeneration++;
+            applyAlphaTestEnabledState(true);
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_ALPHA_TEST, true);
         }
 
     public static void disableAlphaTest() {
+            applyAlphaTestEnabledState(false);
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_ALPHA_TEST, false);
+        }
+
+    /** GLSM cache/deferral update for the raw/indexed doors that own their flat record. */
+    public static void applyAlphaTestEnabledState(boolean enabled) {
             final RecordMode mode = DisplayListManager.getRecordMode();
             if (mode != RecordMode.NONE) {
-                DisplayListManager.recordDisable(GL11.GL_ALPHA_TEST);
+                if (enabled) DisplayListManager.recordEnable(GL11.GL_ALPHA_TEST);
+                else DisplayListManager.recordDisable(GL11.GL_ALPHA_TEST);
                 if (mode == RecordMode.COMPILE) {
                     return;
                 }
@@ -480,7 +473,9 @@ public final class GLSMDepthStencilAlpha {
             if (ah != null && ah.isAlphaTestLocked()) {
                 ctx().exitCapture.capability(GL11.GL_ALPHA_TEST, -1);
                 ctx().alphaTest.beforeModify();
-                ah.deferAlphaTestToggle(false);
+                ah.deferAlphaTestToggle(enabled);
+            } else if (enabled) {
+                ctx().alphaTest.enable();
             } else {
                 ctx().alphaTest.disable();
             }
@@ -496,6 +491,7 @@ public final class GLSMDepthStencilAlpha {
                 }
             }
             ctx().depthTest.enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_DEPTH_TEST, true);
         }
 
     public static void disableDepthTest() {
@@ -507,6 +503,7 @@ public final class GLSMDepthStencilAlpha {
                 }
             }
             ctx().depthTest.disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_DEPTH_TEST, false);
         }
 
     public static void glDepthRange(double near, double far) {

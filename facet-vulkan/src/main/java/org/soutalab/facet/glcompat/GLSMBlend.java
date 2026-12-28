@@ -294,6 +294,7 @@ public final class GLSMBlend {
         } else {
             ctx().blendMode.disable();
         }
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_BLEND, enabled);
         if (GLSMConfig.hudCacheOverride) {
             GLSMConfig.hudCacheBlendEnabled = enabled;
         }

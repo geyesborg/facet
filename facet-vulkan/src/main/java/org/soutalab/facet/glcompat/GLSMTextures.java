@@ -317,6 +317,10 @@ public final class GLSMTextures {
 
     /** Texture-2D enable/disable on the active unit, recorded as one command. */
     private static void setTexture2DEnabled(boolean enabled) {
+        setTexture2DEnabled(enabled, true);
+    }
+
+    private static void setTexture2DEnabled(boolean enabled, boolean mirror) {
         final RecordMode mode = recordUnlessNone(() -> {
             if (enabled) DisplayListManager.recordEnable(GL11.GL_TEXTURE_2D);
             else DisplayListManager.recordDisable(GL11.GL_TEXTURE_2D);
@@ -326,6 +330,15 @@ public final class GLSMTextures {
         postTextureUnitState(textureUnit, enabled);
         if (enabled) ctx().textures.getTextureUnitStates(textureUnit).enable();
         else ctx().textures.getTextureUnitStates(textureUnit).disable();
+        if (mirror) {
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry
+                    .mirrorCapability(GL11.GL_TEXTURE_2D, enabled);
+        }
+    }
+
+    /** GLSM unit-state update for the raw/indexed doors that own their flat record. */
+    public static void applyTexture2DEnabledState(boolean enabled) {
+        setTexture2DEnabled(enabled, false);
     }
 
     /** Bind tail shared by both caching paths: mirror the bind, then settle any deferred-delete rescue. */

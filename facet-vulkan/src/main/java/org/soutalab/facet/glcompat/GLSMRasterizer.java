@@ -405,6 +405,7 @@ public final class GLSMRasterizer {
                 }
             }
             ctx().scissorTest.enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_SCISSOR_TEST, true);
         }
 
     public static void disableScissorTest() {
@@ -416,6 +417,7 @@ public final class GLSMRasterizer {
                 }
             }
             ctx().scissorTest.disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_SCISSOR_TEST, false);
         }
 
     public static void enableCull() {
@@ -427,6 +429,7 @@ public final class GLSMRasterizer {
                 }
             }
             ctx().cullState.enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_CULL_FACE, true);
         }
 
     public static void disableCull() {
@@ -438,6 +441,7 @@ public final class GLSMRasterizer {
                 }
             }
             ctx().cullState.disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_CULL_FACE, false);
         }
 
     public static void glPolygonOffsetClamp(float factor, float units, float clamp) {
