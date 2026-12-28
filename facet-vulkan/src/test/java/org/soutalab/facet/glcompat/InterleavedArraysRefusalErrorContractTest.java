@@ -2,7 +2,9 @@ package org.soutalab.facet.glcompat;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
+import java.util.Map;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,6 +35,8 @@ final class InterleavedArraysRefusalErrorContractTest {
         VAOManager.CONV_POSITION, VAOManager.CONV_NORMAL, VAOManager.CONV_COLOR, VAOManager.CONV_TEX0
     };
 
+    private final boolean savedShaderActive = ShaderManager.getInstance().isActive();
+    private final ExecutorAttribs savedExecutorAttribs = ExecutorAttribs.snapshot();
     private final boolean savedBypassCache = GLStateManager.BYPASS_CACHE;
     private final int savedClientActiveUnit = GLStateManager.ctx().clientActiveTextureUnit;
     private final int savedVertexFlags = ShaderManager.getInstance().getCurrentVertexFlags();
@@ -80,7 +84,14 @@ final class InterleavedArraysRefusalErrorContractTest {
      * slot fields (all-clear defaults when nothing was initialized).
      */
     @BeforeEach
-    void ensureVaoManagerInitialized() {
+    void ensureVaoManagerInitialized() throws Exception {
+        // Pin the shader-active gate open: a defined format returns at that
+        // gate when the FFP shader manager is inactive, so without the pin
+        // the valid-format coverage below depends on whether an earlier
+        // test in the shared JVM happened to leave it active. The captured
+        // value is restored in cleanup. Reflection because activate() would
+        // also compile/upload an FFP variant, which this seat never draws.
+        setShaderActive(true);
         final GLContextState ctx = GLStateManager.ctx();
         if (ctx.defaultVAO == 0) {
             ctx.defaultVAO = DirectGlExecutor.EXECUTOR.genVertexArrays();
@@ -120,6 +131,19 @@ final class InterleavedArraysRefusalErrorContractTest {
             a.clientPointer = savedPointers[i];
         }
         ShaderManager.getInstance().setCurrentVertexFlags(savedVertexFlags);
+        // After the VAO restore above, whose enable re-points also write
+        // executor records: put the executor's per-VAO attrib records for
+        // the four conventional locations back exactly as captured
+        // (removing any this test created), then restore the gate.
+        try {
+            savedExecutorAttribs.restore();
+        } finally {
+            try {
+                setShaderActive(savedShaderActive);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("could not restore ShaderManager.active", e);
+            }
+        }
         DirectGlExecutor.EXECUTOR.getError();
     }
 
@@ -204,6 +228,137 @@ final class InterleavedArraysRefusalErrorContractTest {
             GLSMVertexInput.glInterleavedArrays(format, 64, 0L);
             assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
                     "defined format 0x" + Integer.toHexString(format) + " with a stride records no error");
+        }
+        // The last call (GL_T4F_C4F_N3F_V4F, stride 64) must have landed,
+        // not returned at the shader-active gate: texcoord at offset 0,
+        // colour at 16, normal at 32, position at 44, all enabled. The
+        // seeded values (sizes 2..5, strides 40..43, offsets 100..103)
+        // differ from every one of these, so a gate return fails here.
+        assertLanded(VAOManager.CONV_TEX0, 4, 0);
+        assertLanded(VAOManager.CONV_COLOR, 4, 16);
+        assertLanded(VAOManager.CONV_NORMAL, 3, 32);
+        assertLanded(VAOManager.CONV_POSITION, 4, 44);
+    }
+
+    private void assertLanded(int conv, int size, long offset) {
+        final VAOManager vaos = GLStateManager.ctx().vaos;
+        assertEquals(true, vaos.isConventionalEnabled(conv), "slot " + conv + " enabled");
+        final VAOManager.Attrib a = vaos.conventional(conv);
+        assertEquals(size, a.size, "slot " + conv + " size");
+        assertEquals(GL11.GL_FLOAT, a.type, "slot " + conv + " type");
+        assertEquals(64, a.stride, "slot " + conv + " stride");
+        assertEquals(offset, a.offset, "slot " + conv + " offset");
+    }
+
+    private static void setShaderActive(boolean active) throws ReflectiveOperationException {
+        final Field field = ShaderManager.class.getDeclaredField("active");
+        field.setAccessible(true);
+        field.setBoolean(ShaderManager.getInstance(), active);
+    }
+
+    /**
+     * Snapshot of the executor's per-VAO attrib records at the four
+     * conventional locations, taken by reflection because the records are
+     * package-private to the backend and no query seat exposes the offset
+     * or integer flag. A defined format writes these records through
+     * {@code EXECUTOR.vertexAttribPointer} (and the enable re-points), so
+     * cleanup restores every field exactly and removes a record this test
+     * created where none stood before. The assembler's attribsVersion is
+     * left bumped: it only keys a resolved-layout cache, and a bump
+     * invalidates rather than stale-serves.
+     */
+    private static final class ExecutorAttribs {
+        private static final String[] FIELDS = {
+            "enabled", "integer", "buffer", "size", "type", "normalized",
+            "stride", "offset", "divisor", "bindingIndex"
+        };
+
+        private final Map<Integer, Object> vertexArrays;
+        private final int boundVertexArray;
+        private final int[] locations;
+        private final Object[][] values;
+
+        private ExecutorAttribs(Map<Integer, Object> vertexArrays, int boundVertexArray,
+                                int[] locations, Object[][] values) {
+            this.vertexArrays = vertexArrays;
+            this.boundVertexArray = boundVertexArray;
+            this.locations = locations;
+            this.values = values;
+        }
+
+        @SuppressWarnings("unchecked")
+        static ExecutorAttribs snapshot() {
+            try {
+                final Object runtime = field(DirectGlExecutor.EXECUTOR, "runtime");
+                final Object assembler = field(runtime, "drawAssembler");
+                final int bound = (Integer) field(assembler, "boundVertexArray");
+                final Map<Integer, Object> vertexArrays =
+                        (Map<Integer, Object>) field(assembler, "vertexArrays");
+                final Object vao = vertexArrays.get(bound);
+                final Map<Integer, Object> attribs = vao == null ? null
+                        : (Map<Integer, Object>) field(vao, "attribs");
+                final int[] locations = new int[SLOTS.length];
+                final Object[][] values = new Object[SLOTS.length][];
+                for (int i = 0; i < SLOTS.length; i++) {
+                    locations[i] = VAOManager.conventionalLocation(SLOTS[i]);
+                    final Object attrib = attribs == null || locations[i] < 0
+                            ? null : attribs.get(locations[i]);
+                    if (attrib != null) {
+                        values[i] = new Object[FIELDS.length];
+                        for (int f = 0; f < FIELDS.length; f++) {
+                            values[i][f] = field(attrib, FIELDS[f]);
+                        }
+                    }
+                }
+                return new ExecutorAttribs(vertexArrays, bound, locations, values);
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("could not snapshot executor attrib records", e);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        void restore() {
+            try {
+                // Re-resolve: the bound VAO's record may not have existed
+                // at snapshot time and been created by the test's writes.
+                final Object vao = vertexArrays.get(boundVertexArray);
+                final Map<Integer, Object> attribs = vao == null ? null
+                        : (Map<Integer, Object>) field(vao, "attribs");
+                for (int i = 0; i < locations.length; i++) {
+                    if (locations[i] < 0) continue;
+                    if (values[i] == null) {
+                        // No record stood here before; remove any the test made.
+                        if (attribs != null) attribs.remove(locations[i]);
+                        continue;
+                    }
+                    Object attrib = attribs.get(locations[i]);
+                    if (attrib == null) {
+                        // Removed under the test: recreate the record type
+                        // from a surviving sibling is impossible, so fail
+                        // loudly rather than leave the views disagreeing.
+                        throw new AssertionError(
+                                "executor attrib record at location " + locations[i] + " vanished");
+                    }
+                    for (int f = 0; f < FIELDS.length; f++) {
+                        setField(attrib, FIELDS[f], values[i][f]);
+                    }
+                }
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError("could not restore executor attrib records", e);
+            }
+        }
+
+        private static Object field(Object target, String name) throws ReflectiveOperationException {
+            final Field field = target.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(target);
+        }
+
+        private static void setField(Object target, String name, Object value)
+                throws ReflectiveOperationException {
+            final Field field = target.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            field.set(target, value);
         }
     }
 
