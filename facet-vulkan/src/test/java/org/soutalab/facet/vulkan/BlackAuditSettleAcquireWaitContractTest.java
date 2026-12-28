@@ -117,7 +117,10 @@ class BlackAuditSettleAcquireWaitContractTest {
     @Test
     void theComposedSettleReportsConsumptionAndLaterWaitsDropIt() throws IOException {
         String source = read(SWAPCHAIN);
-        String settleCall = window(source, "boolean[] settleConsumedAcquire = new boolean[1];", 1200);
+        String settleCall = window(source,
+                "boolean[] settleConsumedAcquire = this.settleConsumedAcquireScratch;", 1200);
+        assertTrue(settleCall.contains("settleConsumedAcquire[0] = false;"),
+                "the reused scratch must be reset before the settle call");
         assertTrue(settleCall.contains("null, acquire, settleConsumedAcquire"),
                 "the composed settle must offer its own acquire semaphore and learn of consumption");
         assertTrue(source.contains("this.presentWaitSemaphores[0] = settleConsumedAcquire[0]"
@@ -128,6 +131,25 @@ class BlackAuditSettleAcquireWaitContractTest {
         assertTrue(source.contains("if (!settleConsumedAcquire[0]) {\n"
                         + "                    bare.pWaitSemaphores(stack.longs(acquire));"),
                 "the bare present must not wait an acquire the settle already waited");
+    }
+
+    @Test
+    void theComposedPresentReusesAndResetsOneScratchAcrossPresents() throws IOException {
+        String source = read(SWAPCHAIN);
+        assertTrue(source.contains("private final boolean[] settleConsumedAcquireScratch = new boolean[1];"),
+                "the acquire-consumption scratch must be a reused field, not allocated per present");
+        int start = source.indexOf("private String facet$presentImage(");
+        int end = source.indexOf("/** L8 (PERF-SCOUT6 F-3)", start);
+        assertTrue(start >= 0 && end > start, "facet$presentImage must be present between its markers");
+        String body = source.substring(start, end);
+        int acquire = body.indexOf(
+                "boolean[] settleConsumedAcquire = this.settleConsumedAcquireScratch;");
+        int reset = body.indexOf("settleConsumedAcquire[0] = false;", acquire);
+        int settle = body.indexOf("facet$settleBlackAuditsOnAcquire(image, index.get(0),", acquire);
+        assertTrue(acquire >= 0 && reset > acquire && settle > reset,
+                "every present must reset the reused scratch before handing it to the settle");
+        assertFalse(body.contains("new boolean[1]"),
+                "facet$presentImage must not allocate a boolean array per present");
     }
 
     @Test

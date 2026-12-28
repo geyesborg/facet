@@ -78,4 +78,18 @@ class CitRuleTypeBooleanScanContractTest {
         }
         assertNotNull(CitRule.refusal(props(ARMOR + "damagePercentage=\\u001ctrue\n")));
     }
+
+    @Test
+    void sameLengthNearMissesStillMiss() {
+        // Length dispatch must not accept a wrong word of the
+        // dispatched length, for type or boolean spellings.
+        for (String type : new String[] {"iten", "armox", "elytrb", "enchantmenx"}) {
+            assertEquals(CitRule.Type.UNKNOWN, CitRule.Type.parse(type), type);
+        }
+        for (String garbled : new String[] {"ox", "yex", "trux", "falze", "ofx", "nx"}) {
+            assertNotNull(CitRule.refusal(
+                    props(ARMOR + "damagePercentage=" + garbled + "\n")), garbled);
+        }
+    }
+
 }

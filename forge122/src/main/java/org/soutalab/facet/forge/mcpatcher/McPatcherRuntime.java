@@ -4,6 +4,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.imageio.ImageIO;
 
 import net.minecraft.block.Block;
@@ -50,6 +51,22 @@ public final class McPatcherRuntime {
 
     private static volatile List<CitRule> citRules = List.of();
     private static volatile CustomColors customColors;
+    // Warn-once latch for the grid-format vanilla fallback (#2742),
+    // tied to the installed pack generation: install publishes a
+    // fresh latch for its CustomColors before publishing the colours
+    // themselves, so a mesh worker still resolving the previous pack
+    // can neither consume nor reset the new pack's one warning, and
+    // the atomic claim keeps concurrent workers to a single warning.
+    private static volatile GridFallbackLatch gridFallbackLatch;
+
+    private static final class GridFallbackLatch {
+        private final CustomColors colors;
+        private final AtomicBoolean warned = new AtomicBoolean();
+
+        private GridFallbackLatch(CustomColors colors) {
+            this.colors = colors;
+        }
+    }
 
     private McPatcherRuntime() {}
 
@@ -59,6 +76,7 @@ public final class McPatcherRuntime {
         // previous pack's sorted rule memo must be dropped explicitly.
         CitMatcher.clearMemo();
         customColors = null;
+        gridFallbackLatch = null;
         // Pack removal restores the captured vanilla map/dye tables
         // exactly (#2730); clear() runs at every atlas reload start,
         // so a failed scan after it also leaves vanilla in place.
@@ -77,6 +95,9 @@ public final class McPatcherRuntime {
         // it here releases the old rule list and its normalized ids at reload.
         CitMatcher.clearMemo();
         CustomColors colors = index.customColors();
+        // Latch first, colours second: any thread that can see the
+        // new colours can already claim against their own latch.
+        gridFallbackLatch = new GridFallbackLatch(colors);
         customColors = colors;
         // Reload-time map.*/dye.* table swap (#2730): validated as a
         // whole before any entry is written; a failed application
@@ -204,6 +225,19 @@ public final class McPatcherRuntime {
             return colors.lilypad();
         }
         if (world == null || pos == null) {
+            // Grid colours need a biome id and height, so the
+            // held/inventory form falls back to vanilla (#2742
+            // ruling: vanilla, warned once per pack, never climate
+            // sampling). Only a channel the pack actually carries
+            // grid content for counts as a hit: a sky-only grid pack
+            // loses nothing on a grass block and must not warn.
+            CustomColors.Channel channel = channelFor(state);
+            if (colors.isGridFormat() && channel != null
+                    && colors.hasGridContent(channel)
+                    && claimGridFallbackWarning(colors)) {
+                LOGGER.warn("Custom Colors: palette.format=grid colour unavailable "
+                        + "(no world/position); falling back to vanilla for those blocks");
+            }
             return vanilla;
         }
         CustomColors.Channel channel = channelFor(state);
@@ -217,8 +251,44 @@ public final class McPatcherRuntime {
                 ? pos.down() : pos;
         Biome biome = world.getBiome(biomePos);
         String biomeName = biome.getRegistryName() == null ? null : biome.getRegistryName().toString();
+        if (colors.isGridFormat()) {
+            int biomeId = Biome.getIdForBiome(biome);
+            int resolved = colors.resolveGrid(channel, biomeName, biomeId,
+                    biomePos.getY(), vanilla);
+            // Warn only when the answer really is the vanilla
+            // fallback: a per-biome or channel fixed colour winning
+            // for an id-less biome is the pack working, not a loss.
+            // The latch is claimed before the message is built, so
+            // the per-block path allocates nothing once it has fired.
+            if (biomeId < 0 && colors.gridFallbackReachesVanilla(channel, biomeName)
+                    && claimGridFallbackWarning(colors)) {
+                LOGGER.warn("Custom Colors: palette.format=grid colour unavailable "
+                        + "(biome {} has no era biome id); falling back to vanilla "
+                        + "for those blocks", biomeName);
+            }
+            return resolved;
+        }
         return colors.resolve(channel, biomeName,
                 biome.getTemperature(biomePos), biome.getRainfall(), vanilla);
+    }
+
+    /**
+     * Claims the installed pack's one grid-fallback warning (#2742):
+     * true for exactly one caller per install generation, however
+     * many mesh workers race it; false once fired, and false for a
+     * superseded pack whose latch is no longer the installed one.
+     * Package-private so the contract test can pin the claim.
+     */
+    static boolean claimGridFallbackWarning(CustomColors colors) {
+        GridFallbackLatch latch = gridFallbackLatch;
+        return latch != null && latch.colors == colors
+                && latch.warned.compareAndSet(false, true);
+    }
+
+    /** Whether the installed pack's grid-fallback warning has fired. */
+    static boolean gridFallbackWarningFired() {
+        GridFallbackLatch latch = gridFallbackLatch;
+        return latch != null && latch.warned.get();
     }
 
     /**

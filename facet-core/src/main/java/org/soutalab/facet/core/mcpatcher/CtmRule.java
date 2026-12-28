@@ -31,7 +31,9 @@ public record CtmRule(
         boolean linked,
         int weight,
         List<HeightRange> heights,
-        int randomLoops) {
+        int randomLoops,
+        List<String> connectTiles,
+        List<String> connectBlocks) {
 
     /**
      * The record is documented immutable, so its tables are filed as
@@ -51,7 +53,20 @@ public record CtmRule(
         faces = frozen(faces);
         biomes = frozen(biomes);
         heights = frozen(heights);
+        connectTiles = frozen(connectTiles);
+        connectBlocks = frozen(connectBlocks);
         weights = weights == null ? null : weights.clone();
+    }
+
+    /** A rule naming no {@code connectTiles}/{@code connectBlocks} neighbour list. */
+    public CtmRule(Method method, List<Integer> tiles, Connect connect,
+                   List<String> connectValues, List<String> matchTiles, List<String> matchBlocks,
+                   List<String> faces, List<String> biomes, int minHeight, int maxHeight,
+                   int[] weights, String sourceName, boolean innerSeams, int symmetry,
+                   boolean linked, int weight, List<HeightRange> heights, int randomLoops) {
+        this(method, tiles, connect, connectValues, matchTiles, matchBlocks, faces, biomes,
+                minHeight, maxHeight, weights, sourceName, innerSeams, symmetry, linked, weight,
+                heights, randomLoops, List.of(), List.of());
     }
 
     private static <T> List<T> frozen(List<T> table) {
@@ -141,6 +156,26 @@ public record CtmRule(
             }
         }
         return true;
+    }
+
+    /**
+     * Whether a {@code faces=} token is one of the ten honoured face
+     * names, ASCII case-insensitively. Dispatch on the token length
+     * so only the names of that length are compared, instead of
+     * trying all ten on every token. No name contains k, so the
+     * Kelvin fold cannot reach one and lookalikes still miss.
+     */
+    private static boolean knownFace(String face) {
+        return switch (face.length()) {
+            case 2 -> asciiEqualsIgnoreCase("up", face);
+            case 3 -> asciiEqualsIgnoreCase("all", face) || asciiEqualsIgnoreCase("top", face);
+            case 4 -> asciiEqualsIgnoreCase("down", face) || asciiEqualsIgnoreCase("east", face)
+                    || asciiEqualsIgnoreCase("west", face);
+            case 5 -> asciiEqualsIgnoreCase("sides", face) || asciiEqualsIgnoreCase("north", face)
+                    || asciiEqualsIgnoreCase("south", face);
+            case 6 -> asciiEqualsIgnoreCase("bottom", face);
+            default -> false;
+        };
     }
 
     // Package-private so the contract test can pin the split rulings.
@@ -372,7 +407,21 @@ public record CtmRule(
     public CtmRule withMatchBlocks(List<String> replacement) {
         return new CtmRule(method, tiles, connect, connectValues, matchTiles,
                 List.copyOf(replacement), faces, biomes, minHeight, maxHeight, weights,
-                sourceName, innerSeams, symmetry, linked, weight, heights, randomLoops);
+                sourceName, innerSeams, symmetry, linked, weight, heights, randomLoops,
+                connectTiles, connectBlocks);
+    }
+
+    /** This rule with its connectBlocks rewritten (legacy numeric ids resolved at scan time). */
+    public CtmRule withConnectBlocks(List<String> replacement) {
+        return new CtmRule(method, tiles, connect, connectValues, matchTiles, matchBlocks,
+                faces, biomes, minHeight, maxHeight, weights,
+                sourceName, innerSeams, symmetry, linked, weight, heights, randomLoops,
+                connectTiles, List.copyOf(replacement));
+    }
+
+    /** Whether a {@code connectTiles}/{@code connectBlocks} neighbour list is present. */
+    public boolean hasConnectLists() {
+        return !connectTiles.isEmpty() || !connectBlocks.isEmpty();
     }
 
     public enum Method {
@@ -580,7 +629,9 @@ public record CtmRule(
                 booleanValue(props, "linked", false),
                 intValue(props, "weight", 0),
                 parseHeights(tokens(props, "heights")),
-                intValue(props, "randomLoops", 0));
+                intValue(props, "randomLoops", 0),
+                tokens(props, "connectTiles"),
+                tokens(props, "connectBlocks"));
     }
 
     /**
@@ -617,6 +668,23 @@ public record CtmRule(
     }
 
     /**
+     * Why a present {@code connectTiles=} / {@code connectBlocks=} value
+     * refuses the rule, or {@code null} when both are absent or carry a
+     * token. A blank value tokenises to the empty list that means
+     * "absent", so the overlay would connect by the default
+     * {@code connect=} test instead of to the named neighbours the pack
+     * wrote; refuse it whole, named, like a blank {@code faces=}.
+     */
+    public static String connectListsRefusal(McPatcherProperties props) {
+        for (String key : new String[] {"connectTiles", "connectBlocks"}) {
+            if (contains(props, key) && tokens(props, key).isEmpty()) {
+                return key + "= has no neighbour name";
+            }
+        }
+        return null;
+    }
+
+    /**
      * Why a present {@code faces=} / {@code biomes=} value refuses the rule, or
      * {@code null} when both are absent or valid. An unrecognised face token
      * silently never matched, an empty value read as unrestricted, and an
@@ -642,16 +710,7 @@ public record CtmRule(
                 // the plain i in sides, and fullwidth/long-s
                 // spellings likewise stay unrecognised, exactly as
                 // the lower-cased switch ruled them.
-                if (!asciiEqualsIgnoreCase("all", face)
-                        && !asciiEqualsIgnoreCase("sides", face)
-                        && !asciiEqualsIgnoreCase("top", face)
-                        && !asciiEqualsIgnoreCase("bottom", face)
-                        && !asciiEqualsIgnoreCase("up", face)
-                        && !asciiEqualsIgnoreCase("down", face)
-                        && !asciiEqualsIgnoreCase("north", face)
-                        && !asciiEqualsIgnoreCase("south", face)
-                        && !asciiEqualsIgnoreCase("east", face)
-                        && !asciiEqualsIgnoreCase("west", face)) {
+                if (!knownFace(face)) {
                     return "faces= has an unrecognised face '" + face + "'";
                 }
             }

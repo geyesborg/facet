@@ -24,6 +24,9 @@ import org.lwjgl.opengl.GL43;
 import org.lwjgl.opengl.GL44;
 
 import org.soutalab.facet.glcompat.ffp.FfpExtendedAttribs;
+import org.soutalab.facet.vulkan.GlsmBufferState;
+import org.soutalab.facet.vulkan.NativeGeometryBuffer;
+import org.soutalab.facet.vulkan.PixelUnpackState;
 
 import static org.soutalab.facet.glcompat.GLStateManager.copyOf;
 import static org.soutalab.facet.glcompat.GLStateManager.ctx;
@@ -104,10 +107,21 @@ public final class GLSMBuffers {
         else onBufferMap(target, access);
     }
 
+    /** {@return the effective GL binding name}: a delete-pending buffer binds nothing. */
+    private static int liveBuffer(int buffer) {
+        return buffer != 0 && EXECUTOR.isBufferDeletePending(buffer) ? 0 : buffer;
+    }
+
     /** Indexed bind: track the slot first, then issue the executor bind. */
     private static void bindIndexedBuffer(int target, int index, int buffer, Runnable executorBind) {
         rejectExitCapture();
+        buffer = liveBuffer(buffer);
         trackIndexedBufferBinding(ctx(), target, index, buffer);
+        // GL binds the generic target together with the indexed point: the scalar
+        // *_BUFFER_BINDING queries read it from the shared buffer owner.
+        if (target == GL31.GL_UNIFORM_BUFFER || target == GL43.GL_SHADER_STORAGE_BUFFER) {
+            GlsmBufferState.current().bind(target, buffer);
+        }
         executorBind.run();
     }
 
@@ -122,6 +136,12 @@ public final class GLSMBuffers {
     private static void trackBufferDeleted(int buffer) {
         FfpExtendedAttribs.onDeleteBuffer(ctx(), buffer);
         invalidateDeletedBuffer(buffer);
+        GlsmBufferState.current().unbindName(buffer);
+        if (NativeGeometryBuffer.boundId() == buffer) NativeGeometryBuffer.unbind();
+        if (PixelUnpackState.current().pixelUnpackBuffer() == buffer) {
+            PixelUnpackState.current().pixelUnpackBuffer(0);
+        }
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.forgetPixelPackBuffer(buffer);
     }
 
     /**
@@ -131,6 +151,7 @@ public final class GLSMBuffers {
      * Untracked targets record nothing; the executor bind still runs.
      */
     private static void setBoundBufferForTarget(int target, int buffer) {
+        buffer = liveBuffer(buffer);
         switch (target) {
             case GL15.GL_ARRAY_BUFFER -> ctx().boundVBO = buffer;
             case GL15.GL_ELEMENT_ARRAY_BUFFER -> ctx().vaos.onBindEBO(buffer);
@@ -139,6 +160,17 @@ public final class GLSMBuffers {
             case GL31.GL_COPY_READ_BUFFER -> ctx().boundCopyReadBuffer = buffer;
             case GL31.GL_COPY_WRITE_BUFFER -> ctx().boundCopyWriteBuffer = buffer;
             default -> { }
+        }
+        // The raw/capture query owners read these shared records, so every bind
+        // route (GLSM, hint, capture) has to land in them together with the context.
+        GlsmBufferState.current().bind(target, buffer);
+        if (target == GL31.GL_UNIFORM_BUFFER || target == GL43.GL_SHADER_STORAGE_BUFFER) {
+            trackIndexedBufferBinding(ctx(), target, 0, buffer);
+        }
+        if (target == GL15.GL_ARRAY_BUFFER) NativeGeometryBuffer.bindId(buffer);
+        if (target == GL21.GL_PIXEL_UNPACK_BUFFER) PixelUnpackState.current().pixelUnpackBuffer(buffer);
+        if (target == GL21.GL_PIXEL_PACK_BUFFER) {
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.notePixelPackBuffer(buffer);
         }
     }
 
@@ -161,8 +193,9 @@ public final class GLSMBuffers {
 
     public static void glBindBuffer(int target, int buffer) {
         rejectExitCapture();
-        setBoundBufferForTarget(target, buffer);
-        EXECUTOR.bindBuffer(target, buffer);
+        final int effective = liveBuffer(buffer);
+        setBoundBufferForTarget(target, effective);
+        EXECUTOR.bindBuffer(target, effective);
     }
 
     public static void glDeleteSync(long sync) {
@@ -277,12 +310,14 @@ public final class GLSMBuffers {
     }
 
     public static void glBindBufferBase(int target, int index, int buffer) {
-        bindIndexedBuffer(target, index, buffer, () -> EXECUTOR.bindBufferBase(target, index, buffer));
+        final int effective = liveBuffer(buffer);
+        bindIndexedBuffer(target, index, effective, () -> EXECUTOR.bindBufferBase(target, index, effective));
     }
 
     public static void glBindBufferRange(int target, int index, int buffer, long offset, long size) {
-        bindIndexedBuffer(target, index, buffer,
-            () -> EXECUTOR.bindBufferRange(target, index, buffer, offset, size));
+        final int effective = liveBuffer(buffer);
+        bindIndexedBuffer(target, index, effective,
+            () -> EXECUTOR.bindBufferRange(target, index, effective, offset, size));
     }
 
     /**

@@ -21,6 +21,8 @@ import org.soutalab.facet.glcompat.hooks.GLSMHooks;
 import org.soutalab.facet.glcompat.hooks.ImmediateExtendedAttribHandler;
 import it.unimi.dsi.fastutil.ints.Int2IntMap;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2LongMap;
+import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
@@ -87,9 +89,13 @@ public final class FfpExtendedAttribs {
 
     private static final Int2ObjectMap<ObjectSet<Key>> keysBySource = new Int2ObjectOpenHashMap<>();
     private static final Int2ObjectMap<ObjectSet<EboKey>> eboKeysBySource = new Int2ObjectOpenHashMap<>();
-    private static final Int2IntMap respecCounts = new Int2IntOpenHashMap();
+    // One packed run record per source: (runStartFrame << 32) | respecCount.
+    // The count and the run's start frame are always read and written
+    // together on the respec path, so they share one probe; the last-respec
+    // frame stays its own map because the streaming-expiry read
+    // (isStreaming) asks it alone, including for sources with no run.
+    private static final Int2LongMap respecRuns = new Int2LongOpenHashMap();
     private static final Int2IntMap respecFrames = new Int2IntOpenHashMap();
-    private static final Int2IntMap respecRunStart = new Int2IntOpenHashMap();
     private static final IntSet streamingSources = new IntOpenHashSet();
     private static final IntSet persistentSources = new IntOpenHashSet();
     private static int frame;
@@ -222,9 +228,8 @@ public final class FfpExtendedAttribs {
         if (glCtx.internalGlDepth > 0 || vboId == 0) return;
         dropDerivedFrom(vboId);
         glCtx.writeMappedBuffers.remove(vboId);
-        respecCounts.remove(vboId);
+        respecRuns.remove(vboId);
         respecFrames.remove(vboId);
-        respecRunStart.remove(vboId);
         streamingSources.remove(vboId);
         persistentSources.remove(vboId);
     }
@@ -244,19 +249,23 @@ public final class FfpExtendedAttribs {
             return;
         }
         if (!dropDerivedFrom(vboId)) return;
-        // One probe answers both questions: a run count is only ever stored as 1
-        // (startRespecRun) or one more than a stored count, and the streaming and
-        // restart gates below end a run long before its count could wrap to the
-        // map's absent value 0, so get() == 0 is exactly "no run in progress".
-        // A continuing run then reuses the count instead of probing the map again.
-        final int priorRespecs = respecCounts.get(vboId);
+        // One probe answers both run questions: a run count is only ever
+        // stored as 1 (startRespecRun) or one more than a stored count, and
+        // the streaming and restart gates below end a run long before its
+        // count could wrap to the packed record's absent value 0, so a zero
+        // count is exactly "no run in progress". The run's start frame rides
+        // in the same packed value, so a continuing run needs no second map
+        // probe for its span (the three-map shape measured slower than the
+        // two-probe shape it replaced: all-seats audit, seat 64, 0.939x).
+        final long packedRun = respecRuns.get(vboId);
+        final int priorRespecs = (int) packedRun;
         final boolean sameRun = priorRespecs != 0 && frame - respecFrames.get(vboId) <= RESPEC_DECAY_FRAMES;
         if (!sameRun) {
             startRespecRun(vboId);
             return;
         }
         final int respecs = priorRespecs + 1;
-        final int span = frame - respecRunStart.get(vboId);
+        final int span = frame - (int) (packedRun >>> 32);
         if (respecs >= MAX_RESPECS && span >= MIN_STREAM_SPAN_FRAMES && span <= respecs) {
             markStreaming(vboId);
             return;
@@ -265,7 +274,7 @@ public final class FfpExtendedAttribs {
             startRespecRun(vboId);
             return;
         }
-        respecCounts.put(vboId, respecs);
+        respecRuns.put(vboId, (packedRun & 0xFFFFFFFF00000000L) | (respecs & 0xFFFFFFFFL));
         respecFrames.put(vboId, frame);
     }
 
@@ -279,22 +288,19 @@ public final class FfpExtendedAttribs {
     /** Drops every rebuilt range and source verdict. */
     public static void reset() {
         invalidateAll();
-        respecCounts.clear();
+        respecRuns.clear();
         respecFrames.clear();
-        respecRunStart.clear();
         streamingSources.clear();
         persistentSources.clear();
     }
 
     private static void startRespecRun(int vboId) {
-        respecCounts.put(vboId, 1);
-        respecRunStart.put(vboId, frame);
+        respecRuns.put(vboId, ((long) frame << 32) | 1L);
         respecFrames.put(vboId, frame);
     }
 
     private static void markStreaming(int vboId) {
-        respecCounts.remove(vboId);
-        respecRunStart.remove(vboId);
+        respecRuns.remove(vboId);
         respecFrames.put(vboId, frame);
         if (streamingSources.add(vboId)) dropDerivedFrom(vboId);
     }
@@ -472,7 +478,7 @@ public final class FfpExtendedAttribs {
     }
 
     static int respecCountForTest(int vboId) {
-        return respecCounts.get(vboId);
+        return (int) respecRuns.get(vboId);
     }
 
     static boolean isStreamingForTest(int vboId) {

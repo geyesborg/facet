@@ -407,21 +407,25 @@ public final class MobPackScanner {
      * file dedupe and resolve across cases; the indexed path itself keeps
      * the pack's actual spelling. Non-mob paths only get their
      * {@code .properties} extension canonicalised, as before.
+     *
+     * <p>The mob gate and the canonicalisation share one scan of the
+     * first five segment boundaries: this used to run
+     * {@link #isMobAssetPath} (its own boundary scan and segment
+     * matches), rescan the boundaries, then rebuild the path by
+     * concatenation plus an extension rebuild, so the normal
+     * already-canonical spelling paid two scans and a rebuild only to
+     * produce the identical string. Every canonical spelling is the
+     * same length as the span it replaces, so an already-canonical
+     * path returns itself and a changed path is one copy with the
+     * changed spans overwritten; the namespace and the tail below the
+     * kind (or entity) folder, empty segments and trailing slashes
+     * included, are untouched exactly as the rebuild ruled.
+     * Package-private so the contract test can pin the rulings.
      */
-    private static String canonicalMobPath(String path) {
-        if (!isMobAssetPath(path)) {
-            return RandomEntityVariants.canonicalPropertiesPath(path);
+    static String canonicalMobPath(String path) {
+        if (path == null) {
+            return null;
         }
-        // The gate above has already proved the assets, root and kind
-        // segments (and the entity segment under random) are ASCII
-        // case-variants of the known folder words, so the canonical
-        // spelling is those words in lowercase with the namespace and
-        // the tail below the kind (or entity) folder copied verbatim,
-        // empty segments and trailing slashes included. Scan the first
-        // five segment boundaries in place instead of split("/")
-        // building a segment array and a string per segment, up to
-        // three lowercase copies, and a join, on every
-        // canonicalisation at scan time.
         int s0 = -1, s1 = -1, s2 = -1, s3 = -1, s4 = -1;
         for (int i = 0; i < path.length() && s4 < 0; i++) {
             if (path.charAt(i) != '/') {
@@ -439,18 +443,59 @@ public final class MobPackScanner {
                 s4 = i;
             }
         }
-        boolean random = segmentEqualsAsciiIgnoreCase(path, s2 + 1, s3, "random");
-        String joined = "assets" + path.substring(s0, s1 + 1)
-                + (segmentEqualsAsciiIgnoreCase(path, s1 + 1, s2, "optifine")
-                        ? "optifine" : "mcpatcher")
-                + "/" + (random ? "random/entity" : "mob")
-                + path.substring(random ? s4 : s3);
-        if (RandomEntityVariants.endsWithPng(joined)) {
-            joined = joined.substring(0, joined.length() - ".png".length()) + ".png";
-        } else {
-            joined = RandomEntityVariants.canonicalPropertiesPath(joined);
+        if (s3 < 0 || !hasNonSlashAfter(path, s3)
+                || !segmentEqualsAsciiIgnoreCase(path, 0, s0, "assets")
+                || s1 == s0 + 1) {
+            return RandomEntityVariants.canonicalPropertiesPath(path);
         }
-        return joined;
+        boolean optifine = segmentEqualsAsciiIgnoreCase(path, s1 + 1, s2, "optifine");
+        boolean mob = (optifine
+                || segmentEqualsAsciiIgnoreCase(path, s1 + 1, s2, "mcpatcher"))
+                && segmentEqualsAsciiIgnoreCase(path, s2 + 1, s3, "mob");
+        boolean random = optifine
+                && segmentEqualsAsciiIgnoreCase(path, s2 + 1, s3, "random")
+                && s4 >= 0 && hasNonSlashAfter(path, s4)
+                && segmentEqualsAsciiIgnoreCase(path, s3 + 1, s4, "entity");
+        if (!mob && !random) {
+            return RandomEntityVariants.canonicalPropertiesPath(path);
+        }
+        String root = optifine ? "optifine" : "mcpatcher";
+        boolean assetsExact = path.startsWith("assets/");
+        boolean rootExact = path.regionMatches(s1 + 1, root, 0, root.length());
+        boolean kindExact = random
+                ? path.regionMatches(s2 + 1, "random", 0, "random".length())
+                        && path.regionMatches(s3 + 1, "entity", 0, "entity".length())
+                : path.regionMatches(s2 + 1, "mob", 0, "mob".length());
+        boolean pngFix = RandomEntityVariants.endsWithPng(path) && !path.endsWith(".png");
+        boolean propertiesFix = !RandomEntityVariants.endsWithPng(path)
+                && RandomEntityVariants.endsWithProperties(path)
+                && !path.endsWith(".properties");
+        if (assetsExact && rootExact && kindExact && !pngFix && !propertiesFix) {
+            return path;
+        }
+        char[] chars = path.toCharArray();
+        if (!assetsExact) {
+            "assets".getChars(0, "assets".length(), chars, 0);
+        }
+        if (!rootExact) {
+            root.getChars(0, root.length(), chars, s1 + 1);
+        }
+        if (!kindExact) {
+            if (random) {
+                "random".getChars(0, "random".length(), chars, s2 + 1);
+                "entity".getChars(0, "entity".length(), chars, s3 + 1);
+            } else {
+                "mob".getChars(0, "mob".length(), chars, s2 + 1);
+            }
+        }
+        if (pngFix) {
+            ".png".getChars(0, ".png".length(), chars, path.length() - ".png".length());
+        }
+        if (propertiesFix) {
+            ".properties".getChars(0, ".properties".length(), chars,
+                    path.length() - ".properties".length());
+        }
+        return new String(chars);
     }
 
     /**

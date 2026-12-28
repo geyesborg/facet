@@ -2,8 +2,6 @@ package org.soutalab.facet.vulkan;
 
 import java.util.concurrent.ConcurrentHashMap;
 
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
-
 import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
 
 /**
@@ -21,7 +19,10 @@ import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
  * the particle family's cache already had to be, for exactly that reason. The branch-keyed caches key
  * primitively ({@link BranchCache}): every prepare resolved its pipeline through a boxed
  * {@code ConcurrentHashMap<Long, ?>} get, allocating a {@code Long} per lookup for branch keys outside
- * the cache.
+ * the cache, and the monitor-guarded primitive table that replaced it still paid a monitor enter on
+ * every prepare lookup - the all-seats audit measured that probe slower than the concurrent map it
+ * replaced, so the caches now probe an immutable primitive snapshot lock-free and rebuild it on the
+ * cold creation path, the shape {@link FontAtlasRegistry} already uses.
  *
  * <p>The particle family's dedicated accessor keeps the shape it had in its previous host:
  * the family has no per-group original to twin from, so its state arrives as creation
@@ -87,33 +88,123 @@ final class ImmediateRecordsPipelines {
 
     /**
      * One family's branch-keyed pipeline cache, keyed by the primitive branch key (#1822 seat 99).
-     * The prewarm compiler thread puts while the render thread gets, so every operation holds this
-     * cache's own monitor - uncontended on the prepare path, and held only for the table probe,
-     * never across pipeline creation. Semantics match the boxed concurrent map it replaces: a miss
-     * answers null, a null pipeline is refused, and a racing second creation for one key replaces
-     * the first exactly as the concurrent map's put did. Census and teardown take a snapshot (or
-     * drain) under the monitor and walk it outside, so no delete runs under the lock.
+     * The prewarm compiler thread puts while the render thread gets on every prepare, so the entries
+     * live in an immutable primitive snapshot - an open-addressing {@code long} table at most half
+     * full, published through a volatile field - and a get is a lock-free probe that boxes nothing
+     * and takes no monitor, the shape {@link FontAtlasRegistry} uses for its per-glyph ask. Writers
+     * are serialised on this cache's monitor and rebuild the snapshot whole; a put only ever follows
+     * a pipeline creation (or a racing duplicate creation), so the rebuild rides that cold path,
+     * never the prepare lookup. A reader sees either the whole old generation or the whole new one.
+     * Semantics match the boxed concurrent map this cache began as: a miss answers null, a null
+     * pipeline is refused (which is also what makes a null slot an exact empty marker for every
+     * branch key, 0 and the extremes included), and a racing second creation for one key replaces
+     * the first exactly as the concurrent map's put did. Census reads one generation's values;
+     * teardown drains under the writer monitor - a racing put is either inside the drained
+     * generation or lands after it, the same ordering the monitor-guarded table gave - and deletes
+     * outside the lock.
      */
     private static final class BranchCache<T> {
-        private final Long2ObjectOpenHashMap<T> byBranchKey = new Long2ObjectOpenHashMap<>();
 
-        synchronized T get(long branchKey) {
-            return this.byBranchKey.get(branchKey);
+        /** One published generation: the branch-key table and how many entries it holds. */
+        private static final class Snapshot<T> {
+            final long[] branchKeys;
+            final T[] pipelines;
+            final int size;
+
+            Snapshot(long[] branchKeys, T[] pipelines, int size) {
+                this.branchKeys = branchKeys;
+                this.pipelines = pipelines;
+                this.size = size;
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private final Snapshot<T> empty = new Snapshot<T>(new long[0], (T[]) new Object[0], 0);
+
+        private volatile Snapshot<T> snapshot = this.empty;
+
+        T get(long branchKey) {
+            Snapshot<T> current = this.snapshot;
+            T[] pipelines = current.pipelines;
+            if (pipelines.length == 0) {
+                return null;
+            }
+            int mask = pipelines.length - 1;
+            int slot = spread(branchKey) & mask;
+            while (true) {
+                T pipeline = pipelines[slot];
+                if (pipeline == null) {
+                    return null;
+                }
+                if (current.branchKeys[slot] == branchKey) {
+                    return pipeline;
+                }
+                slot = (slot + 1) & mask;
+            }
         }
 
         synchronized void put(long branchKey, T pipeline) {
-            this.byBranchKey.put(branchKey, java.util.Objects.requireNonNull(pipeline));
+            java.util.Objects.requireNonNull(pipeline);
+            Snapshot<T> old = this.snapshot;
+            long[] branchKeys = new long[old.size + 1];
+            @SuppressWarnings("unchecked")
+            T[] pipelines = (T[]) new Object[old.size + 1];
+            int kept = 0;
+            for (int i = 0; i < old.pipelines.length; i++) {
+                if (old.pipelines[i] != null && old.branchKeys[i] != branchKey) {
+                    branchKeys[kept] = old.branchKeys[i];
+                    pipelines[kept] = old.pipelines[i];
+                    kept++;
+                }
+            }
+            branchKeys[kept] = branchKey;
+            pipelines[kept] = pipeline;
+            this.snapshot = build(branchKeys, pipelines, kept + 1);
         }
 
-        synchronized java.util.List<T> valuesSnapshot() {
-            return new java.util.ArrayList<>(this.byBranchKey.values());
+        java.util.List<T> valuesSnapshot() {
+            Snapshot<T> current = this.snapshot;
+            java.util.List<T> held = new java.util.ArrayList<T>(current.size);
+            for (T pipeline : current.pipelines) {
+                if (pipeline != null) {
+                    held.add(pipeline);
+                }
+            }
+            return held;
         }
 
         /** Empties the cache, answering what it held, for teardown to delete outside the monitor. */
         synchronized java.util.List<T> drain() {
-            java.util.List<T> held = new java.util.ArrayList<>(this.byBranchKey.values());
-            this.byBranchKey.clear();
+            java.util.List<T> held = valuesSnapshot();
+            this.snapshot = this.empty;
             return held;
+        }
+
+        /** Builds a snapshot table at most half full, so every probe reaches an empty slot. */
+        private Snapshot<T> build(long[] branchKeys, T[] pipelines, int size) {
+            int capacity = 4;
+            while (capacity < size * 2) {
+                capacity <<= 1;
+            }
+            long[] tableKeys = new long[capacity];
+            @SuppressWarnings("unchecked")
+            T[] tablePipelines = (T[]) new Object[capacity];
+            int mask = capacity - 1;
+            for (int i = 0; i < size; i++) {
+                int slot = spread(branchKeys[i]) & mask;
+                while (tablePipelines[slot] != null) {
+                    slot = (slot + 1) & mask;
+                }
+                tableKeys[slot] = branchKeys[i];
+                tablePipelines[slot] = pipelines[i];
+            }
+            return new Snapshot<T>(tableKeys, tablePipelines, size);
+        }
+
+        private static int spread(long branchKey) {
+            long hash = branchKey * 0x9E3779B97F4A7C15L;
+            hash ^= hash >>> 33;
+            return (int) hash;
         }
     }
 

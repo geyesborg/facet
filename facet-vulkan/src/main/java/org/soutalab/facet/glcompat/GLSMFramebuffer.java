@@ -48,8 +48,37 @@ public final class GLSMFramebuffer {
         firstClearPending = true;
     }
 
+    /**
+     * Whether {@code mode} names a buffer glDrawBuffer/glReadBuffer can
+     * select: GL_NONE, the default-framebuffer buffers, an auxiliary
+     * buffer, or one of the colour attachments Facet's framebuffer table
+     * holds (32 slots). The read seat's set is the draw seat's minus
+     * GL_FRONT_AND_BACK only: GL_LEFT/GL_RIGHT are valid read buffers
+     * (aliases of GL_FRONT_LEFT/GL_FRONT_RIGHT in the GL spec), while
+     * GL_FRONT_AND_BACK names a pair and cannot be read from. Anything
+     * else is GL_INVALID_ENUM.
+     */
+    private static boolean validBufferMode(int mode, boolean read) {
+        if (mode == GL11.GL_NONE
+                || (mode >= GL30.GL_COLOR_ATTACHMENT0 && mode < GL30.GL_COLOR_ATTACHMENT0 + 32)
+                || (mode >= 0x0409 && mode <= 0x040C)) { // GL_AUX0..GL_AUX3
+            return true;
+        }
+        if (mode < 0x0400 || mode > GL11.GL_FRONT_AND_BACK) {
+            return false;
+        }
+        return !read || mode != GL11.GL_FRONT_AND_BACK;
+    }
+
     public static void glDrawBuffer(int mode) {
         rejectExitCapture();
+        // Record first, then validate: a GL_COMPILE-only call records
+        // silently with no error at compile time, replay re-enters here
+        // and records the refusal error there, and
+        // GL_COMPILE_AND_EXECUTE errors at once and again on replay.
+        // Dropping a refused call before recording (the old shape) made
+        // replay silent, where every other recordable refusal in this
+        // front errors on replay.
         final RecordMode recordMode = DisplayListManager.getRecordMode();
         if (recordMode != RecordMode.NONE) {
             DisplayListManager.recordDrawBuffer(mode);
@@ -57,10 +86,32 @@ public final class GLSMFramebuffer {
                 return;
             }
         }
+        // An undefined mode is GL_INVALID_ENUM with state unchanged.
+        // Installing it left a value GL_DRAW_BUFFER then answered back
+        // and routed the bound framebuffer's draws to a buffer that
+        // does not exist.
+        if (!validBufferMode(mode, false)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         if (DepthEcho.replaying()) return;
         if (!isCachingEnabled() || ctx().drawBuffer.getValue() != mode) beforeUncapturedStateChange();
         if (isCachingEnabled()) mod(ctx().drawBuffer).setValue(mode);
         EXECUTOR.drawBuffer(mode);
+    }
+
+    public static void glNamedFramebufferDrawBuffer(int framebuffer, int mode) {
+        rejectExitCapture();
+        if (!validBufferMode(mode, false)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
+        if (framebuffer == ctx().drawFramebuffer
+                && (framebuffer != 0 || !isCachingEnabled() || ctx().drawBuffer.getValue() != mode)) {
+            beforeUncapturedStateChange();
+        }
+        if (framebuffer == 0 && isCachingEnabled()) mod(ctx().drawBuffer).setValue(mode);
+        EXECUTOR.namedFramebufferDrawBuffer(framebuffer, mode);
     }
 
     public static void glClear(int mask) {
@@ -100,6 +151,9 @@ public final class GLSMFramebuffer {
 
     public static void glReadBuffer(int mode) {
         rejectExitCapture();
+        // Record first, then validate, as in glDrawBuffer above:
+        // GL_COMPILE records silently, replay records the refusal
+        // error, GL_COMPILE_AND_EXECUTE errors at once and on replay.
         final RecordMode recordMode = DisplayListManager.getRecordMode();
         if (recordMode != RecordMode.NONE) {
             DisplayListManager.recordReadBuffer(mode);
@@ -107,10 +161,68 @@ public final class GLSMFramebuffer {
                 return;
             }
         }
+        // Same undefined-mode refusal as glDrawBuffer, with the read
+        // seat's narrower set (see validBufferMode).
+        if (!validBufferMode(mode, true)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         EXECUTOR.readBuffer(mode);
     }
 
+    /**
+     * The error a glDrawBuffers list is refused with, or GL_NO_ERROR.
+     * Every element must name a buffer the draw seat accepts (see
+     * validBufferMode: GL_NONE, a default-framebuffer buffer, an
+     * auxiliary buffer, or a colour attachment in the 32-slot table;
+     * GL_BACK stays accepted, as existing callers and tests use it in
+     * the plural form). An element naming no buffer is
+     * GL_INVALID_ENUM; the same non-GL_NONE buffer listed twice is
+     * GL_INVALID_OPERATION (GL_NONE may repeat, disabling outputs).
+     * The whole list is checked before anything is installed, so a
+     * refusal moves no cache, executor state, or generation. The
+     * count bound is not checked here: the display-list format clamps
+     * a recorded list to eight entries, so a count refusal could not
+     * replay faithfully yet.
+     */
+    private static int drawBuffersRefusal(IntBuffer bufs) {
+        for (int i = bufs.position(); i < bufs.limit(); i++) {
+            int buffer = bufs.get(i);
+            if (!validBufferMode(buffer, false)) {
+                return GL11.GL_INVALID_ENUM;
+            }
+            if (buffer != GL11.GL_NONE) {
+                for (int j = bufs.position(); j < i; j++) {
+                    if (bufs.get(j) == buffer) {
+                        return GL11.GL_INVALID_OPERATION;
+                    }
+                }
+            }
+        }
+        return GL11.GL_NO_ERROR;
+    }
+
+    private static int drawBuffersRefusal(int[] bufs) {
+        for (int i = 0; i < bufs.length; i++) {
+            if (!validBufferMode(bufs[i], false)) {
+                return GL11.GL_INVALID_ENUM;
+            }
+            if (bufs[i] != GL11.GL_NONE) {
+                for (int j = 0; j < i; j++) {
+                    if (bufs[j] == bufs[i]) {
+                        return GL11.GL_INVALID_OPERATION;
+                    }
+                }
+            }
+        }
+        return GL11.GL_NO_ERROR;
+    }
+
     public static void glDrawBuffers(int buffer) {
+        rejectExitCapture();
+        // Record first, then validate, as in glDrawBuffer: GL_COMPILE
+        // records silently, replay records the refusal error, and
+        // GL_COMPILE_AND_EXECUTE errors at once and again on replay.
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordDrawBuffers(1, buffer);
@@ -118,11 +230,17 @@ public final class GLSMFramebuffer {
                 return;
             }
         }
+        if (!validBufferMode(buffer, false)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         beforeUncapturedStateChange();
+        if (ctx().drawFramebuffer == 0 && isCachingEnabled()) mod(ctx().drawBuffer).setValue(buffer);
         EXECUTOR.drawBuffers(buffer);
     }
 
     public static void glDrawBuffers(IntBuffer bufs) {
+        rejectExitCapture();
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordDrawBuffers(bufs.remaining(), bufs);
@@ -130,11 +248,20 @@ public final class GLSMFramebuffer {
                 return;
             }
         }
+        int refusal = drawBuffersRefusal(bufs);
+        if (refusal != GL11.GL_NO_ERROR) {
+            EXECUTOR.recordError(refusal);
+            return;
+        }
         beforeUncapturedStateChange();
+        if (bufs.hasRemaining() && ctx().drawFramebuffer == 0 && isCachingEnabled()) {
+            mod(ctx().drawBuffer).setValue(bufs.get(bufs.position()));
+        }
         EXECUTOR.drawBuffers(bufs);
     }
 
     public static void glDrawBuffers(int[] bufs) {
+        rejectExitCapture();
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.recordDrawBuffers(bufs.length, IntBuffer.wrap(bufs));
@@ -142,12 +269,43 @@ public final class GLSMFramebuffer {
                 return;
             }
         }
+        int refusal = drawBuffersRefusal(bufs);
+        if (refusal != GL11.GL_NO_ERROR) {
+            EXECUTOR.recordError(refusal);
+            return;
+        }
         beforeUncapturedStateChange();
+        if (bufs.length > 0 && ctx().drawFramebuffer == 0 && isCachingEnabled()) {
+            mod(ctx().drawBuffer).setValue(bufs[0]);
+        }
         EXECUTOR.drawBuffers(bufs);
+    }
+
+    public static void glNamedFramebufferDrawBuffers(int framebuffer, IntBuffer bufs) {
+        rejectExitCapture();
+        int refusal = drawBuffersRefusal(bufs);
+        if (refusal != GL11.GL_NO_ERROR) {
+            EXECUTOR.recordError(refusal);
+            return;
+        }
+        if (framebuffer == ctx().drawFramebuffer && bufs.hasRemaining()
+                && (framebuffer != 0 || !isCachingEnabled()
+                        || ctx().drawBuffer.getValue() != bufs.get(bufs.position()))) {
+            beforeUncapturedStateChange();
+        }
+        if (framebuffer == 0 && bufs.hasRemaining() && isCachingEnabled()) {
+            mod(ctx().drawBuffer).setValue(bufs.get(bufs.position()));
+        }
+        EXECUTOR.namedFramebufferDrawBuffers(framebuffer, bufs);
     }
 
     public static void glBindFramebuffer(int target, int framebuffer) {
         rejectExitCapture();
+        if (target != GL30.GL_FRAMEBUFFER && target != GL30.GL_DRAW_FRAMEBUFFER
+                && target != GL30.GL_READ_FRAMEBUFFER) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         if (target == GL30.GL_FRAMEBUFFER) {
             if (ctx().drawFramebuffer == framebuffer && ctx().readFramebuffer == framebuffer) return;
             if (ctx().drawFramebuffer != framebuffer) ctx().drawFramebufferGeneration++;
@@ -345,9 +503,19 @@ public final class GLSMFramebuffer {
 
     public static boolean glIsRenderbuffer(int renderbuffer) { rejectExitCapture(); return EXECUTOR.isRenderbuffer(renderbuffer); }
 
-    public static void glBindRenderbuffer(int target, int renderbuffer) { rejectExitCapture(); EXECUTOR.bindRenderbuffer(target, renderbuffer); }
+    public static void glBindRenderbuffer(int target, int renderbuffer) {
+        rejectExitCapture();
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindRenderbuffer(renderbuffer);
+        EXECUTOR.bindRenderbuffer(target, renderbuffer);
+    }
 
-    public static void glDeleteRenderbuffers(int renderbuffer) { rejectExitCapture(); EXECUTOR.deleteRenderbuffers(renderbuffer); }
+    public static void glDeleteRenderbuffers(int renderbuffer) {
+        rejectExitCapture();
+        if (org.soutalab.facet.vulkan.GlsmClientArrayState.current().boundRenderbuffer() == renderbuffer) {
+            org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindRenderbuffer(0);
+        }
+        EXECUTOR.deleteRenderbuffers(renderbuffer);
+    }
 
     public static void glRenderbufferStorage(int target, int internalformat, int width, int height) { rejectExitCapture(); EXECUTOR.renderbufferStorage(target, internalformat, width, height); }
 

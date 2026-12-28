@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan;
 
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
 import org.soutalab.facet.glcompat.capture.GlFn;
 
@@ -81,6 +82,9 @@ class LegacyAttribStackTest {
     @AfterEach
     void uninstallStub() throws Exception {
         this.installedField.set(null, this.previousInstalled);
+        // Overflow/unmatched pops now record GL_STACK_OVERFLOW/UNDERFLOW;
+        // drain the slot so it cannot leak into a later test.
+        DirectGlExecutor.EXECUTOR.getError();
     }
 
     private long call(String name, long... args) throws Exception {

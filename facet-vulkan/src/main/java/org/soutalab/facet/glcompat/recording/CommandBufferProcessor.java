@@ -35,6 +35,8 @@ public final class CommandBufferProcessor {
         switch (opcode) {
             case GLCommand.ENABLE -> out.writeEnable(raw.readInt());
             case GLCommand.DISABLE -> out.writeDisable(raw.readInt());
+            case GLCommand.ENABLE_I -> out.writeEnablei(raw.readInt(), raw.readInt());
+            case GLCommand.DISABLE_I -> out.writeDisablei(raw.readInt(), raw.readInt());
             case GLCommand.CLEAR -> out.writeClear(raw.readInt());
             case GLCommand.CLEAR_STENCIL -> out.writeClearStencil(raw.readInt());
             case GLCommand.CULL_FACE -> out.writeCullFace(raw.readInt());
@@ -68,11 +70,13 @@ public final class CommandBufferProcessor {
             case GLCommand.VIEWPORT -> out.writeViewport(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.SCISSOR -> out.writeScissor(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.BLEND_FUNC -> out.writeBlendFunc(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.BLEND_FUNC_SEPARATE_I -> out.writeBlendFuncSeparatei(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.BLEND_EQUATION -> out.writeBlendEquation(raw.readInt(), raw.readInt());
             case GLCommand.PIXEL_STORE_I -> out.writePixelStorei(raw.readInt(), raw.readInt());
             case GLCommand.BIND_MULTI_TEXTURE_EXT -> out.writeBindMultiTextureEXT(raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.BLEND_EQUATION_SEPARATE_I -> out.writeBlendEquationSeparatei(raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.COLOR_MASK -> out.writeColorMask(raw.readInt() != 0, raw.readInt() != 0, raw.readInt() != 0, raw.readInt() != 0);
+            case GLCommand.COLOR_MASK_I -> out.writeColorMaski(raw.readInt(), raw.readInt() != 0, raw.readInt() != 0, raw.readInt() != 0, raw.readInt() != 0);
             case GLCommand.STENCIL_FUNC_SEPARATE -> out.writeStencilFuncSeparate(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
             case GLCommand.STENCIL_OP_SEPARATE -> out.writeStencilOpSeparate(raw.readInt(), raw.readInt(), raw.readInt(), raw.readInt());
 
@@ -128,6 +132,15 @@ public final class CommandBufferProcessor {
             case GLCommand.LIGHT_MODEL -> out.writeLightModel(raw.readInt(), readFloats(raw));
             case GLCommand.MATERIAL -> out.writeMaterial(raw.readInt(), raw.readInt(), readFloats(raw));
 
+            case GLCommand.TEXENV_I -> out.writeTexEnvi(raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.TEXENV_F -> out.writeTexEnvf(raw.readInt(), raw.readInt(), raw.readFloat());
+            case GLCommand.TEXENV_FV -> out.writeTexEnv(raw.readInt(), raw.readInt(), readFloats(raw));
+            case GLCommand.TEXENV_IV -> out.writeTexEnv(raw.readInt(), raw.readInt(), readInts(raw));
+            case GLCommand.TEXGEN_I -> out.writeTexGeni(raw.readInt(), raw.readInt(), raw.readInt());
+            case GLCommand.TEXGEN_FV -> out.writeTexGen(raw.readInt(), raw.readInt(), readFloats(raw));
+            case GLCommand.TEXGEN_DV -> out.writeTexGen(raw.readInt(), raw.readInt(), readDoubles(raw));
+            case GLCommand.TEXGEN_IV -> out.writeTexGen(raw.readInt(), raw.readInt(), readInts(raw));
+
             case GLCommand.CLIP_PLANE -> out.writeClipPlane(
                 raw.readInt(), raw.readDouble(), raw.readDouble(), raw.readDouble(), raw.readDouble());
 
@@ -171,5 +184,21 @@ public final class CommandBufferProcessor {
         for (int i = 0; i < count; i++) fb.put(raw.readFloat());
         fb.flip();
         return fb;
+    }
+
+    private static java.nio.IntBuffer readInts(CommandBuffer raw) {
+        final int count = raw.readInt();
+        final java.nio.IntBuffer ib = java.nio.IntBuffer.allocate(count);
+        for (int i = 0; i < count; i++) ib.put(raw.readInt());
+        ib.flip();
+        return ib;
+    }
+
+    private static java.nio.DoubleBuffer readDoubles(CommandBuffer raw) {
+        final int count = raw.readInt();
+        final java.nio.DoubleBuffer db = java.nio.DoubleBuffer.allocate(count);
+        for (int i = 0; i < count; i++) db.put(raw.readDouble());
+        db.flip();
+        return db;
     }
 }

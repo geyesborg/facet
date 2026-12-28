@@ -561,15 +561,18 @@ public final class SkyLayer {
         return true;
     }
 
-    // The fixed spelling the ASCII-trimmed bounds of a value spell,
-    // matched in place: the old weather/boolean forms materialised
-    // the trimmed copy and its Locale.ROOT lower-cased copy of
-    // every value just to switch on the fixed spellings. No
+    // The boolean spelling the ASCII-trimmed bounds of a value spell,
+    // matched in place: the old boolean form materialised the trimmed
+    // copy and its Locale.ROOT lower-cased copy of every value just to
+    // switch on the fixed spellings. Bounds are scanned once and the
+    // trimmed length dispatches to the only spellings of that length,
+    // instead of re-trimming the value for every candidate word. No
     // spelling contains k, and the only non-ASCII ROOT fold to a
     // plain ASCII letter is Kelvin to k, so long-s, dotless-i and
     // dotted-capital-I spellings still miss like any other typo,
     // and control padding stays in the bounds and misses too.
-    static boolean matchesTrimmedAsciiIgnoreCase(String raw, String fixed) {
+    /** 1 for a true spelling, -1 for a false spelling, 0 otherwise. */
+    private static int booleanSpelling(String raw) {
         int start = 0;
         int end = raw.length();
         while (start < end && isAsciiWhitespace(raw.charAt(start))) {
@@ -578,8 +581,16 @@ public final class SkyLayer {
         while (end > start && isAsciiWhitespace(raw.charAt(end - 1))) {
             end--;
         }
-        return end - start == fixed.length()
-                && regionMatchesAsciiIgnoreCase(raw, start, fixed);
+        return switch (end - start) {
+            case 1 -> raw.charAt(start) == '1' ? 1 : raw.charAt(start) == '0' ? -1 : 0;
+            case 2 -> regionMatchesAsciiIgnoreCase(raw, start, "on") ? 1
+                    : regionMatchesAsciiIgnoreCase(raw, start, "no") ? -1 : 0;
+            case 3 -> regionMatchesAsciiIgnoreCase(raw, start, "yes") ? 1
+                    : regionMatchesAsciiIgnoreCase(raw, start, "off") ? -1 : 0;
+            case 4 -> regionMatchesAsciiIgnoreCase(raw, start, "true") ? 1 : 0;
+            case 5 -> regionMatchesAsciiIgnoreCase(raw, start, "false") ? -1 : 0;
+            default -> 0;
+        };
     }
 
     // Same ASCII-only rule for a fixed spelling inside a longer
@@ -1257,14 +1268,18 @@ public final class SkyLayer {
         EnumSet<Weather> set = EnumSet.noneOf(Weather.class);
         for (String token : tokens(props, "weather")) {
             // Match in place instead of lower-casing a copy of
-            // every token; see matchesTrimmedAsciiIgnoreCase for
-            // why the rulings are identical.
-            if (equalsAsciiIgnoreCase(token, "clear")) {
-                set.add(Weather.CLEAR);
-            } else if (equalsAsciiIgnoreCase(token, "rain")) {
-                set.add(Weather.RAIN);
-            } else if (equalsAsciiIgnoreCase(token, "thunder")) {
-                set.add(Weather.THUNDER);
+            // every token; the three spellings have distinct
+            // lengths, so only the candidate of the token's length
+            // is compared. No spelling contains k, so the Kelvin
+            // fold cannot reach them and lookalikes still miss.
+            Weather weather = switch (token.length()) {
+                case 5 -> equalsAsciiIgnoreCase(token, "clear") ? Weather.CLEAR : null;
+                case 4 -> equalsAsciiIgnoreCase(token, "rain") ? Weather.RAIN : null;
+                case 7 -> equalsAsciiIgnoreCase(token, "thunder") ? Weather.THUNDER : null;
+                default -> null;
+            };
+            if (weather != null) {
+                set.add(weather);
             } else {
                 warnings.add("unknown weather token '" + token + "' ignored");
             }
@@ -1430,16 +1445,11 @@ public final class SkyLayer {
         // Match in place on the trimmed bounds instead of
         // materialising the trimmed and lower-cased copies; the
         // trimmed string is only built for the warning.
-        if (matchesTrimmedAsciiIgnoreCase(raw, "true")
-                || matchesTrimmedAsciiIgnoreCase(raw, "1")
-                || matchesTrimmedAsciiIgnoreCase(raw, "on")
-                || matchesTrimmedAsciiIgnoreCase(raw, "yes")) {
+        int spelling = booleanSpelling(raw);
+        if (spelling > 0) {
             return true;
         }
-        if (matchesTrimmedAsciiIgnoreCase(raw, "false")
-                || matchesTrimmedAsciiIgnoreCase(raw, "0")
-                || matchesTrimmedAsciiIgnoreCase(raw, "off")
-                || matchesTrimmedAsciiIgnoreCase(raw, "no")) {
+        if (spelling < 0) {
             return false;
         }
         warnings.add("invalid " + key + " '" + asciiTrim(raw) + "'; using default true");

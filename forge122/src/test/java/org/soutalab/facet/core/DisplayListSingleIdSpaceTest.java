@@ -66,5 +66,9 @@ class DisplayListSingleIdSpaceTest {
         DirectGlCaptureEntry entry = entry();
         assertEquals(0L, call(entry, "glGenLists", 0), "range 0 generates nothing");
         assertEquals(0L, call(entry, "glGenLists", -2), "a negative range generates nothing");
+        // The negative range records GL_INVALID_VALUE on the shared executor;
+        // drain it so it cannot fail a later clean-state assertion.
+        assertEquals(0x0501, org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR.getError(),
+                "a negative range records GL_INVALID_VALUE");
     }
 }

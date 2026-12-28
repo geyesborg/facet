@@ -1,6 +1,9 @@
 package org.soutalab.facet.glcompat.capture;
 
 import java.nio.ByteBuffer;
+import java.nio.DoubleBuffer;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 import org.lwjgl.system.MemoryUtil;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.GLSMAttribStack;
@@ -61,6 +64,9 @@ final class DirectGlCaptureNoopRouter {
 
     private static void routeAlphaFunc(int func, float reference) {
         GLSMDepthStencilAlpha.glAlphaFunc(func, reference);
+        if (!GLSMDepthStencilAlpha.isComparisonFunc(func) || Float.isNaN(reference)) {
+            return;
+        }
         FacetBackend backend = FacetBackends.current();
         if (backend != null) backend.setAlphaFunc(func, reference);
         if (RenderStateTable.SINGLE_TABLE) {
@@ -322,6 +328,9 @@ final class DirectGlCaptureNoopRouter {
             case "glDrawBuffer":
                 GLSMFramebuffer.glDrawBuffer((int) c[0]);
                 return 0L;
+            case "glNamedFramebufferDrawBuffer":
+                GLSMFramebuffer.glNamedFramebufferDrawBuffer((int) c[0], (int) c[1]);
+                return 0L;
             case "glDrawBuffers":
                 if (c[1] != 0L) {
                     GLSMFramebuffer.glDrawBuffers(MemoryUtil.memIntBuffer(c[1], (int) c[0]));
@@ -434,19 +443,15 @@ final class DirectGlCaptureNoopRouter {
             // mirrored GlStateManager path wrote them, but these names sat in the no-op
             // table with no route here and in the transformer's VOID_NOOPS, so a mod
             // setting spot/attenuation/material/light-model state straight through GL11
-            // silently kept whichever value the last mirrored call left. Guards mirror
-            // GL's own error cases (bad light/face is dropped, never thrown into the
-            // caller): the seats index lightDataStates[light - GL_LIGHT0] unchecked and
-            // throw on an unknown material face.
+            // silently kept whichever value the last mirrored call left. No route-level
+            // guard: a bad light/face/pname goes to the seat, which records
+            // GL_INVALID_ENUM (and the display-list command) exactly as the GLSM
+            // spelling does, instead of vanishing here with GL_NO_ERROR.
             case "glLightf":
-                if (c[0] >= 0x4000 && c[0] < 0x4008) {
-                    GLSMLighting.glLightf((int) c[0], (int) c[1], DirectGlCaptureEntry.f(c[2]));
-                }
+                GLSMLighting.glLightf((int) c[0], (int) c[1], DirectGlCaptureEntry.f(c[2]));
                 return 0L;
             case "glLighti":
-                if (c[0] >= 0x4000 && c[0] < 0x4008) {
-                    GLSMLighting.glLighti((int) c[0], (int) c[1], (int) c[2]);
-                }
+                GLSMLighting.glLighti((int) c[0], (int) c[1], (int) c[2]);
                 return 0L;
             case "glLightModelf":
                 GLSMLighting.glLightModelf((int) c[0], DirectGlCaptureEntry.f(c[1]));
@@ -458,68 +463,65 @@ final class DirectGlCaptureNoopRouter {
                 GLSMLighting.glColorMaterial((int) c[0], (int) c[1]);
                 return 0L;
             case "glMaterialf":
-                if (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408) {
-                    GLSMLighting.glMaterialf((int) c[0], (int) c[1], DirectGlCaptureEntry.f(c[2]));
-                }
+                GLSMLighting.glMaterialf((int) c[0], (int) c[1], DirectGlCaptureEntry.f(c[2]));
                 return 0L;
             case "glMateriali":
-                if (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408) {
-                    GLSMLighting.glMateriali((int) c[0], (int) c[1], (int) c[2]);
-                }
+                GLSMLighting.glMateriali((int) c[0], (int) c[1], (int) c[2]);
                 return 0L;
             // Raw lighting vector setters (q-1201): same seats as the scalar forms
             // above; the vector names sat in the no-op table, so a mod setting
             // light/material/light-model vectors straight through GL11 never
             // reached them. glLightfv/glLightModelfv join here too: their hint
             // route only mirrored position/diffuse/ambient to the backend, so
-            // every other pname was dropped. Guards mirror GL error cases and
-            // an undefined pname reads nothing (component count 0).
+            // every other pname was dropped. No route-level guard either: an
+            // undefined pname (component count 0) or a null pointer reaches the
+            // seat as an empty buffer, which records GL_INVALID_ENUM /
+            // GL_INVALID_VALUE there instead of vanishing with GL_NO_ERROR;
+            // a bad light/face with a real pointer is refused by the seat
+            // without reading past the pname's components.
             case "glLightfv": {
                 int n = GLSMLighting.lightParamComponents((int) c[1]);
-                if (n > 0 && c[2] != 0L && c[0] >= 0x4000 && c[0] < 0x4008) {
-                    GLSMLighting.glLight((int) c[0], (int) c[1], MemoryUtil.memFloatBuffer(c[2], n));
-                }
+                GLSMLighting.glLight((int) c[0], (int) c[1],
+                        n > 0 && c[2] != 0L ? MemoryUtil.memFloatBuffer(c[2], n) : FloatBuffer.allocate(0));
                 return 0L;
             }
             case "glLightiv": {
                 int n = GLSMLighting.lightParamComponents((int) c[1]);
-                if (n > 0 && c[2] != 0L && c[0] >= 0x4000 && c[0] < 0x4008) {
-                    GLSMLighting.glLight((int) c[0], (int) c[1], MemoryUtil.memIntBuffer(c[2], n));
-                }
+                GLSMLighting.glLight((int) c[0], (int) c[1],
+                        n > 0 && c[2] != 0L ? MemoryUtil.memIntBuffer(c[2], n) : IntBuffer.allocate(0));
                 return 0L;
             }
             case "glMaterialfv": {
                 int n = GLSMLighting.materialParamComponents((int) c[1]);
-                if (n > 0 && c[2] != 0L && (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408)) {
-                    GLSMLighting.glMaterial((int) c[0], (int) c[1], MemoryUtil.memFloatBuffer(c[2], n));
-                }
+                GLSMLighting.glMaterial((int) c[0], (int) c[1],
+                        n > 0 && c[2] != 0L ? MemoryUtil.memFloatBuffer(c[2], n) : FloatBuffer.allocate(0));
                 return 0L;
             }
             case "glMaterialiv": {
                 int n = GLSMLighting.materialParamComponents((int) c[1]);
-                if (n > 0 && c[2] != 0L && (c[0] == 0x0404 || c[0] == 0x0405 || c[0] == 0x0408)) {
-                    GLSMLighting.glMaterial((int) c[0], (int) c[1], MemoryUtil.memIntBuffer(c[2], n));
-                }
+                GLSMLighting.glMaterial((int) c[0], (int) c[1],
+                        n > 0 && c[2] != 0L ? MemoryUtil.memIntBuffer(c[2], n) : IntBuffer.allocate(0));
                 return 0L;
             }
             case "glLightModelfv": {
                 int n = GLSMLighting.lightModelParamComponents((int) c[0]);
-                if (n > 0 && c[1] != 0L) {
-                    GLSMLighting.glLightModel((int) c[0], MemoryUtil.memFloatBuffer(c[1], n));
-                }
+                GLSMLighting.glLightModel((int) c[0],
+                        n > 0 && c[1] != 0L ? MemoryUtil.memFloatBuffer(c[1], n) : FloatBuffer.allocate(0));
                 return 0L;
             }
             case "glLightModeliv": {
                 int n = GLSMLighting.lightModelParamComponents((int) c[0]);
-                if (n > 0 && c[1] != 0L) {
-                    GLSMLighting.glLightModel((int) c[0], MemoryUtil.memIntBuffer(c[1], n));
-                }
+                GLSMLighting.glLightModel((int) c[0],
+                        n > 0 && c[1] != 0L ? MemoryUtil.memIntBuffer(c[1], n) : IntBuffer.allocate(0));
                 return 0L;
             }
             case "glClipPlane":
-                if (c[1] != 0L) {
-                    GLSMRasterizer.glClipPlane((int) c[0], MemoryUtil.memDoubleBuffer(c[1], 4));
-                }
+                // A null equation pointer converges on the GLSM guard as an
+                // empty buffer instead of being dropped here, so an
+                // undefined plane still records GL_INVALID_ENUM and a
+                // defined one records GL_INVALID_VALUE.
+                GLSMRasterizer.glClipPlane((int) c[0],
+                        c[1] != 0L ? MemoryUtil.memDoubleBuffer(c[1], 4) : DoubleBuffer.allocate(0));
                 return 0L;
             case "glLoadIdentity":
                 GLSMMatrices.glLoadIdentity();

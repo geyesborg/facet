@@ -38,6 +38,8 @@ import org.soutalab.facet.glcompat.recording.commands.TexSubImage3DCmd;
 import org.soutalab.facet.glcompat.recording.commands.TexSubImage2DCmd;
 import org.soutalab.facet.glcompat.stacks.TextureBindingStack;
 import org.soutalab.facet.glcompat.states.PixelStoreState;
+import org.soutalab.facet.vulkan.GlsmBufferState;
+import org.soutalab.facet.vulkan.NativeTextureBindings;
 import org.soutalab.facet.glcompat.states.TextureBinding;
 import org.soutalab.facet.glcompat.texture.TextureInfo;
 import org.soutalab.facet.glcompat.texture.TextureInfoCache;
@@ -169,6 +171,20 @@ public final class GLSMTextures {
     // ---- cleanroom helpers (q-1353): bind / image-unit / sampler / server-state plumbing ----
 
     /**
+     * The unit save/restore helpers must return to: the same authority
+     * texenv/texgen derive from. In single-table mode the manager route
+     * moves only RenderStateTable's unit, leaving the GLSM context unit
+     * stale, so saving the context unit and restoring through
+     * glActiveTexture overwrote the table with the stale value and the
+     * next texenv/bind landed on the wrong unit.
+     */
+    private static int authoritativeActiveTextureUnit() {
+        return org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE
+                ? org.soutalab.facet.vulkan.lane2.RenderStateTable.current().activeTextureUnit()
+                : getActiveTextureUnit();
+    }
+
+    /**
      * Active-unit switch kept out of any display list being recorded: pause,
      * switch to {@code unit}, run {@code seat}, restore the saved unit and
      * resume. The multi-texture EXT spelling deliberately does not use this:
@@ -176,7 +192,7 @@ public final class GLSMTextures {
      */
     private static void runWithPausedTextureUnit(int unit, Runnable seat) {
         final CommandRecorder paused = DisplayListManager.pauseRecording();
-        final int saved = getActiveTextureUnit();
+        final int saved = authoritativeActiveTextureUnit();
         try {
             glActiveTexture(GL13.GL_TEXTURE0 + unit);
             seat.run();
@@ -189,7 +205,7 @@ public final class GLSMTextures {
     /** Value-returning twin of {@link #runWithPausedTextureUnit}. */
     private static int readWithPausedTextureUnit(int unit, java.util.function.IntSupplier seat) {
         final CommandRecorder paused = DisplayListManager.pauseRecording();
-        final int saved = getActiveTextureUnit();
+        final int saved = authoritativeActiveTextureUnit();
         try {
             glActiveTexture(GL13.GL_TEXTURE0 + unit);
             return seat.getAsInt();
@@ -263,17 +279,40 @@ public final class GLSMTextures {
     }
 
     /**
-     * Shared active-texture tail: record, COMPILE early-out, then switch when
-     * bypassing, not caching, or the unit actually changes. The current unit
-     * and the stack to modify are suppliers so each spelling reads them where
-     * it originally did.
+     * Shared active-texture tail: record, COMPILE early-out, validate the unit
+     * enum, then switch when bypassing, not caching, or the unit actually
+     * changes. The current unit and the stack to modify are suppliers so each
+     * spelling reads them where it originally did.
      */
     private static void switchActiveTextureUnit(int texture, java.util.function.IntSupplier currentUnit,
-                                                java.util.function.Supplier<IntegerStateStack> unitStack) {
+                                                java.util.function.Supplier<IntegerStateStack> unitStack,
+                                                String function) {
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordActiveTexture(texture));
         if (mode == RecordMode.COMPILE) return;
         final int newTexture = texture - GL13.GL_TEXTURE0;
+        if (!isValidTextureUnit(newTexture, texture, function)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         final boolean caching = isCachingEnabled();
+        // Single-table mode: texenv/texgen (and the native mirror) derive
+        // their unit from RenderStateTable, so every executing active-unit
+        // producer must move the table too, not only the GLSM context --
+        // raw glActiveTexture, the capture SEM_ACTIVE_TEXTURE dispatch and
+        // display-list replay all funnel through here. Unconditional, not
+        // inside the cache gate below: reselection of the unit the context
+        // already holds must still heal a stale table unit. COMPILE-only
+        // recording returned above, so a compiled selection moves nothing
+        // until replay. The table holds 16 units; a higher selection has
+        // no table seat.
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE
+                && newTexture >= 0 && newTexture < 16) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                    .setActiveTextureUnit(newTexture);
+        }
+        if (newTexture >= 0) {
+            org.soutalab.facet.vulkan.NativeTextureBindings.current().activeUnit(newTexture);
+        }
         if (BYPASS_CACHE || !caching || currentUnit.getAsInt() != newTexture) {
             if (caching) mod(unitStack.get()).setValue(newTexture);
             EXECUTOR.activeTexture(texture);
@@ -282,20 +321,51 @@ public final class GLSMTextures {
 
     /** Texture-2D enable/disable on the active unit, recorded as one command. */
     private static void setTexture2DEnabled(boolean enabled) {
+        setTexture2DEnabled(enabled, true);
+    }
+
+    private static void setTexture2DEnabled(boolean enabled, boolean mirror) {
         final RecordMode mode = recordUnlessNone(() -> {
             if (enabled) DisplayListManager.recordEnable(GL11.GL_TEXTURE_2D);
             else DisplayListManager.recordDisable(GL11.GL_TEXTURE_2D);
         });
         if (mode == RecordMode.COMPILE) return;
-        final int textureUnit = getActiveTextureUnit();
+        final int textureUnit = textureToggleUnit();
         postTextureUnitState(textureUnit, enabled);
         if (enabled) ctx().textures.getTextureUnitStates(textureUnit).enable();
         else ctx().textures.getTextureUnitStates(textureUnit).disable();
+        if (mirror) {
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry
+                    .mirrorCapability(GL11.GL_TEXTURE_2D, enabled, textureUnit);
+        }
+    }
+
+    /** {@return the routed active texture unit GL_TEXTURE_2D reads and writes should use}. */
+    public static int textureEnableUnit() {
+        return textureToggleUnit();
+    }
+
+    /** Resolves the unit a GL_TEXTURE_2D toggle lands on across the table, native and context ledgers. */
+    private static int textureToggleUnit() {
+        final int ctxUnit = getActiveTextureUnit();
+        if (!org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            return ctxUnit;
+        }
+        if (ctxUnit >= org.soutalab.facet.vulkan.NativeTextureBindings.UNIT_COUNT) {
+            return ctxUnit;
+        }
+        return org.soutalab.facet.vulkan.NativeTextureBindings.current().activeUnit();
+    }
+
+    /** GLSM unit-state update for the raw/indexed doors that own their flat record. */
+    public static void applyTexture2DEnabledState(boolean enabled) {
+        setTexture2DEnabled(enabled, false);
     }
 
     /** Bind tail shared by both caching paths: mirror the bind, then settle any deferred-delete rescue. */
     private static void finishTextureBind(int target, int activeUnit, int texture, long claim) {
         // Mirror executed binds even during GL_COMPILE_AND_EXECUTE recording and on cache hits.
+        NativeTextureBindings.current().bindTexture(target, texture);
         notifyTextureBindSync(target, activeUnit, texture);
         GLSMTextureLifetime.finishRescue(target, texture, claim);
     }
@@ -359,12 +429,28 @@ public final class GLSMTextures {
     public static void glActiveTexture(int texture) {
         final GLContextState glCtx = ctx();
         glCtx.exitCapture.write(ExitStateCapture.ACTIVE_UNIT);
-        switchActiveTextureUnit(texture, () -> glCtx.activeTextureUnit.getValue(), () -> glCtx.activeTextureUnit);
+        switchActiveTextureUnit(texture, () -> glCtx.activeTextureUnit.getValue(),
+                () -> glCtx.activeTextureUnit, "glActiveTexture");
     }
 
     public static void glClientActiveTexture(int texture) {
+        // An enum outside GL_TEXTURE0..GL_TEXTURE0+MAX_TEXTURE_UNITS-1 is
+        // undefined and records GL_INVALID_ENUM, as glActiveTexture's guard
+        // does; returning silently would make glGetError report GL_NO_ERROR.
+        // A defined unit past the tracked coordinate table
+        // (MAX_TEXTURE_COORDS) is valid but untracked: warn and leave the
+        // client unit standing, with no error. Client state is not compiled
+        // into a display list, so both refusals answer at call time in
+        // every record mode and neither moves the unit or the exit capture.
+        if (texture < GL13.GL_TEXTURE0
+                || texture - GL13.GL_TEXTURE0 >= GLStateManager.MAX_TEXTURE_UNITS) {
+            warnOnce("client-active-texture-" + texture,
+                "glClientActiveTexture({}) is not a valid texture unit enum; ignoring", texture);
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         final int unit = texture - GL13.GL_TEXTURE0;
-        if (unit < 0 || unit >= MAX_TEXTURE_COORDS) {
+        if (unit >= MAX_TEXTURE_COORDS) {
             warnOnce("client-active-texture-" + texture,
                 "glClientActiveTexture({}) is outside the {} supported texture coordinate units; ignoring", texture, MAX_TEXTURE_COORDS);
             return;
@@ -381,14 +467,19 @@ public final class GLSMTextures {
      */
     public static void glBindTexture(int target, int texture) {
         org.soutalab.facet.vulkan.CaptureUploadContext.facet$bindCensus("glsm", target, texture);
-        if (TextureTargets.isProxyTarget(target)) return;
-        final GLContextState glCtx = ctx();
-        recordExitTextureBind(glCtx, target, glCtx.activeTextureUnit.getValue());
+        // Record first so a compiling display list carries the call and replays its guard;
+        // GL_COMPILE returns before the refusal can record an error.
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordBindTexture(target, texture));
         if (mode == RecordMode.COMPILE) return;
+        if (TextureTargets.isProxyTarget(target)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         // Rebinding a deferred-delete texture rescues it (Mesa/compat-profile behavior)
         final long claim = GLSMTextureLifetime.claimForBind(texture, target);
         if (claim == GLSMTextureLifetime.BIND_REJECTED) return;
+        final GLContextState glCtx = ctx();
+        recordExitTextureBind(glCtx, target, glCtx.activeTextureUnit.getValue());
         if (texture > 0) {
             TextureInfoCache.INSTANCE.getInfo(texture).setTarget(target);
         }
@@ -398,6 +489,17 @@ public final class GLSMTextures {
             return;
         }
         bindTextureCached(glCtx, target, texture, claim);
+    }
+
+    /**
+     * Whether {@link #glBindTexture(int, int)} accepts the bind: proxy targets are refused
+     * with GL_INVALID_ENUM and a deferred-delete name claimed for another target is dropped.
+     * The raw and capture routes consult this before mirroring a bind into the Lane 2
+     * ledgers; the query changes no lifetime state.
+     */
+    public static boolean acceptsTextureBind(int target, int texture) {
+        return !TextureTargets.isProxyTarget(target)
+                && !GLSMTextureLifetime.rejectsBind(texture, target);
     }
 
     /** Reports a 2D bind to the pipeline host; other targets stay outside the fixed-function texture model. */
@@ -847,6 +949,12 @@ public final class GLSMTextures {
         rejectExitCapture();
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordPixelStorei(pname, param));
         if (mode == RecordMode.COMPILE) return;
+        if (PixelStoreState.isKnownPname(pname) && !PixelStoreState.isValidParam(pname, param)) {
+            // GL refuses an illegal pixel-store value with GL_INVALID_VALUE and leaves the
+            // tracked state everywhere untouched (the previously stored value still answers).
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         if (isCachingEnabled()) {
             if (PixelStoreState.isPack(pname)) {
                 ctx().pixelPackState = ctx().pixelPackState.with(pname, param);
@@ -854,6 +962,7 @@ public final class GLSMTextures {
                 ctx().pixelUnpackState = ctx().pixelUnpackState.with(pname, param);
             }
         }
+        GlsmBufferState.current().pixelStore(pname, param);
         EXECUTOR.pixelStorei(pname, param);
     }
 
@@ -919,7 +1028,8 @@ public final class GLSMTextures {
         }
 
     public static void glActiveTextureARB(int texture) {
-            switchActiveTextureUnit(texture, GLSMTextures::getActiveTextureUnit, () -> ctx().activeTextureUnit);
+            switchActiveTextureUnit(texture, GLSMTextures::getActiveTextureUnit,
+                    () -> ctx().activeTextureUnit, "glActiveTextureARB");
         }
 
     public static int glCreateTextures(int target) {
@@ -1213,11 +1323,17 @@ public final class GLSMTextures {
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordBindMultiTextureEXT(texunit, target, texture));
         if (mode == RecordMode.COMPILE) return;
         if (isValidTextureUnit(texunit - GL13.GL_TEXTURE0, texunit, "glBindMultiTextureEXT")) {
-            final int saved = getActiveTextureUnit();
+            final int saved = authoritativeActiveTextureUnit();
             glActiveTexture(texunit);
             glBindTexture(target, texture);
             glActiveTexture(GL13.GL_TEXTURE0 + saved);
         }
+    }
+
+    /** {@return whether {@code texture} names a texture unit this state machine holds}. */
+    public static boolean isValidTextureUnit(int texture) {
+        final int unit = texture - GL13.GL_TEXTURE0;
+        return unit >= 0 && unit < GLStateManager.MAX_TEXTURE_UNITS;
     }
 
     private static boolean isValidTextureUnit(int unit, int rawEnum, String function) {

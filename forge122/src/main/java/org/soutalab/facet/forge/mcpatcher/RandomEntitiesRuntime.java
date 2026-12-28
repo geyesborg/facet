@@ -1,8 +1,7 @@
 package org.soutalab.facet.forge.mcpatcher;
 
 import java.lang.ref.WeakReference;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 
@@ -49,14 +48,22 @@ public final class RandomEntitiesRuntime {
     // the key on every probe. Answers, pruning and clearing are unchanged.
     private static final Int2ObjectOpenHashMap<ExtraInfo> EXTRA_INFO =
             new Int2ObjectOpenHashMap<>();
-    private static final Map<ResourceLocation, MobPackScanner.MobAsset> ASSET_CACHE = new HashMap<>();
+    // Concurrent so the cached-miss answer (the common unvaried texture)
+    // can be read without entering LOCK at all: resolve() runs per living
+    // entity per frame, and the lock plus HashMap probe was the whole cost
+    // of that answer. Writes and clearing still happen under LOCK, and a
+    // varied asset is only ever used inside LOCK after re-checking that
+    // the installed index is still the one the probe raced with.
+    private static final ConcurrentHashMap<ResourceLocation, MobPackScanner.MobAsset> ASSET_CACHE =
+            new ConcurrentHashMap<>();
 
     /**
      * Cached-miss marker for {@link #ASSET_CACHE}: a texture the pack does not
      * vary. Stored instead of a null value so one {@code get} distinguishes
-     * absent (null) from cached-miss (this sentinel) from cached asset, and
-     * {@link #resolve} probes the cache once per call instead of
-     * {@code containsKey} plus {@code get} under {@link #LOCK}. Identity is
+     * absent (null) from cached-miss (this sentinel) from cached asset, so
+     * {@link #resolve} can return the unvaried answer from one lock-free
+     * probe instead of entering {@link #LOCK} for a {@code containsKey}
+     * plus {@code get}. Identity is
      * checked before any use, so its fields are never read.
      */
     private static final MobPackScanner.MobAsset NO_ASSET = new MobPackScanner.MobAsset(
@@ -93,19 +100,26 @@ public final class RandomEntitiesRuntime {
 
     public static void clear() {
         synchronized (LOCK) {
-            mobIndex = MobPackScanner.Index.EMPTY;
+            // Clear before publishing the new index: a lock-free probe in
+            // resolve() that reads the new mobIndex must never pair it with
+            // the previous pack's cached asset (or cached miss). A probe
+            // that read the old index is re-checked against mobIndex inside
+            // LOCK before any varied asset is used.
             TEXTURE_CACHE.clear();
             EXTRA_INFO.clear();
             ASSET_CACHE.clear();
+            mobIndex = MobPackScanner.Index.EMPTY;
         }
     }
 
     public static void install(MobPackScanner.Index index) {
         synchronized (LOCK) {
-            mobIndex = index == null ? MobPackScanner.Index.EMPTY : index;
+            // Same publication order as clear(): caches first, index last,
+            // so the new index is only ever visible with empty caches.
             TEXTURE_CACHE.clear();
             EXTRA_INFO.clear();
             ASSET_CACHE.clear();
+            mobIndex = index == null ? MobPackScanner.Index.EMPTY : index;
         }
     }
 
@@ -127,14 +141,36 @@ public final class RandomEntitiesRuntime {
             return baseTexture;
         }
 
+        // The asset answer depends only on the texture, so it is looked up
+        // first and keyed by the ResourceLocation itself: a texture the pack
+        // does not vary (the common case) returns from this one lock-free
+        // probe, without entering LOCK or building any key or path string.
+        // Nothing for such a texture is ever put into TEXTURE_CACHE, so
+        // skipping that cache here returns the same value. clear/install
+        // clear the caches before publishing the new index, so a probe
+        // that read the new index can only see answers cached for it; a
+        // probe that read the old index either returns the answer that
+        // was current when it probed (cached miss) or, for a varied
+        // asset, is re-checked against the installed index inside LOCK
+        // below before any use.
+        MobPackScanner.MobAsset asset = ASSET_CACHE.get(baseTexture);
+        if (asset == NO_ASSET) {
+            return baseTexture;
+        }
         int entityId = entity.getEntityId();
         synchronized (LOCK) {
-            // The asset answer depends only on the texture, so it is looked up
-            // first and keyed by the ResourceLocation itself: a texture the pack
-            // does not vary (the common case) returns without building any key
-            // or path string. Nothing for such a texture is ever put into
-            // TEXTURE_CACHE, so skipping that cache here returns the same value.
-            MobPackScanner.MobAsset asset = ASSET_CACHE.get(baseTexture);
+            if (index != mobIndex) {
+                index = mobIndex;
+                if (index.isEmpty()) {
+                    return baseTexture;
+                }
+                asset = ASSET_CACHE.get(baseTexture);
+            }
+            if (asset == null) {
+                // Another thread may have populated the answer while this
+                // one waited for LOCK; re-probe before paying a lookup.
+                asset = ASSET_CACHE.get(baseTexture);
+            }
             if (asset == null) {
                 asset = index.lookup("assets/" + baseTexture.getNamespace() + "/" + path);
                 ASSET_CACHE.put(baseTexture, asset == null ? NO_ASSET : asset);

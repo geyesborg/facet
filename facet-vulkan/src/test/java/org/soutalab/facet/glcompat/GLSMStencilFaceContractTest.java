@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.vulkan.NativeRasterState;
 
 /**
@@ -78,6 +79,9 @@ final class GLSMStencilFaceContractTest {
             GLSMDepthStencilAlpha.glStencilFunc(GL11.GL_ALWAYS, 0, 0xFFFFFFFF);
             GLSMDepthStencilAlpha.glStencilOp(GL11.GL_KEEP, GL11.GL_KEEP, GL11.GL_KEEP);
             GLSMDepthStencilAlpha.glStencilMask(0xFFFFFFFF);
+            // The refused calls above record GL_INVALID_ENUM on the shared
+            // executor; drain it so it cannot leak into another test.
+            DirectGlExecutor.EXECUTOR.getError();
         }
     }
 }

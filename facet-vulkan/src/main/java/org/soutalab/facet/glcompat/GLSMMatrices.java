@@ -45,6 +45,7 @@ import static org.soutalab.facet.glcompat.GLStateManager.gluBuffer;
 import static org.soutalab.facet.glcompat.GLStateManager.gluMatrix2;
 import static org.soutalab.facet.glcompat.GLStateManager.gluMatrix;
 import static org.soutalab.facet.glcompat.GLStateManager.gluVec4;
+import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 
 public final class GLSMMatrices {
 
@@ -71,7 +72,22 @@ public final class GLSMMatrices {
         return mode == GL11.GL_PROJECTION || (mode == GL11.GL_TEXTURE && c.activeTextureUnit.getValue() != 0);
     }
 
+    /** Whether {@code mode} names a matrix stack GL defines for glMatrixMode. */
+    public static boolean validMatrixMode(int mode) {
+        return mode == GL11.GL_MODELVIEW || mode == GL11.GL_PROJECTION
+                || mode == GL11.GL_TEXTURE || mode == GL11.GL_COLOR;
+    }
+
     public static void glMatrixMode(int mode) {
+        // GL defines only the four matrix modes above; any other mode is
+        // GL_INVALID_ENUM with the current mode unchanged. MatrixMode.setMode
+        // already dropped it from the cache, but silently, so glGetError
+        // reported GL_NO_ERROR. The display-list command is recorded first
+        // and GL_COMPILE returns without an error, so replay re-enters this
+        // guard and records GL_INVALID_ENUM there; compile-and-execute
+        // records the call and errors at once. The guard sits before the
+        // cache, so no mode state moves in either cache mode and replay
+        // cannot install the refused mode.
         final GLContextState glCtx = ctx();
         glCtx.exitCapture.write(ExitStateCapture.MATRIX_MODE);
         final RecordMode recordMode = DisplayListManager.getRecordMode();
@@ -81,6 +97,10 @@ public final class GLSMMatrices {
             if (recordMode == RecordMode.COMPILE) {
                 return;
             }
+        }
+        if (!validMatrixMode(mode)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
         }
         mod(glCtx.matrixMode).setMode(mode);
     }
@@ -143,7 +163,38 @@ public final class GLSMMatrices {
         }
     }
 
+    /**
+     * Whether a translate/scale triple is finite on the float values the
+     * stack actually receives (the glRotated convention): a NaN/infinite
+     * component, or a finite double that casts to float infinity, would
+     * write NaN/Infinity into the tracked stack top and the recorded
+     * relative transform, poisoning every later draw until pop/load.
+     * GL defines no error for these inputs, so the refusal is silent,
+     * as with glRotatef; zero and negative scale factors stay valid.
+     */
+    public static boolean finiteTransform(float x, float y, float z) {
+        return Float.isFinite(x) && Float.isFinite(y) && Float.isFinite(z);
+    }
+
+    /** Double form of {@link #finiteTransform(float, float, float)}, judged on the float cast. */
+    public static boolean finiteTransform(double x, double y, double z) {
+        return finiteTransform((float) x, (float) y, (float) z);
+    }
+
     public static void glTranslatef(float x, float y, float z) {
+        if (!finiteTransform(x, y, z)) {
+            // Record first, then refuse (the glOrtho placement): a refused
+            // call compiled into a list is recorded as the raw TRANSLATE
+            // command so replay re-enters this guard and refuses again,
+            // instead of baking NaN/Infinity into the relative transform.
+            // The guard sits before beforeMatrixChange, so no stack,
+            // generation or exit-capture state moves.
+            final RecordMode recordMode = DisplayListManager.getRecordMode();
+            if (recordMode != RecordMode.NONE) {
+                DisplayListManager.recordTranslate(x, y, z);
+            }
+            return;
+        }
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -158,6 +209,13 @@ public final class GLSMMatrices {
     }
 
     public static void glTranslated(double x, double y, double z) {
+        if (!finiteTransform(x, y, z)) {
+            final RecordMode recordMode = DisplayListManager.getRecordMode();
+            if (recordMode != RecordMode.NONE) {
+                DisplayListManager.recordTranslate(x, y, z);
+            }
+            return;
+        }
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -172,6 +230,14 @@ public final class GLSMMatrices {
     }
 
     public static void glScalef(float x, float y, float z) {
+        if (!finiteTransform(x, y, z)) {
+            // Record first, then refuse, as with glTranslatef above.
+            final RecordMode recordMode = DisplayListManager.getRecordMode();
+            if (recordMode != RecordMode.NONE) {
+                DisplayListManager.recordScale(x, y, z);
+            }
+            return;
+        }
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -186,6 +252,13 @@ public final class GLSMMatrices {
     }
 
     public static void glScaled(double x, double y, double z) {
+        if (!finiteTransform(x, y, z)) {
+            final RecordMode recordMode = DisplayListManager.getRecordMode();
+            if (recordMode != RecordMode.NONE) {
+                DisplayListManager.recordScale(x, y, z);
+            }
+            return;
+        }
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -231,8 +304,12 @@ public final class GLSMMatrices {
     }
 
     public static void glRotatef(float angle, float x, float y, float z) {
+        // A non-finite angle/axis (or a finite axis whose squared length overflows,
+        // which normalizes to a zero axis) would write NaN/garbage into the tracked
+        // stack top and the recorded relative transform; refuse it like the zero axis.
+        if (!Float.isFinite(angle) || !Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) return;
         final float lenSq = x * x + y * y + z * z;
-        if (lenSq == 0.0f) return;
+        if (lenSq == 0.0f || !Float.isFinite(lenSq)) return;
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -249,8 +326,15 @@ public final class GLSMMatrices {
     }
 
     public static void glRotated(double angle, double x, double y, double z) {
-        final double lenSq = x * x + y * y + z * z;
-        if (lenSq == 0.0) return;
+        // Same refusal as glRotatef, judged on the float values the stack actually
+        // receives: a finite double can still cast to infinity, and a tiny axis can
+        // cast to the zero axis whose normalize is NaN.
+        if (!Double.isFinite(angle) || !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) return;
+        if (!Float.isFinite((float) angle) || !Float.isFinite((float) x)
+                || !Float.isFinite((float) y) || !Float.isFinite((float) z)) return;
+        final float fx = (float) x, fy = (float) y, fz = (float) z;
+        final float lenSq = fx * fx + fy * fy + fz * fz;
+        if (lenSq == 0.0f || !Float.isFinite(lenSq)) return;
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
         final RecordMode mode = DisplayListManager.getRecordMode();
@@ -266,10 +350,53 @@ public final class GLSMMatrices {
         }
     }
 
+    /**
+     * Whether {@code glOrtho} defines a matrix for these planes, judged on
+     * the float values the stack actually receives (the glRotated
+     * convention): GL makes equal left/right, bottom/top or near/far
+     * planes GL_INVALID_VALUE, and a non-finite plane (or a finite double
+     * that casts to infinity, or two distinct doubles that cast to the
+     * same float) would write Inf/NaN into the tracked stack.
+     */
+    public static boolean validOrtho(double left, double right, double bottom, double top,
+                                     double zNear, double zFar) {
+        final float l = (float) left, r = (float) right, b = (float) bottom, t = (float) top;
+        final float n = (float) zNear, f = (float) zFar;
+        return Float.isFinite(l) && Float.isFinite(r) && Float.isFinite(b) && Float.isFinite(t)
+                && Float.isFinite(n) && Float.isFinite(f)
+                && l != r && b != t && n != f;
+    }
+
+    /**
+     * Whether {@code glFrustum} defines a matrix for these planes, judged
+     * as {@link #validOrtho}: GL additionally makes a non-positive near or
+     * far plane GL_INVALID_VALUE.
+     */
+    public static boolean validFrustum(double left, double right, double bottom, double top,
+                                       double zNear, double zFar) {
+        return validOrtho(left, right, bottom, top, zNear, zFar)
+                && (float) zNear > 0.0f && (float) zFar > 0.0f;
+    }
+
     public static void glOrtho(double left, double right, double bottom, double top, double zNear, double zFar) {
+        final RecordMode mode = DisplayListManager.getRecordMode();
+        if (!validOrtho(left, right, bottom, top, zNear, zFar)) {
+            // Record first, then validate (the #6947 convention): a refused
+            // call compiled into a list is recorded as the raw ORTHO command
+            // so replay re-enters this guard and records GL_INVALID_VALUE,
+            // instead of baking an Inf/NaN matrix into the relative
+            // transform; compile-and-execute errors at once and again on
+            // replay. The guard sits before beforeMatrixChange, so no
+            // stack, generation or exit-capture state moves.
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordOrtho(left, right, bottom, top, zNear, zFar);
+                if (mode == RecordMode.COMPILE) return;
+            }
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
-        final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.updateRelativeTransformOrtho(left, right, bottom, top, zNear, zFar);
             if (mode == RecordMode.COMPILE) return;
@@ -281,9 +408,18 @@ public final class GLSMMatrices {
     }
 
     public static void glFrustum(double left, double right, double bottom, double top, double zNear, double zFar) {
+        final RecordMode mode = DisplayListManager.getRecordMode();
+        if (!validFrustum(left, right, bottom, top, zNear, zFar)) {
+            // Record first, then validate, as with glOrtho above.
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordFrustum(left, right, bottom, top, zNear, zFar);
+                if (mode == RecordMode.COMPILE) return;
+            }
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
-        final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.updateRelativeTransformFrustum(left, right, bottom, top, zNear, zFar);
             if (mode == RecordMode.COMPILE) return;
@@ -308,6 +444,13 @@ public final class GLSMMatrices {
             try {
                 GLStateManager.getMatrixStack(glCtx).pushMatrix();
             } catch (IllegalStateException ignored) {
+                // A push on a full stack is GL_STACK_OVERFLOW with the stack
+                // unchanged; swallowing it silently made glGetError report
+                // GL_NO_ERROR. This catch is only reached when the call
+                // executes (a compiling list returns above, and replay
+                // re-executes the recorded push), so the error is recorded
+                // unconditionally here.
+                EXECUTOR.recordError(GL11.GL_STACK_OVERFLOW);
                 glCtx.exitCapture.reject();
                 if (initConfig != null && initConfig.isLwjglDebug()) LOGGER.warn("Matrix stack overflow ", new Throwable());
             }
@@ -330,6 +473,13 @@ public final class GLSMMatrices {
                 GLStateManager.getMatrixStack(glCtx).popMatrix();
                 bumpMatrixGeneration(glCtx);
             } catch (IllegalStateException ignored) {
+                // A pop on a stack holding only its base matrix is
+                // GL_STACK_UNDERFLOW with the stack (and the generation,
+                // bumped only on success above) unchanged; swallowing it
+                // silently made glGetError report GL_NO_ERROR. As with the
+                // push catch, this is only reached on execution, never
+                // while merely compiling.
+                EXECUTOR.recordError(GL11.GL_STACK_UNDERFLOW);
                 glCtx.exitCapture.reject();
                 if (initConfig != null && initConfig.isLwjglDebug()) LOGGER.warn("Matrix stack underflow ", new Throwable());
             }
@@ -358,22 +508,39 @@ public final class GLSMMatrices {
     }
 
     public static void glRotatef(Quaternionf quaternion) {
-        FloatBuffer buffer = BufferUtils.createFloatBuffer(16);
+        if (!Float.isFinite(quaternion.x) || !Float.isFinite(quaternion.y)
+                || !Float.isFinite(quaternion.z) || !Float.isFinite(quaternion.w)) return;
         float x = quaternion.x;
         float y = quaternion.y;
         float z = quaternion.z;
         float w = quaternion.w;
-        buffer.put(1.0F - 2.0F * y * y - 2.0F * z * z);
-        buffer.put(2.0F * x * y + 2.0F * w * z);
-        buffer.put(2.0F * x * z - 2.0F * w * y);
+        // Finite components can still overflow the constructed entries (products
+        // past Float.MAX_VALUE, or Infinity - Infinity); glMultMatrix does not
+        // validate them, so refuse before any state moves if one is non-finite.
+        float m00 = 1.0F - 2.0F * y * y - 2.0F * z * z;
+        float m01 = 2.0F * x * y + 2.0F * w * z;
+        float m02 = 2.0F * x * z - 2.0F * w * y;
+        float m10 = 2.0F * x * y - 2.0F * w * z;
+        float m11 = 1.0F - 2.0F * x * x - 2.0F * z * z;
+        float m12 = 2.0F * y * z + 2.0F * w * x;
+        float m20 = 2.0F * x * z + 2.0F * w * y;
+        float m21 = 2.0F * y * z - 2.0F * w * x;
+        float m22 = 1.0F - 2.0F * x * x - 2.0F * y * y;
+        if (!Float.isFinite(m00) || !Float.isFinite(m01) || !Float.isFinite(m02)
+                || !Float.isFinite(m10) || !Float.isFinite(m11) || !Float.isFinite(m12)
+                || !Float.isFinite(m20) || !Float.isFinite(m21) || !Float.isFinite(m22)) return;
+        FloatBuffer buffer = BufferUtils.createFloatBuffer(16);
+        buffer.put(m00);
+        buffer.put(m01);
+        buffer.put(m02);
         buffer.put(0.0F);
-        buffer.put(2.0F * x * y - 2.0F * w * z);
-        buffer.put(1.0F - 2.0F * x * x - 2.0F * z * z);
-        buffer.put(2.0F * y * z + 2.0F * w * x);
+        buffer.put(m10);
+        buffer.put(m11);
+        buffer.put(m12);
         buffer.put(0.0F);
-        buffer.put(2.0F * x * z + 2.0F * w * y);
-        buffer.put(2.0F * y * z - 2.0F * w * x);
-        buffer.put(1.0F - 2.0F * x * x - 2.0F * y * y);
+        buffer.put(m20);
+        buffer.put(m21);
+        buffer.put(m22);
         buffer.put(0.0F);
         buffer.put(0.0F);
         buffer.put(0.0F);

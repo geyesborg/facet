@@ -135,6 +135,13 @@ public final class GLSMTextureLifetime {
 
     static final long BIND_REJECTED = Long.MIN_VALUE + 1;
 
+    /** Whether a deferred-delete name's recorded target contradicts {@code target}. */
+    static boolean rejectsBind(int texture, int target) {
+        if (texture == 0 || deferredDeleteTextures.isEmpty()) return false;
+        final long state = deferredDeleteTextures.get(texture);
+        return state != DEFERRED_ABSENT && non2DTextureTargets.get(texture) != target;
+    }
+
     /**
      * Claims a deferred name for a bind, rescuing it. Returns {@link #BIND_REJECTED} when the bind target contradicts
      * the target the texture was created with, which must drop the bind instead of retargeting a live texture.
@@ -146,7 +153,7 @@ public final class GLSMTextureLifetime {
             recordTarget(texture, target);
             return DEFERRED_ABSENT;
         }
-        return non2DTextureTargets.get(texture) == target ? deferredDeleteTextures.remove(texture) : BIND_REJECTED;
+        return rejectsBind(texture, target) ? BIND_REJECTED : deferredDeleteTextures.remove(texture);
     }
 
     static void finishRescue(int target, int texture, long claim) {

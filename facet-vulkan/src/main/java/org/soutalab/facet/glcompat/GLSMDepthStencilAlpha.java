@@ -10,6 +10,7 @@ package org.soutalab.facet.glcompat;
 
 
 import org.soutalab.facet.glcompat.DisplayListManager;
+import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
 import org.soutalab.facet.glcompat.stacks.AlphaStateStack;
 import org.soutalab.facet.glcompat.stacks.BooleanStateStack;
 import org.soutalab.facet.glcompat.stacks.DepthStateStack;
@@ -38,7 +39,7 @@ public final class GLSMDepthStencilAlpha {
     // GL defines eight comparison functions, GL_NEVER..GL_ALWAYS, for the depth,
     // alpha and stencil tests; anything else is GL_INVALID_ENUM and leaves the
     // recorded function (and, for stencil/alpha, its ref/mask/reference) unchanged.
-    private static boolean isComparisonFunc(int func) {
+    public static boolean isComparisonFunc(int func) {
         return func >= GL11.GL_NEVER && func <= GL11.GL_ALWAYS;
     }
 
@@ -69,8 +70,36 @@ public final class GLSMDepthStencilAlpha {
                 || face == GL11.GL_FRONT_AND_BACK;
     }
 
+    // A refused undefined enum still records GL_INVALID_ENUM: returning
+    // silently would make glGetError report GL_NO_ERROR, where the DirectGl
+    // tracker this front forwards to records 0x0500 for the same call. Every
+    // guard below sits after display-list recording (a COMPILE-only call
+    // returns before it and records nothing; a recorded call re-enters here
+    // on replay and is refused, with the error, there) and before the cache,
+    // the Lane 2 ledger and the executor, so no state moves in either cache
+    // mode.
+    private static void recordInvalidEnum() {
+        EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+    }
+
     private static boolean areStencilOps(int fail, int zfail, int zpass) {
         return isStencilOp(fail) && isStencilOp(zfail) && isStencilOp(zpass);
+    }
+
+    // GL clamps the clear depth, the alpha reference and both depth-range
+    // ends to [0, 1] before recording them. These setters recorded the raw
+    // value instead (only the FramebufferClearState ledger clamped the
+    // clear depth), so an out-of-range call left the query answering a
+    // value the clear never used, and NaN -- which no clamp orders --
+    // poisoned the recorded state outright. Clamp once here, refuse NaN,
+    // and every mirror (cache, ledger, executor, deferred handler) sees
+    // the same value.
+    private static double clamp01(double value) {
+        return Math.max(0.0D, Math.min(1.0D, value));
+    }
+
+    private static float clamp01(float value) {
+        return Math.max(0.0F, Math.min(1.0F, value));
     }
 
     public static void glDepthFunc(int func) {
@@ -84,6 +113,7 @@ public final class GLSMDepthStencilAlpha {
         // Recorded display-list calls re-enter here on replay, so a refused
         // function stays refused there too.
         if (!isComparisonFunc(func)) {
+            recordInvalidEnum();
             return;
         }
         ctx().exitCapture.write(ExitStateCapture.DEPTH_FUNC);
@@ -117,8 +147,21 @@ public final class GLSMDepthStencilAlpha {
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || mask != ctx().depthState.isMaskEnabled()) {
             if (caching) mod(ctx().depthState).setMaskEnabled(mask);
-            EXECUTOR.depthMask(mask);
         }
+        // Publish the requested mask even when the GLSM cache already matches: a raw
+        // direct-capture call can arrive inside a Lane 3 excursion whose tracker seeded
+        // an older register value, and the excursion exit publishes that tracker. The
+        // fallback query record must follow replay execution too (COMPILE returned above).
+        org.soutalab.facet.vulkan.FacetBackend backend =
+                org.soutalab.facet.vulkan.FacetBackends.current();
+        if (backend != null) {
+            backend.setDepthMask(mask);
+        }
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setDepthWriteEnabled(mask);
+        }
+        DirectGlCaptureEntry.noteDepthMask(mask);
+        EXECUTOR.depthMask(mask);
     }
 
     public static void glClearDepth(double depth) {
@@ -130,10 +173,14 @@ public final class GLSMDepthStencilAlpha {
                 return;
             }
         }
+        if (Double.isNaN(depth)) {
+            return;
+        }
+        final double clamped = clamp01(depth);
         org.soutalab.facet.vulkan.FramebufferClearState.current()
-                .clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
-        if (isCachingEnabled()) mod(ctx().depthState).setClearValue(depth);
-        EXECUTOR.clearDepth(depth);
+                .clearDepth(clamped);
+        if (isCachingEnabled()) mod(ctx().depthState).setClearValue(clamped);
+        EXECUTOR.clearDepth(clamped);
     }
 
     public static void glAlphaFunc(int function, float reference) {
@@ -145,8 +192,13 @@ public final class GLSMDepthStencilAlpha {
             }
         }
         if (!isComparisonFunc(function)) {
+            recordInvalidEnum();
             return;
         }
+        if (Float.isNaN(reference)) {
+            return;
+        }
+        reference = clamp01(reference);
         ctx().exitCapture.writeAlpha();
         final DeferredAlphaHandler ah = GLSMHooks.alphaHandler;
         if (ah != null && ah.isAlphaTestLocked()) {
@@ -173,6 +225,7 @@ public final class GLSMDepthStencilAlpha {
             }
         }
         if (!isComparisonFunc(func)) {
+            recordInvalidEnum();
             return;
         }
         // Lane 2 ledger, unconditional (#1822): the executor mirror below runs only on a
@@ -226,6 +279,7 @@ public final class GLSMDepthStencilAlpha {
         // Recorded display-list calls re-enter here on replay, so a refused
         // action stays refused there too.
         if (!areStencilOps(fail, zfail, zpass)) {
+            recordInvalidEnum();
             return;
         }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
@@ -269,6 +323,7 @@ public final class GLSMDepthStencilAlpha {
             }
         }
         if (!isStencilFace(face) || !isComparisonFunc(func)) {
+            recordInvalidEnum();
             return;
         }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
@@ -310,6 +365,7 @@ public final class GLSMDepthStencilAlpha {
             }
         }
         if (!isStencilFace(face)) {
+            recordInvalidEnum();
             return;
         }
         // Lane 2 ledger, unconditional (#1822): the front mask governs clears (q-1167)
@@ -348,6 +404,7 @@ public final class GLSMDepthStencilAlpha {
             }
         }
         if (!isStencilFace(face) || !areStencilOps(sfail, dpfail, dppass)) {
+            recordInvalidEnum();
             return;
         }
         // Lane 2 ledger, unconditional (#1822), the glStencilFunc shape above.
@@ -393,41 +450,39 @@ public final class GLSMDepthStencilAlpha {
         }
 
     public static void enableAlphaTest() {
-            final RecordMode mode = DisplayListManager.getRecordMode();
-            if (mode != RecordMode.NONE) {
-                DisplayListManager.recordEnable(GL11.GL_ALPHA_TEST);
-                if (mode == RecordMode.COMPILE) {
-                    return;
-                }
+            if (applyAlphaTestEnabledState(true)) {
+                org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_ALPHA_TEST, true);
             }
-            final DeferredAlphaHandler ah = GLSMHooks.alphaHandler;
-            if (ah != null && ah.isAlphaTestLocked()) {
-                ctx().exitCapture.capability(GL11.GL_ALPHA_TEST, -1);
-                ctx().alphaTest.beforeModify();
-                ah.deferAlphaTestToggle(true);
-            } else {
-                ctx().alphaTest.enable();
-            }
-            ctx().fragmentGeneration++;
         }
 
     public static void disableAlphaTest() {
+            if (applyAlphaTestEnabledState(false)) {
+                org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_ALPHA_TEST, false);
+            }
+        }
+
+    /** GLSM cache/deferral update for the raw/indexed doors that own their flat record. */
+    public static boolean applyAlphaTestEnabledState(boolean enabled) {
             final RecordMode mode = DisplayListManager.getRecordMode();
             if (mode != RecordMode.NONE) {
-                DisplayListManager.recordDisable(GL11.GL_ALPHA_TEST);
+                if (enabled) DisplayListManager.recordEnable(GL11.GL_ALPHA_TEST);
+                else DisplayListManager.recordDisable(GL11.GL_ALPHA_TEST);
                 if (mode == RecordMode.COMPILE) {
-                    return;
+                    return false;
                 }
             }
             final DeferredAlphaHandler ah = GLSMHooks.alphaHandler;
             if (ah != null && ah.isAlphaTestLocked()) {
                 ctx().exitCapture.capability(GL11.GL_ALPHA_TEST, -1);
                 ctx().alphaTest.beforeModify();
-                ah.deferAlphaTestToggle(false);
+                ah.deferAlphaTestToggle(enabled);
+            } else if (enabled) {
+                ctx().alphaTest.enable();
             } else {
                 ctx().alphaTest.disable();
             }
             ctx().fragmentGeneration++;
+            return true;
         }
 
     public static void enableDepthTest() {
@@ -439,6 +494,7 @@ public final class GLSMDepthStencilAlpha {
                 }
             }
             ctx().depthTest.enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_DEPTH_TEST, true);
         }
 
     public static void disableDepthTest() {
@@ -450,10 +506,16 @@ public final class GLSMDepthStencilAlpha {
                 }
             }
             ctx().depthTest.disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_DEPTH_TEST, false);
         }
 
     public static void glDepthRange(double near, double far) {
         rejectExitCapture();
+        if (Double.isNaN(near) || Double.isNaN(far)) {
+            return;
+        }
+        near = clamp01(near);
+        far = clamp01(far);
         if (!isCachingEnabled() || ctx().viewportState.depthRangeNear != near || ctx().viewportState.depthRangeFar != far) {
             beforeUncapturedStateChange();
         }

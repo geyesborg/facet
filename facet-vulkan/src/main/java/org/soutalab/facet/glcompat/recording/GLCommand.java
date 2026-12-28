@@ -127,8 +127,21 @@ public final class GLCommand {
     public static final int TEX_IMAGE_2D_OFFSET = 146;  // [cmd:4][target:4][level:4][internalformat:4][width:4][height:4][border:4][format:4][type:4][offsetHi:4][offsetLo:4] = 44 bytes
     public static final int TEX_SUB_IMAGE_2D_OFFSET = 147; // [cmd:4][target:4][level:4][xoffset:4][yoffset:4][width:4][height:4][format:4][type:4][offsetHi:4][offsetLo:4] = 44 bytes
     public static final int BLEND_EQUATION_SEPARATE_I = 138; // [cmd:4][buf:4][modeRgb:4][modeAlpha:4]
+    public static final int ENABLE_I = 148;             // [cmd:4][cap:4][index:4]
+    public static final int DISABLE_I = 149;            // [cmd:4][cap:4][index:4]
+    public static final int COLOR_MASK_I = 150;         // [cmd:4][index:4][r:4][g:4][b:4][a:4] (0 or 1 each)
+    public static final int BLEND_FUNC_SEPARATE_I = 151; // [cmd:4][buf:4][srcRgb:4][dstRgb:4][srcAlpha:4][dstAlpha:4]
     public static final int PIXEL_STORE_I = 139;        // [cmd:4][pname:4][param:4]
     public static final int BIND_MULTI_TEXTURE_EXT = 140; // [cmd:4][texunit:4][target:4][texture:4]
+
+    public static final int TEXENV_I = 152;          // [cmd:4][target:4][pname:4][param:4]
+    public static final int TEXENV_F = 153;          // [cmd:4][target:4][pname:4][param:4f]
+    public static final int TEXENV_FV = 154;         // [cmd:4][target:4][pname:4][count:4][params:count*4f]
+    public static final int TEXENV_IV = 155;         // [cmd:4][target:4][pname:4][count:4][params:count*4]
+    public static final int TEXGEN_I = 156;          // [cmd:4][coord:4][pname:4][param:4]
+    public static final int TEXGEN_FV = 157;         // [cmd:4][coord:4][pname:4][count:4][params:count*4f]
+    public static final int TEXGEN_DV = 158;         // [cmd:4][coord:4][pname:4][count:4][params:count*8d]
+    public static final int TEXGEN_IV = 159;         // [cmd:4][coord:4][pname:4][count:4][params:count*4]
 
     public static final int COMPLEX_REF = 255;       // [cmd:4][index:4] = 8 bytes
 
@@ -207,6 +220,10 @@ public final class GLCommand {
             case DRAW_BUFFERS -> "DRAW_BUFFERS";
             case READ_BUFFER -> "READ_BUFFER";
             case BLEND_EQUATION_SEPARATE_I -> "BLEND_EQUATION_SEPARATE_I";
+            case ENABLE_I -> "ENABLE_I";
+            case DISABLE_I -> "DISABLE_I";
+            case COLOR_MASK_I -> "COLOR_MASK_I";
+            case BLEND_FUNC_SEPARATE_I -> "BLEND_FUNC_SEPARATE_I";
             case COMPLEX_REF -> "COMPLEX_REF";
             case PIXEL_STORE_I -> "PIXEL_STORE_I";
             case BIND_MULTI_TEXTURE_EXT -> "BIND_MULTI_TEXTURE_EXT";
@@ -228,6 +245,14 @@ public final class GLCommand {
             case TEX_IMAGE_2D_OFFSET -> "TEX_IMAGE_2D_OFFSET";
             case TEX_SUB_IMAGE_2D_OFFSET -> "TEX_SUB_IMAGE_2D_OFFSET";
             case BIND_VBO -> "BIND_VBO";
+            case TEXENV_I -> "TEXENV_I";
+            case TEXENV_F -> "TEXENV_F";
+            case TEXENV_FV -> "TEXENV_FV";
+            case TEXENV_IV -> "TEXENV_IV";
+            case TEXGEN_I -> "TEXGEN_I";
+            case TEXGEN_FV -> "TEXGEN_FV";
+            case TEXGEN_DV -> "TEXGEN_DV";
+            case TEXGEN_IV -> "TEXGEN_IV";
             default -> "UNKNOWN(" + opcode + ")";
         };
     }
@@ -252,13 +277,14 @@ public final class GLCommand {
                  GLCommand.HINT, GLCommand.POLYGON_OFFSET, GLCommand.ALPHA_FUNC, GLCommand.FOGF,
                  GLCommand.LIGHT_MODELF, GLCommand.LIGHT_MODELI, GLCommand.BLEND_EQUATION,
                  GLCommand.SAMPLE_COVERAGE, GLCommand.PATCH_PARAMETERI, GLCommand.CLAMP_COLOR,
-                 GLCommand.PIXEL_STORE_I -> 12;
+                 GLCommand.PIXEL_STORE_I, GLCommand.ENABLE_I, GLCommand.DISABLE_I -> 12;
 
             case GLCommand.STENCIL_FUNC, GLCommand.STENCIL_OP, GLCommand.TEX_PARAMETERI,
                  GLCommand.LIGHTF, GLCommand.LIGHTI,
                  GLCommand.MATERIALF, GLCommand.TEX_PARAMETERF, GLCommand.DRAW_ARRAYS,
                  GLCommand.SECONDARY_COLOR, GLCommand.BLEND_EQUATION_SEPARATE_I,
-                 GLCommand.POLYGON_OFFSET_CLAMP, GLCommand.BIND_MULTI_TEXTURE_EXT -> 16;
+                 GLCommand.POLYGON_OFFSET_CLAMP, GLCommand.BIND_MULTI_TEXTURE_EXT,
+                 GLCommand.TEXENV_I, GLCommand.TEXENV_F, GLCommand.TEXGEN_I -> 16;
 
             case GLCommand.PRIMITIVE_BOUNDING_BOX, GLCommand.COPY_TEX_IMAGE_2D,
                  GLCommand.COPY_TEX_SUB_IMAGE_2D -> 36;
@@ -280,6 +306,8 @@ public final class GLCommand {
                  GLCommand.STENCIL_FUNC_SEPARATE, GLCommand.STENCIL_OP_SEPARATE,
                  GLCommand.SCISSOR,
                  GLCommand.COLOR, GLCommand.CLEAR_COLOR, GLCommand.BLEND_COLOR -> 20;
+
+            case GLCommand.COLOR_MASK_I, GLCommand.BLEND_FUNC_SEPARATE_I -> 24;
 
             case GLCommand.DRAW_RANGE_RESTORE -> 28;
 
@@ -303,6 +331,16 @@ public final class GLCommand {
                 yield 16 + count * 4;
             }
             case GLCommand.CLIP_PLANE -> 40;  // cmd + plane + 4 doubles
+
+            case GLCommand.TEXENV_FV, GLCommand.TEXENV_IV,
+                 GLCommand.TEXGEN_FV, GLCommand.TEXGEN_IV -> {
+                final int count = memGetInt(ptr + 12);  // target/coord at +4, pname at +8, count at +12
+                yield 16 + count * 4;
+            }
+            case GLCommand.TEXGEN_DV -> {
+                final int count = memGetInt(ptr + 12);
+                yield 16 + count * 8;
+            }
 
             default -> throw new IllegalStateException("Unknown command: " + cmd);
         };

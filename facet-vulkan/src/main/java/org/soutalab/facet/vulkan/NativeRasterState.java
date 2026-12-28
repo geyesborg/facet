@@ -2,6 +2,9 @@ package org.soutalab.facet.vulkan;
 
 import org.soutalab.facet.vulkan.lane2.Lane2ImmediateState;
 
+import static org.soutalab.facet.glcompat.backend.DirectGlStateTracker.isBlendEquation;
+import static org.soutalab.facet.glcompat.backend.DirectGlStateTracker.isBlendFactor;
+
 /**
  * Render-thread raster state owned by the Vulkan frontend. Minecraft's API and the raw-GL adapter both mutate this
  * owner; drawing never imports a second set of GL records. It exists before device creation and survives swapchain
@@ -163,6 +166,9 @@ public final class NativeRasterState {
     // DirectGlStateTracker instead of only updating Lane 2's NativeRasterState.
     public static void glBlendFunc(int source, int destination) {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendFunc(source, destination);
+        if (!isBlendFactor(source) || !isBlendFactor(destination)) {
+            return;
+        }
         current().blendFunc(source, destination, source, destination);
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendFunc(source, destination);
@@ -170,6 +176,10 @@ public final class NativeRasterState {
     }
     public static void glBlendFuncSeparate(int sourceRgb, int destinationRgb, int sourceAlpha, int destinationAlpha) {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendFuncSeparate(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha);
+        if (!isBlendFactor(sourceRgb) || !isBlendFactor(destinationRgb)
+                || !isBlendFactor(sourceAlpha) || !isBlendFactor(destinationAlpha)) {
+            return;
+        }
         current().blendFunc(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha);
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
@@ -178,6 +188,9 @@ public final class NativeRasterState {
     }
     public static void glBlendEquation(int equation) {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendEquation(equation);
+        if (!isBlendEquation(equation)) {
+            return;
+        }
         current().blendEquation(equation, equation);
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEquation(equation, equation);
@@ -185,6 +198,9 @@ public final class NativeRasterState {
     }
     public static void glBlendEquationSeparate(int rgb, int alpha) {
         org.soutalab.facet.glcompat.GLSMBlend.glBlendEquationSeparate(rgb, alpha);
+        if (!isBlendEquation(rgb) || !isBlendEquation(alpha)) {
+            return;
+        }
         current().blendEquation(rgb, alpha);
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
             org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEquation(rgb, alpha);
@@ -221,11 +237,15 @@ public final class NativeRasterState {
     }
     public static void glCullFace(int face) {
         org.soutalab.facet.glcompat.GLSMRasterizer.glCullFace(face);
-        current().cullFace(face);
+        if (org.soutalab.facet.glcompat.GLSMRasterizer.isValidCullFace(face)) {
+            current().cullFace(face);
+        }
     }
     public static void glFrontFace(int face) {
         org.soutalab.facet.glcompat.GLSMRasterizer.glFrontFace(face);
-        current().frontFace(face);
+        if (org.soutalab.facet.glcompat.GLSMRasterizer.isValidFrontFace(face)) {
+            current().frontFace(face);
+        }
     }
     public static void glPolygonMode(int face, int mode) {
         // GLSMRasterizer writes the GLSM cache and, through the executor, the Lane 3 tracker and
@@ -240,6 +260,9 @@ public final class NativeRasterState {
     }
     public static void glScissor(int x, int y, int width, int height) {
         org.soutalab.facet.glcompat.GLSMRasterizer.glScissor(x, y, width, height);
+        if (!org.soutalab.facet.glcompat.GLSMRasterizer.isValidScissor(width, height)) {
+            return;
+        }
         current().noteScissorCall();
         current().scissor(x, y, width, height);
     }
@@ -268,6 +291,15 @@ public final class NativeRasterState {
     public float blendColorB() { return this.blendColorB; }
     public float blendColorA() { return this.blendColorA; }
     public void blendColor(float red, float green, float blue, float alpha) {
+        // The ledger clamps like the GLSM setter (GL clamps glBlendColor to
+        // [0, 1]): the transformer door above writes this seat directly with
+        // the caller's raw values, and a NaN component refuses the whole
+        // write so the ledger never diverges from GL_BLEND_COLOR.
+        if (Float.isNaN(red) || Float.isNaN(green) || Float.isNaN(blue) || Float.isNaN(alpha)) return;
+        red = Math.max(0.0f, Math.min(1.0f, red));
+        green = Math.max(0.0f, Math.min(1.0f, green));
+        blue = Math.max(0.0f, Math.min(1.0f, blue));
+        alpha = Math.max(0.0f, Math.min(1.0f, alpha));
         if (this.blendColorR == red && this.blendColorG == green
                 && this.blendColorB == blue && this.blendColorA == alpha) return;
         changing();
@@ -402,6 +434,7 @@ public final class NativeRasterState {
     }
     public int cullFace() { return this.cullFace; }
     public void cullFace(int face) {
+        if (!org.soutalab.facet.glcompat.GLSMRasterizer.isValidCullFace(face)) return;
         if (this.cullFace == face) return;
         changing();
         this.cullFace = face;
@@ -487,6 +520,7 @@ public final class NativeRasterState {
     }
     public int frontFace() { return this.frontFace; }
     public void frontFace(int face) {
+        if (!org.soutalab.facet.glcompat.GLSMRasterizer.isValidFrontFace(face)) return;
         if (this.frontFace == face) return;
         changing();
         this.frontFace = face;
@@ -574,6 +608,7 @@ public final class NativeRasterState {
         this.scissorWidth = width; this.scissorHeight = height;
     }
     public void scissor(int x, int y, int width, int height) {
+        if (width < 0 || height < 0) return;
         boolean moved = !this.scissorCalled || this.scissorX != x || this.scissorY != y
                 || this.scissorWidth != width || this.scissorHeight != height;
         if (moved) changing();

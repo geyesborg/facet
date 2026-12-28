@@ -103,9 +103,31 @@ public final class ShaderPackFiles {
         dropped.clear();
     }
 
+    // Only the last four characters decide the extension, so fold
+    // those in place instead of lowercasing (and, for the capitalised
+    // names packs usually carry, copying) the whole file name just to
+    // test its suffix -- the same ruling ShaderpackDirectoryManager
+    // already applies when enumerating. ASCII folding is exact here:
+    // under toLowerCase(Locale.ROOT) only Z/I/P fold onto the zip
+    // letters (dotted capital I expands to i plus a combining dot, so
+    // a name spelled with it never ended in .zip either, and the
+    // Kelvin sign folds to k, not to any zip letter).
+    static boolean hasZipSuffix(String fileName) {
+        int length = fileName.length();
+        return length >= 4
+                && fileName.charAt(length - 4) == '.'
+                && lowerAscii(fileName.charAt(length - 3)) == 'z'
+                && lowerAscii(fileName.charAt(length - 2)) == 'i'
+                && lowerAscii(fileName.charAt(length - 1)) == 'p';
+    }
+
+    private static char lowerAscii(char c) {
+        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
+    }
+
     static boolean importZip(Path root, Path source) throws IOException {
         if (!Files.isRegularFile(source)
-                || !source.getFileName().toString().toLowerCase(java.util.Locale.ROOT).endsWith(".zip")
+                || !hasZipSuffix(source.getFileName().toString())
                 || !new ShaderpackDirectoryManager(root).isValidShaderpack(source)) {
             return false;
         }

@@ -14,6 +14,7 @@ import org.joml.Matrix4f;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
+import java.nio.DoubleBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.List;
@@ -74,6 +75,20 @@ public final class CommandBuffer {
         ensureCapacity(8);
         writeInt(GLCommand.DISABLE);
         writeInt(cap);
+    }
+
+    public void writeEnablei(int cap, int index) {
+        ensureCapacity(12);
+        writeInt(GLCommand.ENABLE_I);
+        writeInt(cap);
+        writeInt(index);
+    }
+
+    public void writeDisablei(int cap, int index) {
+        ensureCapacity(12);
+        writeInt(GLCommand.DISABLE_I);
+        writeInt(cap);
+        writeInt(index);
     }
 
     public void writeClear(int mask) {
@@ -275,6 +290,16 @@ public final class CommandBuffer {
         writeInt(dstAlpha);
     }
 
+    public void writeBlendFuncSeparatei(int buf, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        ensureCapacity(24);
+        writeInt(GLCommand.BLEND_FUNC_SEPARATE_I);
+        writeInt(buf);
+        writeInt(srcRgb);
+        writeInt(dstRgb);
+        writeInt(srcAlpha);
+        writeInt(dstAlpha);
+    }
+
     public void writePixelStorei(int pname, int param) {
         ensureCapacity(12);
         writeInt(GLCommand.PIXEL_STORE_I);
@@ -300,6 +325,16 @@ public final class CommandBuffer {
     public void writeColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
         ensureCapacity(20);
         writeInt(GLCommand.COLOR_MASK);
+        writeInt(red ? 1 : 0);
+        writeInt(green ? 1 : 0);
+        writeInt(blue ? 1 : 0);
+        writeInt(alpha ? 1 : 0);
+    }
+
+    public void writeColorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
+        ensureCapacity(24);
+        writeInt(GLCommand.COLOR_MASK_I);
+        writeInt(index);
         writeInt(red ? 1 : 0);
         writeInt(green ? 1 : 0);
         writeInt(blue ? 1 : 0);
@@ -732,6 +767,98 @@ public final class CommandBuffer {
         }
     }
 
+    // Texenv/texgen buffer forms record only the components present
+    // (capped at the four any pname carries), so a short buffer replays
+    // short and the seat refuses it there, not at compile time.
+    public void writeTexEnvi(int target, int pname, int param) {
+        ensureCapacity(16);
+        writeInt(GLCommand.TEXENV_I);
+        writeInt(target);
+        writeInt(pname);
+        writeInt(param);
+    }
+
+    public void writeTexEnvf(int target, int pname, float param) {
+        ensureCapacity(16);
+        writeInt(GLCommand.TEXENV_F);
+        writeInt(target);
+        writeInt(pname);
+        writeFloat(param);
+    }
+
+    public void writeTexEnv(int target, int pname, FloatBuffer params) {
+        final int count = Math.min(params.remaining(), 4);
+        ensureCapacity(16 + count * 4);
+        writeInt(GLCommand.TEXENV_FV);
+        writeInt(target);
+        writeInt(pname);
+        writeInt(count);
+        final int pos = params.position();
+        for (int i = 0; i < count; i++) {
+            writeFloat(params.get(pos + i));
+        }
+    }
+
+    public void writeTexEnv(int target, int pname, IntBuffer params) {
+        final int count = Math.min(params.remaining(), 4);
+        ensureCapacity(16 + count * 4);
+        writeInt(GLCommand.TEXENV_IV);
+        writeInt(target);
+        writeInt(pname);
+        writeInt(count);
+        final int pos = params.position();
+        for (int i = 0; i < count; i++) {
+            writeInt(params.get(pos + i));
+        }
+    }
+
+    public void writeTexGeni(int coord, int pname, int param) {
+        ensureCapacity(16);
+        writeInt(GLCommand.TEXGEN_I);
+        writeInt(coord);
+        writeInt(pname);
+        writeInt(param);
+    }
+
+    public void writeTexGen(int coord, int pname, FloatBuffer params) {
+        final int count = Math.min(params.remaining(), 4);
+        ensureCapacity(16 + count * 4);
+        writeInt(GLCommand.TEXGEN_FV);
+        writeInt(coord);
+        writeInt(pname);
+        writeInt(count);
+        final int pos = params.position();
+        for (int i = 0; i < count; i++) {
+            writeFloat(params.get(pos + i));
+        }
+    }
+
+    public void writeTexGen(int coord, int pname, DoubleBuffer params) {
+        final int count = Math.min(params.remaining(), 4);
+        ensureCapacity(16 + count * 8);
+        writeInt(GLCommand.TEXGEN_DV);
+        writeInt(coord);
+        writeInt(pname);
+        writeInt(count);
+        final int pos = params.position();
+        for (int i = 0; i < count; i++) {
+            writeDouble(params.get(pos + i));
+        }
+    }
+
+    public void writeTexGen(int coord, int pname, IntBuffer params) {
+        final int count = Math.min(params.remaining(), 4);
+        ensureCapacity(16 + count * 4);
+        writeInt(GLCommand.TEXGEN_IV);
+        writeInt(coord);
+        writeInt(pname);
+        writeInt(count);
+        final int pos = params.position();
+        for (int i = 0; i < count; i++) {
+            writeInt(params.get(pos + i));
+        }
+    }
+
     public void writeClipPlane(int plane, double a, double b, double c, double d) {
         ensureCapacity(40);
         writeInt(GLCommand.CLIP_PLANE);
@@ -811,7 +938,7 @@ public final class CommandBuffer {
     public void writeDrawBuffers(int count, int buffer) {
         ensureCapacity(DRAW_BUFFERS_SIZE);
         writeInt(GLCommand.DRAW_BUFFERS);
-        writeInt(count);
+        writeInt(Math.max(0, Math.min(count, MAX_DRAW_BUFFERS)));
         writeInt(buffer);
         for (int i = 1; i < MAX_DRAW_BUFFERS; i++) {
             writeInt(0);
@@ -821,12 +948,14 @@ public final class CommandBuffer {
     public void writeDrawBuffers(int count, IntBuffer bufs) {
         ensureCapacity(DRAW_BUFFERS_SIZE);
         writeInt(GLCommand.DRAW_BUFFERS);
-        writeInt(count);
+        final int clamped = Math.max(0, Math.min(count, MAX_DRAW_BUFFERS));
+        final int written = Math.min(clamped, bufs.remaining());
+        writeInt(clamped);
         final int pos = bufs.position();
-        for (int i = 0; i < count && i < MAX_DRAW_BUFFERS; i++) {
+        for (int i = 0; i < written; i++) {
             writeInt(bufs.get(pos + i));
         }
-        for (int i = count; i < MAX_DRAW_BUFFERS; i++) {
+        for (int i = written; i < MAX_DRAW_BUFFERS; i++) {
             writeInt(0);
         }
     }

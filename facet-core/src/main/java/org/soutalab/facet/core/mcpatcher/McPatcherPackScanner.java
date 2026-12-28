@@ -192,7 +192,7 @@ public final class McPatcherPackScanner {
             "faces", "biomes", "minHeight", "maxHeight", "heights",
             "weights", "innerSeams", "symmetry", "linked", "weight",
             "randomLoops", "width", "height", "metadata",
-            "tintIndex", "tintBlock", "layer");
+            "tintIndex", "tintBlock", "layer", "connectTiles", "connectBlocks");
 
     /**
      * The keys in {@code keys} no CTM consumer reads, in sorted order:
@@ -447,6 +447,21 @@ public final class McPatcherPackScanner {
                     refusals.put(path, facesBiomesRefusal);
                     continue;
                 }
+                // A blank connectTiles=/connectBlocks= read as absent, so
+                // the overlay connected by the default connect= test
+                // instead of to the named neighbours; refuse it whole.
+                // Only overlay/overlay_ctm read the lists: on any other
+                // method the keys are warned-and-ignored below, so a
+                // blank list must not refuse a rule that applies today.
+                boolean connectListsRead = parsed.method() == CtmRule.Method.OVERLAY
+                        || parsed.method() == CtmRule.Method.OVERLAY_CTM;
+                String connectListsRefusal = connectListsRead
+                        ? CtmRule.connectListsRefusal(props) : null;
+                if (connectListsRefusal != null) {
+                    skipped.add(path);
+                    refusals.put(path, connectListsRefusal);
+                    continue;
+                }
                 // A present-but-garbled width/height/tintIndex/weight/
                 // innerSeams/linked/symmetry reads as its default, so the
                 // rule would apply with different matching than the pack
@@ -523,6 +538,21 @@ public final class McPatcherPackScanner {
                     continue;
                 }
                 parsed = parsed.withMatchBlocks(matchBlocks.tokens());
+                // Same scoping as the blank-list refusal: an unresolved
+                // legacy numeric connectBlocks= on a method that never
+                // reads the lists stays warned-and-ignored, not a refusal
+                // of the whole rule.
+                if (connectListsRead) {
+                    var connectBlocks = LegacyNumericIdResolver.resolve(
+                            parsed.connectBlocks(), false, numericIds);
+                    if (connectBlocks.refusedToken() != null) {
+                        skipped.add(path);
+                        refusals.put(path, "connectBlocks=" + connectBlocks.refusedToken()
+                                + " is a legacy numeric id that does not resolve");
+                        continue;
+                    }
+                    parsed = parsed.withConnectBlocks(connectBlocks.tokens());
+                }
                 List<String> inferred = inferMatchBlocks(path);
                 Integer filenameId = filenameNumericId(path);
                 if (parsed.matchBlocks().isEmpty() && filenameId != null) {
@@ -561,6 +591,17 @@ public final class McPatcherPackScanner {
                 // dotless-i m\u0131nHeight counted as known and stayed
                 // silent, while no consumer ever read it and the rule
                 // applied wider than the pack wrote it.
+                // The template scopes connectTiles/connectBlocks to the
+                // overlay methods; on any other method no consumer reads
+                // them, so name that instead of dropping them silently
+                // now that they are known keys.
+                if (!connectListsRead
+                        && (parsed.hasConnectLists()
+                            || CtmRule.contains(props, "connectTiles")
+                            || CtmRule.contains(props, "connectBlocks"))) {
+                    unknownCtmKeys.add("connectTiles/connectBlocks in " + path
+                            + " (ignored; only overlay/overlay_ctm connect to named neighbours)");
+                }
                 List<String> unknown = unknownCtmKeyNames(props.asMap().keySet());
                 if (!unknown.isEmpty()) {
                     unknownCtmKeys.add("unknown CTM key(s) " + unknown + " in " + path
@@ -823,10 +864,16 @@ public final class McPatcherPackScanner {
                 // names contains k, the one letter a Unicode fold can
                 // reach (Kelvin sign), so the ASCII match rules exactly
                 // as the lower-cased switch did, lookalikes included.
-                String label = asciiEqualsIgnoreCase(seg[3], "gui") ? "custom GUI"
-                        : asciiEqualsIgnoreCase(seg[3], "anim") ? "custom animations"
-                        : asciiEqualsIgnoreCase(seg[3], "lightmap") ? "custom lightmap"
-                        : null;
+                // The three labels have distinct lengths: dispatch
+                // on the segment length so only the candidate of
+                // that length is compared, instead of trying all
+                // three on every pack path segment.
+                String label = switch (seg[3].length()) {
+                    case 3 -> asciiEqualsIgnoreCase(seg[3], "gui") ? "custom GUI" : null;
+                    case 4 -> asciiEqualsIgnoreCase(seg[3], "anim") ? "custom animations" : null;
+                    case 8 -> asciiEqualsIgnoreCase(seg[3], "lightmap") ? "custom lightmap" : null;
+                    default -> null;
+                };
                 if (label != null) {
                     counts.merge(label + " (" + root + "/" + seg[3] + "/)", 1, Integer::sum);
                 }
@@ -1172,11 +1219,22 @@ public final class McPatcherPackScanner {
         return null;
     }
 
-    /** {@code path} with its .properties extension in the canonical lowercase spelling. */
+    /**
+     * {@code path} with its .properties extension in the canonical
+     * lowercase spelling. An already-lowercase extension (the normal
+     * pack spelling) and a path with no such extension return the
+     * path itself; only a differently-cased extension is rewritten,
+     * in place in one copy, since the canonical spelling is the same
+     * length as the span it replaces.
+     */
     private static String canonicalPropertiesPath(String path) {
-        return hasPropertiesExtension(path)
-                ? path.substring(0, path.length() - ".properties".length()) + ".properties"
-                : path;
+        if (path.endsWith(".properties") || !hasPropertiesExtension(path)) {
+            return path;
+        }
+        char[] chars = path.toCharArray();
+        ".properties".getChars(0, ".properties".length(), chars,
+                path.length() - ".properties".length());
+        return new String(chars);
     }
 
     /**
@@ -1258,31 +1316,100 @@ public final class McPatcherPackScanner {
      * canonical lowercase
      * spelling, so two spellings of one file dedupe and shadow across
      * cases; the scanned path itself keeps the pack's actual spelling.
+     *
+     * <p>The first four segments are read on their spans instead of
+     * splitting the whole path into an array of substrings and
+     * joining it back: this runs for every scanned pack path, and the
+     * normal already-canonical spelling paid that split, a substring
+     * per segment and the join only to rebuild the identical string.
+     * Every canonical spelling is the same length as the span it
+     * replaces, so a path that does change is one copy with the
+     * changed spans overwritten, and a path that does not returns
+     * itself. The namespace segment, everything past the kind folder
+     * and trailing empty segments are untouched, exactly as the
+     * split-and-join ruled. Package-private so the contract test can
+     * pin the rulings.
      */
-    private static String canonicalPackPath(String path) {
-        String canonical = canonicalPropertiesPath(path);
-        String[] seg = splitSlashKeepTrailing(canonical);
-        if (seg.length >= 4 && asciiEqualsIgnoreCase(seg[0], "assets")) {
-            String root = canonicalRoot(seg[2]);
-            if (root != null) {
-                seg[0] = "assets";
-                seg[2] = root;
-                if (seg.length == 4) {
-                    String stem = canonicalFixedStem(seg[3]);
-                    if (stem != null) {
-                        seg[3] = stem + ".properties";
-                    }
-                }
-                if (seg.length >= 5) {
-                    String kind = canonicalKind(seg[3]);
-                    if (kind != null) {
-                        seg[3] = kind;
-                    }
-                }
-                return String.join("/", seg);
-            }
+    static String canonicalPackPath(String path) {
+        int firstSlash = path.indexOf('/');
+        int secondSlash = firstSlash < 0 ? -1 : path.indexOf('/', firstSlash + 1);
+        int thirdSlash = secondSlash < 0 ? -1 : path.indexOf('/', secondSlash + 1);
+        if (thirdSlash < 0 || !asciiEqualsIgnoreCase(path, 0, firstSlash, "assets")) {
+            return canonicalPropertiesPath(path);
         }
-        return canonical;
+        String root = asciiEqualsIgnoreCase(path, secondSlash + 1, thirdSlash, "mcpatcher")
+                ? "mcpatcher"
+                : asciiEqualsIgnoreCase(path, secondSlash + 1, thirdSlash, "optifine")
+                        ? "optifine" : null;
+        if (root == null) {
+            return canonicalPropertiesPath(path);
+        }
+        int fourthSlash = path.indexOf('/', thirdSlash + 1);
+        int segmentStart = thirdSlash + 1;
+        int segmentEnd = fourthSlash < 0 ? path.length() : fourthSlash;
+        String segmentReplacement = fourthSlash < 0
+                ? canonicalFixedStemFileName(path, segmentStart, segmentEnd)
+                : asciiEqualsIgnoreCase(path, segmentStart, segmentEnd, "ctm") ? "ctm"
+                        : asciiEqualsIgnoreCase(path, segmentStart, segmentEnd, "cit") ? "cit" : null;
+        boolean assetsExact = path.startsWith("assets/");
+        boolean rootExact = path.regionMatches(secondSlash + 1, root, 0, root.length());
+        boolean segmentExact = segmentReplacement == null
+                || path.regionMatches(segmentStart, segmentReplacement, 0, segmentReplacement.length());
+        boolean extensionExact = !hasPropertiesExtension(path) || path.endsWith(".properties");
+        if (assetsExact && rootExact && segmentExact && extensionExact) {
+            return path;
+        }
+        char[] chars = path.toCharArray();
+        if (!assetsExact) {
+            "assets".getChars(0, "assets".length(), chars, 0);
+        }
+        if (!rootExact) {
+            root.getChars(0, root.length(), chars, secondSlash + 1);
+        }
+        if (!segmentExact) {
+            segmentReplacement.getChars(0, segmentReplacement.length(), chars, segmentStart);
+        }
+        if (!extensionExact) {
+            ".properties".getChars(0, ".properties".length(), chars,
+                    path.length() - ".properties".length());
+        }
+        return new String(chars);
+    }
+
+    /**
+     * The canonical fixed-name root file name for the span
+     * {@code [start, end)} of {@code path} — a fixed stem plus a
+     * .properties extension, either in any ASCII case — else null.
+     * The span form of {@link #canonicalFixedStem} plus its
+     * extension, read without copying the segment out.
+     */
+    private static String canonicalFixedStemFileName(String path, int start, int end) {
+        if (path.length() < ".properties".length()
+                || !asciiEqualsIgnoreCase(path, path.length() - ".properties".length(),
+                        path.length(), ".properties")) {
+            return null;
+        }
+        int stemLength = end - start - ".properties".length();
+        if (stemLength <= 0 || path.charAt(start + stemLength) != '.') {
+            return null;
+        }
+        if (stemLength == "color".length()
+                && asciiEqualsIgnoreCase(path, start, start + stemLength, "color")) {
+            return "color.properties";
+        }
+        if (stemLength == "cit".length()
+                && asciiEqualsIgnoreCase(path, start, start + stemLength, "cit")) {
+            return "cit.properties";
+        }
+        if (stemLength == "emissive".length()
+                && asciiEqualsIgnoreCase(path, start, start + stemLength, "emissive")) {
+            return "emissive.properties";
+        }
+        if (stemLength == "natural".length()
+                && asciiEqualsIgnoreCase(path, start, start + stemLength, "natural")) {
+            return "natural.properties";
+        }
+        return null;
     }
 
     /**

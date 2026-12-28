@@ -27,7 +27,10 @@ import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL32;
 import org.lwjgl.opengl.GL40;
+import org.soutalab.facet.glcompat.states.PixelStoreState;
 import org.soutalab.facet.vulkan.GlDeviceLimits;
+import org.soutalab.facet.vulkan.GlsmBufferState;
+import org.soutalab.facet.vulkan.GlsmClientArrayState;
 
 import java.nio.ByteBuffer;
 import java.nio.DoubleBuffer;
@@ -95,6 +98,9 @@ public final class GLSMQueries {
         if (ClipPlaneBooleanState.isClipPlane(pname)) {
             return ctx().clipPlaneStates[pname - GL11.GL_CLIP_PLANE0].isEnabled();
         }
+        if (PixelStoreState.isKnownPname(pname)) {
+            return glGetInteger(pname) != 0;
+        }
 
         return switch (pname) {
             case GL11.GL_ALPHA_TEST -> ctx().alphaTest.isEnabled();
@@ -155,7 +161,7 @@ public final class GLSMQueries {
             case GL11.GL_SCISSOR_TEST -> ctx().scissorTest.isEnabled();
             case GL11.GL_STENCIL_TEST -> ctx().stencilTest.isEnabled();
             case GL11.GL_TEXTURE_1D -> ctx().textures.getTexture1DStates(ctx().activeTextureUnit.getValue()).isEnabled();
-            case GL11.GL_TEXTURE_2D -> ctx().textures.getTextureUnitStates(ctx().activeTextureUnit.getValue()).isEnabled();
+            case GL11.GL_TEXTURE_2D -> ctx().textures.getTextureUnitStates(GLSMTextures.textureEnableUnit()).isEnabled();
             case GL12.GL_TEXTURE_3D -> ctx().textures.getTexture3DStates(ctx().activeTextureUnit.getValue()).isEnabled();
             case GL13.GL_TEXTURE_CUBE_MAP -> ctx().textures.getTextureCubeMapStates(ctx().activeTextureUnit.getValue()).isEnabled();
             case GL11.GL_TEXTURE_GEN_S -> ctx().textures.getTexGenSStates(ctx().activeTextureUnit.getValue()).isEnabled();
@@ -265,22 +271,13 @@ public final class GLSMQueries {
             case GL11.GL_CULL_FACE_MODE -> ctx().polygonState.getCullFaceMode();
             case GL11.GL_FRONT_FACE -> ctx().polygonState.getFrontFace();
             case GL11.GL_POLYGON_MODE -> ctx().polygonState.getFrontMode();
-            case GL11.GL_UNPACK_ALIGNMENT -> ctx().pixelUnpackState.alignment();
-            case GL11.GL_UNPACK_ROW_LENGTH -> ctx().pixelUnpackState.rowLength();
-            case GL11.GL_UNPACK_SKIP_ROWS -> ctx().pixelUnpackState.skipRows();
-            case GL11.GL_UNPACK_SKIP_PIXELS -> ctx().pixelUnpackState.skipPixels();
-            case GL12.GL_UNPACK_IMAGE_HEIGHT -> ctx().pixelUnpackState.imageHeight();
-            case GL12.GL_UNPACK_SKIP_IMAGES -> ctx().pixelUnpackState.skipImages();
-            case GL11.GL_UNPACK_SWAP_BYTES -> ctx().pixelUnpackState.swapBytes() ? GL11.GL_TRUE : GL11.GL_FALSE;
-            case GL11.GL_UNPACK_LSB_FIRST -> ctx().pixelUnpackState.lsbFirst() ? GL11.GL_TRUE : GL11.GL_FALSE;
-            case GL11.GL_PACK_ALIGNMENT -> ctx().pixelPackState.alignment();
-            case GL11.GL_PACK_ROW_LENGTH -> ctx().pixelPackState.rowLength();
-            case GL11.GL_PACK_SKIP_ROWS -> ctx().pixelPackState.skipRows();
-            case GL11.GL_PACK_SKIP_PIXELS -> ctx().pixelPackState.skipPixels();
-            case GL12.GL_PACK_IMAGE_HEIGHT -> ctx().pixelPackState.imageHeight();
-            case GL12.GL_PACK_SKIP_IMAGES -> ctx().pixelPackState.skipImages();
-            case GL11.GL_PACK_SWAP_BYTES -> ctx().pixelPackState.swapBytes() ? GL11.GL_TRUE : GL11.GL_FALSE;
-            case GL11.GL_PACK_LSB_FIRST -> ctx().pixelPackState.lsbFirst() ? GL11.GL_TRUE : GL11.GL_FALSE;
+            case GL11.GL_UNPACK_ALIGNMENT, GL11.GL_UNPACK_ROW_LENGTH, GL11.GL_UNPACK_SKIP_ROWS,
+                 GL11.GL_UNPACK_SKIP_PIXELS, GL12.GL_UNPACK_IMAGE_HEIGHT, GL12.GL_UNPACK_SKIP_IMAGES,
+                 GL11.GL_UNPACK_SWAP_BYTES, GL11.GL_UNPACK_LSB_FIRST,
+                 GL11.GL_PACK_ALIGNMENT, GL11.GL_PACK_ROW_LENGTH, GL11.GL_PACK_SKIP_ROWS,
+                 GL11.GL_PACK_SKIP_PIXELS, GL12.GL_PACK_IMAGE_HEIGHT, GL12.GL_PACK_SKIP_IMAGES,
+                 GL11.GL_PACK_SWAP_BYTES, GL11.GL_PACK_LSB_FIRST ->
+                GlsmBufferState.current().pixelStore(pname);
 
             case GL12.GL_LIGHT_MODEL_COLOR_CONTROL -> ctx().lightModel.colorControl;
 
@@ -297,7 +294,8 @@ public final class GLSMQueries {
             case GL11.GL_BLEND_DST -> ctx().blendState.getDstRgb();
 
             case GL11.GL_LOGIC_OP_MODE -> ctx().logicOpMode.getValue();
-            case GL11.GL_DRAW_BUFFER -> ctx().drawBuffer.getValue();
+            case GL11.GL_DRAW_BUFFER -> EXECUTOR.getInteger(GL11.GL_DRAW_BUFFER);
+            case GL11.GL_READ_BUFFER -> EXECUTOR.getInteger(GL11.GL_READ_BUFFER);
 
             case GL11.GL_STENCIL_FUNC -> ctx().stencilState.getFuncFront();
             case GL11.GL_STENCIL_REF -> ctx().stencilState.getRefFront();
@@ -321,10 +319,21 @@ public final class GLSMQueries {
             case GL15.GL_ELEMENT_ARRAY_BUFFER_BINDING -> ctx().vaos.boundEBO;
             case GL21.GL_PIXEL_UNPACK_BUFFER_BINDING -> ctx().boundPixelUnpackBuffer;
             case GL21.GL_PIXEL_PACK_BUFFER_BINDING -> ctx().boundPixelPackBuffer;
+            case 0x8F36 -> ctx().boundCopyReadBuffer; // GL_COPY_READ_BUFFER_BINDING
+            case 0x8F37 -> ctx().boundCopyWriteBuffer; // GL_COPY_WRITE_BUFFER_BINDING
+            case 0x8A28 -> { // GL_UNIFORM_BUFFER_BINDING
+                int bound = GlsmBufferState.current().bound(0x8A11);
+                yield bound < 0 ? 0 : bound;
+            }
+            case 0x90D6 -> { // GL_SHADER_STORAGE_BUFFER_BINDING
+                int bound = GlsmBufferState.current().bound(0x90D2);
+                yield bound < 0 ? 0 : bound;
+            }
+            case 0x8CA7 -> GlsmClientArrayState.current().boundRenderbuffer(); // GL_RENDERBUFFER_BINDING
 
             case GL20.GL_CURRENT_PROGRAM -> ctx().activeProgram;
 
-            case GL30.GL_VERTEX_ARRAY_BINDING -> ctx().boundVAO;
+            case GL30.GL_VERTEX_ARRAY_BINDING -> ctx().boundVAO == ctx().defaultVAO ? 0 : ctx().boundVAO;
 
             case GL30.GL_DRAW_FRAMEBUFFER_BINDING -> ctx().drawFramebuffer;
             case GL30.GL_READ_FRAMEBUFFER_BINDING -> ctx().readFramebuffer;
@@ -368,10 +377,12 @@ public final class GLSMQueries {
                 params.put(pos + 1, ctx().polygonState.getBackMode());
             }
             default -> {
-                if (!HAS_MULTIPLE_SET.contains(pname)) {
-                    params.put(params.position(), glGetInteger(pname));
-                } else if (!LegacyQueries.getIntegerv(ctx(), pname, params)) {
+                if (LegacyQueries.desc(pname) != 0) {
+                    LegacyQueries.getIntegerv(ctx(), pname, params);
+                } else if (HAS_MULTIPLE_SET.contains(pname)) {
                     EXECUTOR.getInteger(pname, params);
+                } else {
+                    params.put(params.position(), glGetInteger(pname));
                 }
             }
         }
@@ -502,6 +513,11 @@ public final class GLSMQueries {
                 params.put(pos, GlDeviceLimits.lineWidthMin());
                 params.put(pos + 1, GlDeviceLimits.lineWidthMax());
             }
+            case GL11.GL_POINT_SIZE_RANGE, GL12.GL_ALIASED_POINT_SIZE_RANGE -> {
+                final int pos = params.position();
+                params.put(pos, GlDeviceLimits.pointSizeRangeMin());
+                params.put(pos + 1, GlDeviceLimits.pointSizeRangeMax());
+            }
             case GL11.GL_LIGHT_MODEL_AMBIENT -> ctx().lightModel.ambient.get(params.position(), params);
             case GL14.GL_POINT_DISTANCE_ATTENUATION -> {
                 final int pos = params.position();
@@ -600,6 +616,9 @@ public final class GLSMQueries {
         if (isEnableCap(pname)) {
             return glIsEnabled(pname) ? 1.0F : 0.0F;
         }
+        if (PixelStoreState.isKnownPname(pname)) {
+            return (float) glGetInteger(pname);
+        }
 
         return switch (pname) {
             case GL11.GL_ALPHA_TEST_REF -> ctx().alphaState.getReference();
@@ -607,6 +626,8 @@ public final class GLSMQueries {
             case GL11.GL_FOG_START -> ctx().fogState.getStart();
             case GL11.GL_FOG_END -> ctx().fogState.getEnd();
             case GL11.GL_DEPTH_CLEAR_VALUE -> (float) ctx().depthState.getClearValue();
+            case GL11.GL_DEPTH_WRITEMASK -> ctx().depthState.isMaskEnabled() ? 1.0f : 0.0f;
+            case GL11.GL_STENCIL_CLEAR_VALUE -> (float) ctx().stencilState.getClearValue();
             case GL11.GL_LINE_WIDTH -> ctx().lineState.getWidth();
             // The capture router answers the same constant for this pname; the two query stacks
             // must not disagree, and the device publication carries no line granularity.

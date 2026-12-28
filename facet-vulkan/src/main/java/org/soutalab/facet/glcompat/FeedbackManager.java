@@ -63,18 +63,23 @@ public class FeedbackManager {
     }
 
     public static void glFeedbackBuffer(int type, FloatBuffer buffer) {
-        if (renderMode == GL11.GL_FEEDBACK) {
-            GLStateManager.LOGGER.error("glFeedbackBuffer called while already in feedback mode");
-            return;
-        }
         // Only the five feedback types are defined; anything else is
         // GL_INVALID_ENUM and must leave the installed buffer, its size and
         // the vertex mask untouched. computeMask's default answered an
         // undefined type with the GL_2D mask while the call still replaced
         // the buffer, so feedback silently landed in the refused buffer
-        // with the wrong per-vertex shape.
+        // with the wrong per-vertex shape. The guard refused the call but
+        // recorded no error, so glGetError still answered GL_NO_ERROR; it
+        // also sat behind the feedback-mode check, so an undefined type
+        // inside feedback mode was refused silently too. Validate the enum
+        // first, before the mode check and before touching the buffer.
         if (type != GL11.GL_2D && type != GL11.GL_3D && type != GL11.GL_3D_COLOR
                 && type != GL11.GL_3D_COLOR_TEXTURE && type != GL11.GL_4D_COLOR_TEXTURE) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
+        if (renderMode == GL11.GL_FEEDBACK) {
+            GLStateManager.LOGGER.error("glFeedbackBuffer called while already in feedback mode");
             return;
         }
         feedbackBuffer = buffer;
@@ -87,8 +92,10 @@ public class FeedbackManager {
         // Only GL_RENDER, GL_SELECT and GL_FEEDBACK are defined; anything else is
         // GL_INVALID_ENUM and must leave the current mode (and the feedback count
         // collected in it) untouched, so the GL_RENDER_MODE query never answers a
-        // refused mode back.
+        // refused mode back. The guard refused the call but recorded no error,
+        // so glGetError still answered GL_NO_ERROR.
         if (mode != GL11.GL_RENDER && mode != GL11.GL_SELECT && mode != GL11.GL_FEEDBACK) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
             return 0;
         }
         int result = switch (renderMode) {

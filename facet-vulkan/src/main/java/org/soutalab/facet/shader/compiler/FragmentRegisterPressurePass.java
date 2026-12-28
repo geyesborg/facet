@@ -90,8 +90,6 @@ public final class FragmentRegisterPressurePass {
 
     private static final Pattern LOOP_START = Pattern.compile("^([ \\t]*)(for|while)\\s*\\(");
 
-    private static final Pattern IDENTIFIER = Pattern.compile("\\b[A-Za-z_]\\w*\\b");
-
     private static final List<String> SKIP_PREFIXES = List.of(
             "#", "//", "/*", "const ", "uniform ", "in ", "out ", "inout ", "layout",
             "struct ", "flat ", "noperspective ", "smooth ", "centroid ", "sample ",
@@ -300,9 +298,51 @@ public final class FragmentRegisterPressurePass {
         }
 
         for (int idx : markedIndices) {
-            lines[idx] = LOOP_START.matcher(lines[idx]).replaceFirst("$1[[dont_unroll]] $2 (");
+            lines[idx] = annotateLoopStart(lines[idx]);
         }
         return ensureCfaExtension(lines);
+    }
+
+    /**
+     * Splices {@code [[dont_unroll]]} into a marked loop line in place,
+     * exactly as {@code LOOP_START.matcher(line).replaceFirst(
+     * "$1[[dont_unroll]] $2 (")} did, without allocating a matcher and
+     * its replacement buffer per marked loop. The pattern is anchored
+     * and its parts are disjoint (space/tab indent, {@code for} or
+     * {@code while}, ASCII-whitespace gap, {@code (}), so the scan
+     * lands on the same match the regex would, including no match: a
+     * line marked from its comment-stripped form whose original text
+     * starts with a comment (or anything else before the keyword)
+     * still returns unchanged, and a keyword with no following
+     * {@code (} after ASCII whitespace is left alone. The gap the
+     * pattern's {@code \s} consumed is replaced by the single space
+     * before {@code (}, as the replacement string did.
+     */
+    static String annotateLoopStart(String line) {
+        int length = line.length();
+        int indentEnd = 0;
+        while (indentEnd < length
+                && (line.charAt(indentEnd) == ' ' || line.charAt(indentEnd) == '\t')) {
+            indentEnd++;
+        }
+        int keywordEnd;
+        if (line.startsWith("for", indentEnd)) {
+            keywordEnd = indentEnd + 3;
+        } else if (line.startsWith("while", indentEnd)) {
+            keywordEnd = indentEnd + 5;
+        } else {
+            return line;
+        }
+        int paren = keywordEnd;
+        while (paren < length && isAsciiWhitespace(line.charAt(paren))) {
+            paren++;
+        }
+        if (paren >= length || line.charAt(paren) != '(') {
+            return line;
+        }
+        return line.substring(0, indentEnd) + "[[dont_unroll]] "
+                + line.substring(indentEnd, keywordEnd) + " ("
+                + line.substring(paren + 1);
     }
 
     private static String ensureCfaExtension(String[] lines) {
@@ -426,13 +466,16 @@ public final class FragmentRegisterPressurePass {
             return 1;
         }
         int weight = 1;
-        Matcher m = IDENTIFIER.matcher(expr);
-        while (m.find()) {
-            int start = m.start();
+        int[] span = new int[2];
+        int from = 0;
+        int next;
+        while ((next = scanIdentifier(expr, from, span)) >= 0) {
+            from = next;
+            int start = span[0];
             if (start > 0 && expr.charAt(start - 1) == '.') {
                 continue;
             }
-            Integer depWeight = sunkWeights.get(m.group());
+            Integer depWeight = sunkWeights.get(expr.substring(start, span[1]));
             if (depWeight != null) {
                 weight += depWeight;
                 if (weight > MAX_EXPANSION_WEIGHT) {
@@ -447,13 +490,16 @@ public final class FragmentRegisterPressurePass {
         if (names.isEmpty()) {
             return false;
         }
-        Matcher m = IDENTIFIER.matcher(expr);
-        while (m.find()) {
-            int start = m.start();
+        int[] span = new int[2];
+        int from = 0;
+        int next;
+        while ((next = scanIdentifier(expr, from, span)) >= 0) {
+            from = next;
+            int start = span[0];
             if (start > 0 && expr.charAt(start - 1) == '.') {
                 continue;
             }
-            if (names.contains(m.group())) {
+            if (names.contains(expr.substring(start, span[1]))) {
                 return true;
             }
         }
@@ -464,13 +510,16 @@ public final class FragmentRegisterPressurePass {
         if (!line.contains(name)) {
             return false;
         }
-        Matcher m = IDENTIFIER.matcher(line);
-        while (m.find()) {
-            if (m.group().equals(name)) {
-                int start = m.start();
-                if (start == 0 || line.charAt(start - 1) != '.') {
-                    return true;
-                }
+        int[] span = new int[2];
+        int from = 0;
+        int next;
+        while ((next = scanIdentifier(line, from, span)) >= 0) {
+            from = next;
+            int start = span[0];
+            if (span[1] - start == name.length()
+                    && line.regionMatches(start, name, 0, name.length())
+                    && (start == 0 || line.charAt(start - 1) != '.')) {
+                return true;
             }
         }
         return false;
@@ -480,17 +529,19 @@ public final class FragmentRegisterPressurePass {
         if (replacements.isEmpty() || code.isEmpty()) {
             return code;
         }
-        Matcher m = IDENTIFIER.matcher(code);
+        int[] span = new int[2];
+        int from = 0;
+        int scanNext;
         StringBuilder sb = null;
         int last = 0;
-        while (m.find()) {
-            String tok = m.group();
-            String rep = replacements.get(tok);
+        while ((scanNext = scanIdentifier(code, from, span)) >= 0) {
+            from = scanNext;
+            int start = span[0];
+            int end = span[1];
+            String rep = replacements.get(code.substring(start, end));
             if (rep == null) {
                 continue;
             }
-            int start = m.start();
-            int end = m.end();
             if (start > 0 && code.charAt(start - 1) == '.') {
                 continue;
             }
@@ -633,8 +684,81 @@ public final class FragmentRegisterPressurePass {
     }
 
     private static String leadingIdentifier(String s) {
-        Matcher m = IDENTIFIER.matcher(s);
-        return m.find() && m.start() == 0 ? m.group() : null;
+        int[] span = new int[2];
+        return scanIdentifier(s, 0, span) >= 0 && span[0] == 0
+                ? s.substring(span[0], span[1]) : null;
+    }
+
+    /**
+     * Finds the next identifier token at or after {@code from}, exactly as
+     * the {@code \b[A-Za-z_]\w*\b} pattern this replaced ruled, without
+     * allocating a matcher per expression or line scanned. A token is a
+     * maximal letter/underscore-led ASCII word run whose ends are word
+     * boundaries: a digit or word character glued before it refuses the
+     * whole run (no shorter token inside it can start at a boundary), and
+     * so does a non-spacing mark before it whose base is a letter or digit
+     * or a non-spacing mark glued after a letter/digit ending, because the
+     * mark joins that base for the regex boundary; a run ending in an
+     * underscore before a mark still ends at a boundary. On a match the
+     * span bounds are written to {@code span} and the index just past the
+     * token is returned for the next call; -1 when no token remains.
+     * Package-private for the contract test.
+     */
+    static int scanIdentifier(String text, int from, int[] span) {
+        int length = text.length();
+        int i = from;
+        while (i < length) {
+            if (!isIdentifierStart(text.charAt(i))) {
+                i++;
+                continue;
+            }
+            int end = i + 1;
+            while (end < length && isIdentifierPart(text.charAt(end))) {
+                end++;
+            }
+            boolean afterOk = end >= length || text.charAt(end - 1) == '_'
+                    || Character.getType(text.codePointAt(end))
+                            != Character.NON_SPACING_MARK;
+            if (afterOk && isWordBoundaryBefore(text, i)) {
+                span[0] = i;
+                span[1] = end;
+                return end;
+            }
+            i = end;
+        }
+        return -1;
+    }
+
+    // The boundary before a token starting at at, mirroring the regex
+    // engine's: an ASCII word character before it means no boundary, and
+    // so does a run of non-spacing marks whose base character is a letter
+    // or digit; anything else (including a mark run on a space, an
+    // underscore or the start of the text) is a boundary.
+    private static boolean isWordBoundaryBefore(String text, int at) {
+        if (at == 0) {
+            return true;
+        }
+        char before = text.charAt(at - 1);
+        if (isIdentifierPart(before)) {
+            return false;
+        }
+        if (Character.getType(before) != Character.NON_SPACING_MARK) {
+            return true;
+        }
+        int i = at - 1;
+        while (i >= 0 && Character.getType(text.charAt(i))
+                == Character.NON_SPACING_MARK) {
+            i--;
+        }
+        return i < 0 || !Character.isLetterOrDigit(text.charAt(i));
+    }
+
+    private static boolean isIdentifierStart(char c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    private static boolean isIdentifierPart(char c) {
+        return isIdentifierStart(c) || (c >= '0' && c <= '9');
     }
 
     /** Trims ASCII whitespace only; control pads stay, so a padded line misses like an em-space pad. */

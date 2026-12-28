@@ -7,8 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 /**
  * glLight index guard contract: the light seats index the 8-entry
@@ -21,6 +23,13 @@ import org.lwjgl.opengl.GL11;
  * way, before recording it.
  */
 final class GlLightIndexGuardContractTest {
+
+    @AfterEach
+    void cleanup() {
+        // Refused lighting calls now record GL_INVALID_ENUM; drain it so
+        // it cannot leak into another test's glGetError.
+        DirectGlExecutor.EXECUTOR.getError();
+    }
 
     @Test
     void invalidLightSeatsAreDroppedWithoutThrowingOrMutating() {

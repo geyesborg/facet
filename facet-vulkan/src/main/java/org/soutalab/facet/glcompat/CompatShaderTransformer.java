@@ -61,8 +61,6 @@ public class CompatShaderTransformer {
 
     private static final Logger LOGGER = LogManager.getLogger(CompatShaderTransformer.class);
 
-    private static final Pattern VERSION_PATTERN = Pattern.compile("#version[ \\t]+(\\d+)(?:[ \\t]+(\\w+))?");
-
     private static final Pattern GLES_IFDEF_PATTERN = Pattern.compile(
         "^[ \\t]*#[ \\t]*ifdef[ \\t]+GL_ES[ \\t]*(?://.*)?$"
     );
@@ -88,6 +86,43 @@ public class CompatShaderTransformer {
     private static final Pattern NEEDS_TRANSFORM_PATTERN = Pattern.compile(
         String.join("|", COMPAT_BUILTINS) + "|\\b(?:attribute|varying)\\b"
     );
+
+    /** Compat builtins grouped by first character, with each group's common prefix. */
+    private static final String[][] COMPAT_BUILTINS_BY_FIRST_CHAR = new String[128][];
+    private static final String[] COMPAT_BUILTIN_GROUP_PREFIX = new String[128];
+
+    static {
+        final int[] counts = new int[128];
+        for (String builtin : COMPAT_BUILTINS) {
+            counts[builtin.charAt(0)]++;
+        }
+        for (int c = 0; c < 128; c++) {
+            if (counts[c] > 0) {
+                COMPAT_BUILTINS_BY_FIRST_CHAR[c] = new String[counts[c]];
+            }
+        }
+        final int[] filled = new int[128];
+        for (String builtin : COMPAT_BUILTINS) {
+            final int c = builtin.charAt(0);
+            COMPAT_BUILTINS_BY_FIRST_CHAR[c][filled[c]++] = builtin;
+        }
+        for (int c = 0; c < 128; c++) {
+            final String[] group = COMPAT_BUILTINS_BY_FIRST_CHAR[c];
+            if (group == null) {
+                continue;
+            }
+            String prefix = group[0];
+            for (int i = 1; i < group.length && !prefix.isEmpty(); i++) {
+                int common = 0;
+                final int limit = Math.min(prefix.length(), group[i].length());
+                while (common < limit && prefix.charAt(common) == group[i].charAt(common)) {
+                    common++;
+                }
+                prefix = prefix.substring(0, common);
+            }
+            COMPAT_BUILTIN_GROUP_PREFIX[c] = prefix;
+        }
+    }
 
     private static final List<List<String>> SHADOW_RENAMES = List.of(
         List.of("shadow2D", "texture"), List.of("shadow2DLod", "textureLod"), List.of("shadow1D", "texture"),
@@ -193,18 +228,150 @@ public class CompatShaderTransformer {
         return ShaderDiskCache.key("compat2").str(source).b(isFragment).i(minGlslVersion());
     }
 
-    private static boolean needsTransformation(String source) {
+    static boolean needsTransformation(String source) {
         // Shaders already at 330+ core don't need compat transformation
-        final Matcher vm = VERSION_PATTERN.matcher(source);
-        if (vm.find() && Integer.parseInt(vm.group(1)) >= 330 && "core".equals(vm.group(2))) {
+        final int[] version = versionDirective(source);
+        if (version != null && declaredVersion(source, version) >= 330
+                && hasCoreProfile(source, version)) {
             return false;
         }
-        return NEEDS_TRANSFORM_PATTERN.matcher(source).find();
+        return hasCompatTrigger(source);
+    }
+
+    /**
+     * The bounds of the first {@code #version} directive, exactly as
+     * {@code #version[ \t]+(\d+)(?:[ \t]+(\w+))?} ruled, or null when
+     * no spelling matches. The pattern is unanchored, so the regex engine
+     * retries it at every character of the whole source; one
+     * {@code indexOf("#version")} candidate pass instead only parses
+     * where that literal already matched, and a failed spelling does not
+     * hide a later directive. Only space and tab open either gap (a
+     * newline gap never matched), the digits and the profile word are
+     * ASCII ({@code \d}/{@code \w} without the Unicode flag), and
+     * whitespace with no word after the digits stays outside the match,
+     * as the optional group ruled. Returns
+     * {@code {start, end, digitsStart, digitsEnd, profileStart,
+     * profileEnd}} with the profile bounds -1 when absent.
+     */
+    static int[] versionDirective(String source) {
+        for (int at = source.indexOf("#version"); at >= 0;
+                at = source.indexOf("#version", at + 1)) {
+            int i = at + "#version".length();
+            int j = i;
+            while (j < source.length() && isVersionGap(source.charAt(j))) {
+                j++;
+            }
+            if (j == i) {
+                continue;
+            }
+            final int digitsStart = j;
+            while (j < source.length() && isAsciiDigit(source.charAt(j))) {
+                j++;
+            }
+            if (j == digitsStart) {
+                continue;
+            }
+            int end = j;
+            int profileStart = -1;
+            int profileEnd = -1;
+            int k = j;
+            while (k < source.length() && isVersionGap(source.charAt(k))) {
+                k++;
+            }
+            if (k > j && k < source.length() && isVersionWord(source.charAt(k))) {
+                profileStart = k;
+                while (k < source.length() && isVersionWord(source.charAt(k))) {
+                    k++;
+                }
+                profileEnd = k;
+                end = k;
+            }
+            return new int[] {at, end, digitsStart, j, profileStart, profileEnd};
+        }
+        return null;
+    }
+
+    private static boolean isVersionGap(char c) {
+        return c == ' ' || c == '\t';
+    }
+
+    private static boolean isAsciiDigit(char c) {
+        return c >= '0' && c <= '9';
+    }
+
+    private static boolean isVersionWord(char c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || (c >= '0' && c <= '9');
+    }
+
+    private static int declaredVersion(String source, int[] version) {
+        // parseInt on the digit span keeps the old overflow ruling: a
+        // version with too many digits still throws instead of wrapping.
+        return Integer.parseInt(source.substring(version[2], version[3]));
+    }
+
+    private static boolean hasCoreProfile(String source, int[] version) {
+        return version[4] >= 0 && version[5] - version[4] == "core".length()
+            && source.regionMatches(version[4], "core", 0, "core".length());
+    }
+
+    /**
+     * Whether the source mentions a compat builtin or a standalone
+     * {@code attribute}/{@code varying} qualifier, which is exactly what
+     * {@code NEEDS_TRANSFORM_PATTERN.find()} ruled. That pattern is a
+     * 25-way alternation the regex engine retries at every character, so
+     * a shader mentioning none of them paid a full scan at alternation
+     * cost on every {@code transform} call. One pass dispatching on the
+     * first character instead only compares names where their group's
+     * common prefix already matches, and stops at the first trigger
+     * exactly as {@code find()} did. A qualifier candidate with a
+     * non-ASCII flank falls back to the pattern, whose word-boundary
+     * ruling there (a trailing combining mark rejects) is not the ASCII
+     * one.
+     */
+    private static boolean hasCompatTrigger(String source) {
+        final int length = source.length();
+        for (int i = 0; i < length; i++) {
+            final char c = source.charAt(i);
+            if (c >= 128) {
+                continue;
+            }
+            final String[] group = COMPAT_BUILTINS_BY_FIRST_CHAR[c];
+            if (group != null) {
+                if (source.startsWith(COMPAT_BUILTIN_GROUP_PREFIX[c], i)) {
+                    for (String builtin : group) {
+                        if (source.startsWith(builtin, i)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if (c == 'a' && source.startsWith("attribute", i)) {
+                if (isStandaloneQualifier(source, i, 9)) {
+                    return true;
+                }
+            } else if (c == 'v' && source.startsWith("varying", i)) {
+                if (isStandaloneQualifier(source, i, 7)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isStandaloneQualifier(String source, int at, int nameLength) {
+        final int end = at + nameLength;
+        if ((at > 0 && source.charAt(at - 1) > 127)
+                || (end < source.length() && source.charAt(end) > 127)) {
+            return NEEDS_TRANSFORM_PATTERN.matcher(source).find();
+        }
+        return (at == 0 || !isQualifierWordChar(source.charAt(at - 1)))
+            && (end == source.length() || !isQualifierWordChar(source.charAt(end)));
     }
 
     private static int declaredVersion(String source) {
-        final Matcher vm = VERSION_PATTERN.matcher(source);
-        return vm.find() ? Integer.parseInt(vm.group(1)) : 110;
+        final int[] version = versionDirective(source);
+        return version != null ? declaredVersion(source, version) : 110;
     }
 
     /**
@@ -1519,17 +1686,60 @@ public class CompatShaderTransformer {
     /** Maps the removed {@code attribute}/{@code varying} qualifiers onto in/out. Only run on AST-serialized output (comment-free). */
     public static String fixupQualifiers(String source, boolean isFragment) {
         // Each pattern requires its literal qualifier name, so its absence
-        // proves that scan cannot match; skip it (and the copy replaceAll
-        // makes) on the common serialized shader that uses neither. When the
-        // literal is present the original pattern still decides, so longer
-        // identifiers containing it stay untouched exactly as before.
-        if (source.contains("attribute")) {
-            source = ATTRIBUTE_PATTERN.matcher(source).replaceAll("in");
+        // proves that scan cannot match; the two literal probes keep the
+        // common serialized shader that uses neither at the same cost as
+        // before. When a literal is present, one in-place pass over the
+        // candidate occurrences replaces both regex replaceAll scans and
+        // the intermediate copy between them: a candidate maps exactly
+        // when its ASCII flanks are not word characters, which is the
+        // patterns' word-boundary ruling, so longer identifiers
+        // containing a qualifier stay untouched. A non-ASCII flank falls
+        // back to the original patterns, whose combining-mark boundary
+        // ruling is not the ASCII one.
+        int nextAttribute = source.indexOf("attribute");
+        int nextVarying = source.indexOf("varying");
+        if (nextAttribute < 0 && nextVarying < 0) {
+            return source;
         }
-        if (source.contains("varying")) {
-            source = VARYING_PATTERN.matcher(source).replaceAll(isFragment ? "in" : "out");
+        StringBuilder out = null;
+        int copied = 0;
+        while (nextAttribute >= 0 || nextVarying >= 0) {
+            boolean attribute = nextVarying < 0
+                    || (nextAttribute >= 0 && nextAttribute < nextVarying);
+            int at = attribute ? nextAttribute : nextVarying;
+            int end = at + (attribute ? 9 : 7);
+            if ((at > 0 && source.charAt(at - 1) > 127)
+                    || (end < source.length() && source.charAt(end) > 127)) {
+                String fixed = ATTRIBUTE_PATTERN.matcher(source).replaceAll("in");
+                return VARYING_PATTERN.matcher(fixed)
+                        .replaceAll(isFragment ? "in" : "out");
+            }
+            boolean standalone = (at == 0 || !isQualifierWordChar(source.charAt(at - 1)))
+                    && (end == source.length()
+                            || !isQualifierWordChar(source.charAt(end)));
+            if (standalone) {
+                if (out == null) {
+                    out = new StringBuilder(source.length());
+                }
+                out.append(source, copied, at)
+                        .append(attribute || isFragment ? "in" : "out");
+                copied = end;
+            }
+            if (attribute) {
+                nextAttribute = source.indexOf("attribute", at + 1);
+            } else {
+                nextVarying = source.indexOf("varying", at + 1);
+            }
         }
-        return source;
+        if (out == null) {
+            return source;
+        }
+        return out.append(source, copied, source.length()).toString();
+    }
+
+    private static boolean isQualifierWordChar(char c) {
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+                || c >= '0' && c <= '9' || c == '_';
     }
 
     // Patterns for parsing fragment shader in declarations to generate passthrough vertex shaders
@@ -1606,16 +1816,18 @@ public class CompatShaderTransformer {
 
     /** Raises a #version directive to at least 330 core, dropping the 'compatibility' profile. */
     private static String fixupVersion(String source) {
-        final Matcher m = VERSION_PATTERN.matcher(source);
-        if (!m.find()) {
+        final int[] directive = versionDirective(source);
+        if (directive == null) {
             return "#version 330 core\n" + source;
         }
-        final int version = Integer.parseInt(m.group(1));
-        final String profile = m.group(2);
-        if (version >= 330 && "core".equals(profile)) {
+        final int version = declaredVersion(source, directive);
+        if (version >= 330 && hasCoreProfile(source, directive)) {
             return source;
         }
         final int targetVersion = Math.max(version, 330);
-        return m.replaceFirst("#version " + targetVersion + " core");
+        // Splice at the match bounds, as replaceFirst did; the replacement
+        // holds no group reference or escape for it to interpret.
+        return source.substring(0, directive[0]) + "#version " + targetVersion + " core"
+            + source.substring(directive[1]);
     }
 }

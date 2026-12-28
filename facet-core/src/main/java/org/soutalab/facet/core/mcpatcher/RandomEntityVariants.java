@@ -285,11 +285,22 @@ public final class RandomEntityVariants {
                 && endsWithAsciiIgnoreCase(path, PROPERTIES_SUFFIX);
     }
 
-    /** The path with its {@code .properties} extension in canonical lowercase. */
+    /**
+     * The path with its {@code .properties} extension in canonical
+     * lowercase. An already-lowercase extension (the normal pack
+     * spelling), a path with no such extension and null return the
+     * path itself; only a differently-cased extension is rewritten,
+     * in place in one copy, since the canonical spelling is the same
+     * length as the span it replaces.
+     */
     static String canonicalPropertiesPath(String path) {
-        return endsWithProperties(path)
-                ? path.substring(0, path.length() - PROPERTIES_SUFFIX.length()) + PROPERTIES_SUFFIX
-                : path;
+        if (!endsWithProperties(path) || path.endsWith(PROPERTIES_SUFFIX)) {
+            return path;
+        }
+        char[] chars = path.toCharArray();
+        PROPERTIES_SUFFIX.getChars(0, PROPERTIES_SUFFIX.length(), chars,
+                path.length() - PROPERTIES_SUFFIX.length());
+        return new String(chars);
     }
 
     static boolean endsWithPng(String path) {

@@ -7,9 +7,11 @@ import java.lang.reflect.Method;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.system.MemoryUtil;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 /**
  * Raw lighting vector routing contract (q-1201): glLightiv/glMaterialfv/
@@ -31,6 +33,14 @@ final class RawLightingVectorCaptureContractTest {
     private static final int GL_LIGHT_MODEL_COLOR_CONTROL = 0x81F8;
     private static final int GL_SINGLE_COLOR = 0x81F9;
     private static final int GL_SEPARATE_SPECULAR_COLOR = 0x81FA;
+
+    // The refused calls below record GL_INVALID_ENUM/GL_INVALID_VALUE in
+    // the shared error slot; drain it so later tests do not read this
+    // test's error.
+    @AfterEach
+    void drainErrorSlot() {
+        DirectGlExecutor.EXECUTOR.getError();
+    }
 
     @Test
     void captureRouteRecordsLightingVectors() throws Exception {

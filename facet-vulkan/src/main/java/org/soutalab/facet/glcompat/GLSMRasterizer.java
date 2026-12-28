@@ -80,6 +80,7 @@ public final class GLSMRasterizer {
         // by the GL_SHADE_MODEL query. Recorded display-list calls re-enter here on
         // replay, so a refused mode stays refused there too.
         if (mode != GL11.GL_FLAT && mode != GL11.GL_SMOOTH) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
             return;
         }
         ctx().exitCapture.write(ExitStateCapture.SHADE_MODEL);
@@ -102,11 +103,21 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        if (!isValidViewport(width, height)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         beforeUncapturedStateChange();
         EXECUTOR.viewport(x, y, width, height);
+        org.soutalab.facet.vulkan.FramebufferViewportState.current().set(x, y, width, height);
         if (isCachingEnabled()) {
             mod(ctx().viewportState).setViewPort(x, y, width, height);
         }
+    }
+
+    /** {@return whether the width and height are legal viewport dimensions}. */
+    public static boolean isValidViewport(int width, int height) {
+        return width >= 0 && height >= 0;
     }
 
     public static void glLineWidth(float width) {
@@ -118,12 +129,21 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        if (!isPositiveFinite(width)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || ctx().lineState.getWidth() != width) {
             if (caching) {
                 mod(ctx().lineState).setWidth(width);
             }
             EXECUTOR.lineWidth(Math.max(lineWidthMin, Math.min(lineWidthMax, width)));
+        }
+        final org.soutalab.facet.vulkan.GlsmImmediateState immediate =
+                org.soutalab.facet.vulkan.GlsmImmediateState.current();
+        if (immediate.lineWidth() != width) {
+            immediate.lineWidth(width);
         }
     }
 
@@ -136,6 +156,10 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        if (!isValidCullFace(mode)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || ctx().polygonState.getCullFaceMode() != mode) {
             if (caching) {
@@ -143,6 +167,11 @@ public final class GLSMRasterizer {
             }
             EXECUTOR.cullFace(mode);
         }
+    }
+
+    /** {@return whether the mode is a face {@code glCullFace} accepts}. */
+    public static boolean isValidCullFace(int mode) {
+        return mode == GL11.GL_FRONT || mode == GL11.GL_BACK || mode == GL11.GL_FRONT_AND_BACK;
     }
 
     public static void glFrontFace(int mode) {
@@ -154,6 +183,10 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        if (!isValidFrontFace(mode)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || ctx().polygonState.getFrontFace() != mode) {
             if (caching) {
@@ -161,6 +194,11 @@ public final class GLSMRasterizer {
             }
             EXECUTOR.frontFace(mode);
         }
+    }
+
+    /** {@return whether the mode is a winding {@code glFrontFace} accepts}. */
+    public static boolean isValidFrontFace(int mode) {
+        return mode == GL11.GL_CW || mode == GL11.GL_CCW;
     }
 
     public static void glHint(int target, int hint) {
@@ -210,6 +248,10 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        if (!isPositiveFinite(size)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         final boolean caching = isCachingEnabled();
         if (BYPASS_CACHE || !caching || ctx().pointState.getSize() != size) {
             if (caching) {
@@ -217,6 +259,15 @@ public final class GLSMRasterizer {
             }
             EXECUTOR.pointSize(size);
         }
+        final org.soutalab.facet.vulkan.GlsmImmediateState immediate =
+                org.soutalab.facet.vulkan.GlsmImmediateState.current();
+        if (immediate.pointSize() != size) {
+            immediate.pointSize(size);
+        }
+    }
+
+    private static boolean isPositiveFinite(float value) {
+        return Float.isFinite(value) && value > 0.0f;
     }
 
     public static void glPolygonMode(int face, int polygonMode) {
@@ -268,7 +319,7 @@ public final class GLSMRasterizer {
         org.soutalab.facet.vulkan.NativeRasterState.current().polygonMode(face, polygonMode);
         if (needsUpdate) {
             beforeUncapturedStateChange();
-            EXECUTOR.polygonMode(GL11.GL_FRONT_AND_BACK, polygonMode);
+            EXECUTOR.polygonMode(face, polygonMode);
         }
     }
 
@@ -299,36 +350,99 @@ public final class GLSMRasterizer {
                 return;
             }
         }
+        if (!isValidScissor(width, height)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         beforeUncapturedStateChange();
         EXECUTOR.scissor(x, y, width, height);
         if (isCachingEnabled()) {
             mod(ctx().scissorState).setScissor(x, y, width, height);
         }
+        // Keep the raw-query/Lane 2 scissor ledger in step on replay and on the
+        // manage paths that reach this front without the raw Native helper. The
+        // call counter is owned by the raw route (noteScissorCall) and is not
+        // advanced here.
+        org.soutalab.facet.vulkan.NativeRasterState.current()
+                .scissor(x, y, width, height);
+    }
+
+    /** {@return whether the width and height are legal scissor dimensions}. */
+    public static boolean isValidScissor(int width, int height) {
+        return width >= 0 && height >= 0;
     }
 
     public static void glClipPlane(int plane, DoubleBuffer equation) {
         rejectExitCapture();
+        // Record first, then validate, the GLSMDepthStencilAlpha convention:
+        // a GL_COMPILE-only call records the command and reports no error,
+        // replay re-enters here and records the refusal there, and
+        // GL_COMPILE_AND_EXECUTE records it at once and again on replay.
+        // Only the components present are read (absolute, so the caller's
+        // position never moves); a buffer short of the four equation
+        // components records NaN in the missing slots, so the recorded call
+        // refuses again on replay instead of throwing
+        // IndexOutOfBoundsException from the recording or executing read.
+        final int present = equation == null ? 0 : Math.min(4, equation.remaining());
+        final int pos = equation == null ? 0 : equation.position();
+        final double a = present > 0 ? equation.get(pos) : Double.NaN;
+        final double b = present > 1 ? equation.get(pos + 1) : Double.NaN;
+        final double c = present > 2 ? equation.get(pos + 2) : Double.NaN;
+        final double d = present > 3 ? equation.get(pos + 3) : Double.NaN;
         final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
-            final int pos = equation.position();
-            DisplayListManager.recordClipPlane(plane, equation.get(pos), equation.get(pos + 1), equation.get(pos + 2), equation.get(pos + 3));
+            DisplayListManager.recordClipPlane(plane, a, b, c, d);
             if (mode == RecordMode.COMPILE) return;
         }
+        // GL defines only GL_CLIP_PLANE0..GL_CLIP_PLANE0+MAX_CLIP_PLANES-1;
+        // anything else is GL_INVALID_ENUM. The plane is checked before the
+        // equation, so an undefined plane with a short or non-finite
+        // equation still records the enum error. Returning silently (the
+        // old shape) made glGetError report GL_NO_ERROR for a refused call.
         final int index = plane - GL11.GL_CLIP_PLANE0;
-        if (index < 0 || index >= MAX_CLIP_PLANES) return;
-        final int pos = equation.position();
+        if (index < 0 || index >= MAX_CLIP_PLANES) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
+        // A short equation, or a component that is not finite as the float
+        // the eye-plane store keeps (NaN, an infinity, or a finite double
+        // past the float range), is GL_INVALID_VALUE and installs nothing:
+        // the old read threw on a short buffer and poisoned the stored
+        // plane and the generation with a non-finite equation. No state,
+        // saved slot or generation moves on either refusal, because both
+        // guards sit before beforeModify and the generation bump.
+        if (present < 4 || !isFiniteEquation(a, b, c, d)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         beforeUncapturedStateChange();
         ctx().clipPlaneState.beforeModify();
-        ctx().clipPlaneState.setPlane(index, equation.get(pos), equation.get(pos + 1), equation.get(pos + 2), equation.get(pos + 3), ctx().modelViewMatrix);
+        ctx().clipPlaneState.setPlane(index, a, b, c, d, ctx().modelViewMatrix);
         ctx().clipPlaneGeneration++;
+    }
+
+    private static boolean isFiniteEquation(double a, double b, double c, double d) {
+        return Float.isFinite((float) a) && Float.isFinite((float) b)
+                && Float.isFinite((float) c) && Float.isFinite((float) d);
     }
 
     public static void glGetClipPlane(int plane, DoubleBuffer equation) {
         rejectExitCapture();
-            final int index = plane - GL11.GL_CLIP_PLANE0;
-            if (index < 0 || index >= MAX_CLIP_PLANES) return;
-            ctx().clipPlaneState.getEyePlane(index, equation);
+        // A getter is an immediate query, not a display-list command: a
+        // refused getter records its error unconditionally, including
+        // during GL_COMPILE, and writes nothing to the caller's buffer.
+        // The plane is checked before the buffer, matching the setter.
+        final int index = plane - GL11.GL_CLIP_PLANE0;
+        if (index < 0 || index >= MAX_CLIP_PLANES) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
         }
+        if (equation == null || equation.remaining() < 4) {
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
+        ctx().clipPlaneState.getEyePlane(index, equation);
+    }
 
     public static void enableScissorTest() {
             final RecordMode mode = DisplayListManager.getRecordMode();
@@ -339,6 +453,7 @@ public final class GLSMRasterizer {
                 }
             }
             ctx().scissorTest.enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_SCISSOR_TEST, true);
         }
 
     public static void disableScissorTest() {
@@ -350,6 +465,7 @@ public final class GLSMRasterizer {
                 }
             }
             ctx().scissorTest.disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_SCISSOR_TEST, false);
         }
 
     public static void enableCull() {
@@ -361,6 +477,7 @@ public final class GLSMRasterizer {
                 }
             }
             ctx().cullState.enable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_CULL_FACE, true);
         }
 
     public static void disableCull() {
@@ -372,6 +489,7 @@ public final class GLSMRasterizer {
                 }
             }
             ctx().cullState.disable();
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_CULL_FACE, false);
         }
 
     public static void glPolygonOffsetClamp(float factor, float units, float clamp) {
@@ -438,12 +556,30 @@ public final class GLSMRasterizer {
                     return;
                 }
             }
-            beforeUncapturedStateChange();
-            // GL_PATCH_VERTICES is the only integer patch pname; anything else
-            // is GL_INVALID_ENUM and must not overwrite the recorded value.
-            if (pname == 0x8E72 && value > 0) {
-                ctx().patchVertices = value;
+            // GL_PATCH_VERTICES is the only integer patch pname; anything
+            // else is GL_INVALID_ENUM, and a non-positive vertex count is
+            // GL_INVALID_VALUE. Either refusal records its error and leaves
+            // the recorded value unchanged instead of being dropped
+            // silently, which would make glGetError report GL_NO_ERROR.
+            // Validation sits before beforeUncapturedStateChange(), so a
+            // refused call moves no state and does not bump the batch-state
+            // generation. Recorded display-list calls re-enter here on
+            // replay, so a refused call stays refused there too:
+            // compile-only records silently, compile-and-execute errors at
+            // once, and replay records the error again. A count above
+            // GL_MAX_PATCH_VERTICES is not refused yet: no route answers
+            // that limit query, so there is no honest bound to check
+            // against (successor seat).
+            if (pname != 0x8E72) {
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+                return;
             }
+            if (value <= 0) {
+                EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+                return;
+            }
+            beforeUncapturedStateChange();
+            ctx().patchVertices = value;
         }
 
     public static void glPatchParameterfv(int pname, FloatBuffer values) {
@@ -461,6 +597,21 @@ public final class GLSMRasterizer {
                     return;
                 }
             }
+            // GL_PATCH_DEFAULT_OUTER_LEVEL and GL_PATCH_DEFAULT_INNER_LEVEL
+            // are the only float patch pnames; anything else is
+            // GL_INVALID_ENUM. The refusal records its error and leaves
+            // both recorded level arrays unchanged instead of being
+            // dropped silently. Validation sits before
+            // beforeUncapturedStateChange(), so a refused call moves no
+            // state and does not bump the batch-state generation.
+            // Recorded display-list calls re-enter here on replay, so a
+            // refused call stays refused there too: compile-only records
+            // silently, compile-and-execute errors at once, and replay
+            // records the error again.
+            if (pname != 0x8E74 && pname != 0x8E75) {
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+                return;
+            }
             beforeUncapturedStateChange();
             final GLContextState glCtx = ctx();
             if (pname == 0x8E74) {          // GL_PATCH_DEFAULT_OUTER_LEVEL (4 floats)
@@ -473,6 +624,12 @@ public final class GLSMRasterizer {
         }
 
     public static void glMinSampleShading(float value) {
+            // A non-finite rate is refused whole, before display-list recording:
+            // the [0,1] clamp below passes NaN straight through, and a recorded
+            // NaN would poison the seat again on replay.
+            if (!Float.isFinite(value)) {
+                return;
+            }
             final RecordMode mode = DisplayListManager.getRecordMode();
             if (mode != RecordMode.NONE) {
                 DisplayListManager.recordMinSampleShading(value);
@@ -508,15 +665,27 @@ public final class GLSMRasterizer {
                     return;
                 }
             }
-            beforeUncapturedStateChange();
-            // Only the two convention tokens are state; anything else is GL_INVALID_ENUM
-            // and must not overwrite the recorded mode. The sink still renders with
-            // Vulkan's FIRST convention (quad rotation compensates, see QuadConverter);
-            // pipeline consumption via VK_EXT_provoking_vertex is the successor seat.
-            if (mode == 0x8E4D || mode == 0x8E4E) {
-                ctx().provokingVertexMode = mode;
-                EXECUTOR.provokingVertex(mode);
+            // GL defines only GL_FIRST_VERTEX_CONVENTION and
+            // GL_LAST_VERTEX_CONVENTION; anything else is GL_INVALID_ENUM and
+            // leaves the recorded mode unchanged. The refusal still records
+            // GL_INVALID_ENUM: dropping it silently would make glGetError
+            // report GL_NO_ERROR for an undefined mode. Validation sits
+            // before beforeUncapturedStateChange(), so a refused call moves
+            // no state and does not bump the batch-state generation.
+            // Recorded display-list calls re-enter here on replay, so a
+            // refused call stays refused there too: compile-only records
+            // silently, compile-and-execute errors at once, and replay
+            // records the error again. The sink still renders with Vulkan's
+            // FIRST convention (quad rotation compensates, see
+            // QuadConverter); pipeline consumption via
+            // VK_EXT_provoking_vertex is the successor seat.
+            if (mode != 0x8E4D && mode != 0x8E4E) {
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+                return;
             }
+            beforeUncapturedStateChange();
+            ctx().provokingVertexMode = mode;
+            EXECUTOR.provokingVertex(mode);
         }
 
     public static void glClampColor(int target, int mode) {
@@ -527,12 +696,24 @@ public final class GLSMRasterizer {
                     return;
                 }
             }
-            // GL defines only GL_TRUE, GL_FALSE and GL_FIXED_ONLY as clamp modes;
-            // anything else is GL_INVALID_ENUM and leaves the recorded mode
-            // unchanged instead of being stored and answered back by the clamp
-            // queries. Recorded display-list calls re-enter here on replay, so a
-            // refused mode stays refused there too.
-            if (mode != 0 && mode != 1 && mode != 0x891D) {
+            // GL defines only GL_CLAMP_VERTEX_COLOR, GL_CLAMP_FRAGMENT_COLOR
+            // and GL_CLAMP_READ_COLOR as targets and only GL_TRUE, GL_FALSE
+            // and GL_FIXED_ONLY as clamp modes; anything else is
+            // GL_INVALID_ENUM and leaves every recorded mode unchanged
+            // instead of being stored and answered back by the clamp
+            // queries. The refusal still records GL_INVALID_ENUM: returning
+            // silently would make glGetError report GL_NO_ERROR for an
+            // undefined target/mode. Both enums are validated before
+            // beforeUncapturedStateChange(), so a refused call moves no
+            // state and does not bump the batch-state generation (an
+            // undefined target with a valid mode used to bump it before
+            // the switch refused it). Recorded display-list calls re-enter
+            // here on replay, so a refused call stays refused there too:
+            // compile-only records silently, compile-and-execute errors at
+            // once, and replay records the error again.
+            if ((target != 0x891A && target != 0x891B && target != 0x891C)
+                    || (mode != 0 && mode != 1 && mode != 0x891D)) {
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
                 return;
             }
             beforeUncapturedStateChange();

@@ -244,12 +244,6 @@ public interface PackSpirvCompiler {
         return out.toString();
     }
 
-    java.util.regex.Pattern INVARIANT_POSITION_PATTERN = java.util.regex.Pattern.compile(
-            "\\binvariant\\s+gl_Position\\s*;");
-
-    java.util.regex.Pattern LEADING_DIRECTIVE_PATTERN = java.util.regex.Pattern.compile(
-            "(?m)^[ \\t]*#[ \\t]*(?:version|extension)\\b[^\\n]*\\n");
-
     /**
      * Declares {@code invariant gl_Position} in a lowered vertex source.
      *
@@ -261,16 +255,151 @@ public interface PackSpirvCompiler {
      * grass and leaves.
      */
     static String declareInvariantPosition(String loweredVertex) {
-        if (INVARIANT_POSITION_PATTERN.matcher(loweredVertex).find()) {
+        // Two candidate passes instead of the two whole-source regex scans
+        // this used to run on every lowered vertex shader: an unanchored
+        // invariant-declaration pattern retried at every character, then a
+        // multiline directive pattern doing the same to find where the
+        // declaration lands. Each pass only parses where its literal
+        // already matched (indexOf), with exactly the patterns' rulings.
+        if (invariantPositionDeclared(loweredVertex)) {
             return loweredVertex;
         }
-        java.util.regex.Matcher directives = LEADING_DIRECTIVE_PATTERN.matcher(loweredVertex);
-        int insertAt = 0;
-        while (directives.find()) {
-            insertAt = directives.end();
-        }
+        int insertAt = lastVersionOrExtensionDirectiveEnd(loweredVertex);
         return loweredVertex.substring(0, insertAt) + "invariant gl_Position;\n"
                 + loweredVertex.substring(insertAt);
+    }
+
+    // Exactly \\binvariant\\s+gl_Position\\s*;: the word boundary is the
+    // ASCII one (a non-ASCII neighbour is a boundary, a letter, digit or
+    // underscore is not), except that a non-spacing mark before the word
+    // joins its base character - with a letter or digit base there is no
+    // boundary (a letter, a combining mark, then the word never matched), while a mark on a space,
+    // an underscore or nothing is a boundary. \\s is space, tab, newline,
+    // vertical tab, form feed or carriage return - a non-breaking-space
+    // gap never matched. A refused occurrence advances by one, so a
+    // declaration starting inside it is still found.
+    private static boolean invariantPositionDeclared(String source) {
+        for (int at = source.indexOf("invariant"); at >= 0;
+                at = source.indexOf("invariant", at + 1)) {
+            if (!isWordBoundaryBefore(source, at)) {
+                continue;
+            }
+            int i = at + "invariant".length();
+            if (i >= source.length() || !isRegexWhitespace(source.charAt(i))) {
+                continue;
+            }
+            while (i < source.length() && isRegexWhitespace(source.charAt(i))) {
+                i++;
+            }
+            if (!source.startsWith("gl_Position", i)) {
+                continue;
+            }
+            int j = i + "gl_Position".length();
+            while (j < source.length() && isRegexWhitespace(source.charAt(j))) {
+                j++;
+            }
+            if (j < source.length() && source.charAt(j) == ';') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Exactly the end of the last (?m)^[ \\t]*#[ \\t]*(?:version|extension)
+    // \\b[^\\n]*\\n match, or 0 when none matches. A candidate word only
+    // counts when walking back from it crosses nothing but spaces and tabs,
+    // then the '#', then nothing but spaces and tabs to the start of the
+    // source or a line terminator (newline, carriage return, NEL, LS or
+    // PS - the multiline anchor's set); a glued word (versionx) fails the
+    // ASCII boundary after it (a non-spacing mark glued to it also fails
+    // the boundary, as it joins the word's last letter), and a directive
+    // line with no newline after it never matched. A candidate inside an
+    // earlier match's line ends
+    // at that same newline, so taking the last candidate end lands where
+    // the matcher's last match ended.
+    private static int lastVersionOrExtensionDirectiveEnd(String source) {
+        int insertAt = 0;
+        int versionAt = source.indexOf("version");
+        int extensionAt = source.indexOf("extension");
+        while (versionAt >= 0 || extensionAt >= 0) {
+            int at;
+            int wordLength;
+            if (extensionAt < 0 || (versionAt >= 0 && versionAt < extensionAt)) {
+                at = versionAt;
+                wordLength = "version".length();
+                versionAt = source.indexOf("version", at + 1);
+            } else {
+                at = extensionAt;
+                wordLength = "extension".length();
+                extensionAt = source.indexOf("extension", at + 1);
+            }
+            int after = at + wordLength;
+            if (after < source.length() && (isAsciiWord(source.charAt(after))
+                    || Character.getType(source.codePointAt(after))
+                            == Character.NON_SPACING_MARK)) {
+                continue;
+            }
+            // Validate the line anchor before scanning for the newline, so
+            // a single line full of version/extension tokens stays linear
+            // instead of rescanning to the line end per token.
+            int i = at - 1;
+            while (i >= 0 && (source.charAt(i) == ' ' || source.charAt(i) == '\t')) {
+                i--;
+            }
+            if (i < 0 || source.charAt(i) != '#') {
+                continue;
+            }
+            i--;
+            while (i >= 0 && (source.charAt(i) == ' ' || source.charAt(i) == '\t')) {
+                i--;
+            }
+            if (i >= 0 && !isLineTerminator(source.charAt(i))) {
+                continue;
+            }
+            int newline = source.indexOf('\n', after);
+            if (newline < 0) {
+                break;
+            }
+            insertAt = newline + 1;
+        }
+        return insertAt;
+    }
+
+    // The boundary before a word starting at at, mirroring the regex
+    // engine's: an ASCII word character before it means no boundary, and
+    // so does a run of non-spacing marks whose base character is a letter
+    // or digit; anything else (including a mark run on a space, an
+    // underscore or the start of the source) is a boundary.
+    private static boolean isWordBoundaryBefore(String source, int at) {
+        if (at == 0) {
+            return true;
+        }
+        char before = source.charAt(at - 1);
+        if (isAsciiWord(before)) {
+            return false;
+        }
+        if (Character.getType(before) != Character.NON_SPACING_MARK) {
+            return true;
+        }
+        int i = at - 1;
+        while (i >= 0 && Character.getType(source.charAt(i))
+                == Character.NON_SPACING_MARK) {
+            i--;
+        }
+        return i < 0 || !Character.isLetterOrDigit(source.charAt(i));
+    }
+
+    private static boolean isAsciiWord(char c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9');
+    }
+
+    private static boolean isRegexWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == 0x0B || c == '\f' || c == '\r';
+    }
+
+    private static boolean isLineTerminator(char c) {
+        return c == '\n' || c == '\r' || c == 0x85 || c == 0x2028 || c == 0x2029;
     }
 
     private static boolean spirvHasDiscardOp(int[] words) {
@@ -617,7 +746,7 @@ public interface PackSpirvCompiler {
             return 0;
         }
         String token = declarator.sizeToken();
-        if (token.chars().allMatch(Character::isDigit)) {
+        if (allDigits(token)) {
             return Integer.valueOf(token);
         }
         return sizeDefines == null ? null : sizeDefines.get(token);
@@ -626,7 +755,30 @@ public interface PackSpirvCompiler {
     /** Whether a declarator's array size is a name the size defines must resolve. */
     private static boolean hasSymbolicSize(Declarator declarator) {
         String token = declarator.sizeToken();
-        return token != null && !token.chars().allMatch(Character::isDigit);
+        return token != null && !allDigits(token);
+    }
+
+    // Every sized declarator judged its size token through a
+    // chars().allMatch(Character::isDigit) stream pipeline twice on
+    // pack compile (hasSymbolicSize, then resolveArrayLength). This
+    // in-place scan judges the same UTF-16 code units with the same
+    // Character.isDigit ruling - a Unicode digit still counts, a
+    // superscript still does not, and the empty token still reads as
+    // all-digits - without building a stream per judgement. ASCII
+    // digits, the spelling packs actually use, skip the
+    // Character.isDigit call.
+    // Package-private for the contract test.
+    static boolean allDigits(String token) {
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if (c >= '0' && c <= '9') {
+                continue;
+            }
+            if (!Character.isDigit(c)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

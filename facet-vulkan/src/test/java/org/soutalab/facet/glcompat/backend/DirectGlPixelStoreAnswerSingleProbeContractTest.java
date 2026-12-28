@@ -18,9 +18,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * set", so a recorded value equal to the initial answers the same either way.
  *
  * <p>What must not move: the alignments' initial 4 where nothing was recorded,
- * a recorded 0 shadowing that 4, every other family pname's initial 0, and a
- * pname outside the family never answering from this ledger even when
- * {@code pixelStorei} recorded it.
+ * a valid recorded value shadowing that initial, every other family pname's
+ * initial 0, and a pname outside the family never answering from this ledger
+ * even when {@code pixelStorei} recorded it. Illegal values are refused with
+ * GL_INVALID_VALUE and leave the previously recorded value in place - the
+ * ledger's Integer.MIN_VALUE sentinel included, which is why absence can be
+ * told by that one answer.
  */
 class DirectGlPixelStoreAnswerSingleProbeContractTest {
 
@@ -35,6 +38,7 @@ class DirectGlPixelStoreAnswerSingleProbeContractTest {
     private static final int GL_UNPACK_ROW_LENGTH = 0x0CF2;
     private static final int GL_DEPTH_FUNC = 0x0B74;
     private static final int GL_LESS = 0x0201;
+    private static final int GL_INVALID_VALUE = 0x0501;
 
     private static int initialOf(int pname) {
         return pname == GL_UNPACK_ALIGNMENT || pname == GL_PACK_ALIGNMENT ? 4 : 0;
@@ -50,12 +54,12 @@ class DirectGlPixelStoreAnswerSingleProbeContractTest {
     }
 
     @Test
-    void recordedValuesShadowTheInitialIncludingZeroAndTheInitialItself() {
+    void recordedValuesShadowTheInitialAndIllegalValuesAreRefused() {
         DirectGlStateTracker tracker = new DirectGlRuntime().stateTracker;
 
-        // A recorded 0 is a real record, not the alignment default.
-        tracker.pixelStorei(GL_PACK_ALIGNMENT, 0);
-        assertEquals(0, tracker.getInteger(GL_PACK_ALIGNMENT));
+        // A valid recorded alignment shadows the initial 4.
+        tracker.pixelStorei(GL_PACK_ALIGNMENT, 8);
+        assertEquals(8, tracker.getInteger(GL_PACK_ALIGNMENT));
         // The neighbouring alignment was never recorded and still answers 4.
         assertEquals(4, tracker.getInteger(GL_UNPACK_ALIGNMENT));
 
@@ -66,18 +70,28 @@ class DirectGlPixelStoreAnswerSingleProbeContractTest {
         tracker.pixelStorei(GL_UNPACK_ALIGNMENT, 1);
         assertEquals(1, tracker.getInteger(GL_UNPACK_ALIGNMENT));
 
-        // Ordinary recorded values, negative included, answer as recorded.
+        // Illegal values are GL_INVALID_VALUE and leave the earlier value stored.
+        tracker.pixelStorei(GL_PACK_ALIGNMENT, 0);
+        assertEquals(GL_INVALID_VALUE, tracker.getError());
+        assertEquals(8, tracker.getInteger(GL_PACK_ALIGNMENT));
         tracker.pixelStorei(GL_UNPACK_ROW_LENGTH, 64);
         assertEquals(64, tracker.getInteger(GL_UNPACK_ROW_LENGTH));
         tracker.pixelStorei(GL_UNPACK_ROW_LENGTH, -7);
-        assertEquals(-7, tracker.getInteger(GL_UNPACK_ROW_LENGTH));
+        assertEquals(GL_INVALID_VALUE, tracker.getError());
+        assertEquals(64, tracker.getInteger(GL_UNPACK_ROW_LENGTH));
+        tracker.pixelStorei(0x0CF0, 2); // GL_UNPACK_SWAP_BYTES
+        assertEquals(0, tracker.getError());
+        assertEquals(1, tracker.getInteger(0x0CF0), "boolean pixel-store values normalize nonzero to 1");
 
-        // The ledger's sentinel default is itself recordable: a recorded
-        // Integer.MIN_VALUE answers as recorded, not as the initial.
+        // The ledger's sentinel default is itself illegal for every family
+        // pname: refused whole, earlier recorded values stay in place, and
+        // an absent pname still answers GL's initial, not the sentinel.
         tracker.pixelStorei(GL_UNPACK_ROW_LENGTH, Integer.MIN_VALUE);
-        assertEquals(Integer.MIN_VALUE, tracker.getInteger(GL_UNPACK_ROW_LENGTH));
+        assertEquals(GL_INVALID_VALUE, tracker.getError());
+        assertEquals(64, tracker.getInteger(GL_UNPACK_ROW_LENGTH));
         tracker.pixelStorei(GL_PACK_ALIGNMENT, Integer.MIN_VALUE);
-        assertEquals(Integer.MIN_VALUE, tracker.getInteger(GL_PACK_ALIGNMENT));
+        assertEquals(GL_INVALID_VALUE, tracker.getError());
+        assertEquals(8, tracker.getInteger(GL_PACK_ALIGNMENT));
     }
 
     @Test

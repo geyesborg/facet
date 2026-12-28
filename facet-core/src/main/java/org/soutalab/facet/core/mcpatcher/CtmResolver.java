@@ -371,14 +371,42 @@ public final class CtmResolver {
             // unrecognised exactly as the lower-cased form ruled
             // them; the generic name equality below keeps the
             // original lower-casing for a non-ASCII token.
-            if (CtmRule.asciiEqualsIgnoreCase("all", f) || lowerEquals(f, faceName)
-                    || (CtmRule.asciiEqualsIgnoreCase("top", f) && faceName.equals("up"))
-                    || (CtmRule.asciiEqualsIgnoreCase("bottom", f) && faceName.equals("down"))) {
+            // Dispatch on the token length first: only the group
+            // names of that length (all/top, sides, bottom) are
+            // compared, instead of trying every group name on every
+            // token. The generic name equality then folds only when
+            // the token carries an upper-case or non-ASCII character
+            // that could fold into the face name; a token that cannot
+            // fold compares exactly. The exact comparison must not
+            // run first for a foldable token: the token folds while
+            // the queried face name does not, so "NORTH" against
+            // "NORTH" (and the Kelvin/dotted-I spellings against
+            // themselves) ruled false under the lower-cased token
+            // and must stay false.
+            boolean matches = switch (f.length()) {
+                case 3 -> CtmRule.asciiEqualsIgnoreCase("all", f)
+                        || (CtmRule.asciiEqualsIgnoreCase("top", f) && faceName.equals("up"));
+                case 5 -> CtmRule.asciiEqualsIgnoreCase("sides", f) && (faceName.equals("north")
+                        || faceName.equals("south")
+                        || faceName.equals("east") || faceName.equals("west"));
+                case 6 -> CtmRule.asciiEqualsIgnoreCase("bottom", f) && faceName.equals("down");
+                default -> false;
+            };
+            if (!matches) {
+                matches = needsFold(f) ? lowerEquals(f, faceName) : f.equals(faceName);
+            }
+            if (matches) {
                 return true;
             }
-            if (CtmRule.asciiEqualsIgnoreCase("sides", f) && (faceName.equals("north")
-                    || faceName.equals("south")
-                    || faceName.equals("east") || faceName.equals("west"))) {
+        }
+        return false;
+    }
+
+    /** Whether a fold could change this token: upper-case or non-ASCII present. */
+    private static boolean needsFold(String token) {
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || c > 0x7F) {
                 return true;
             }
         }

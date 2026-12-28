@@ -4,6 +4,8 @@ import java.nio.ByteBuffer;
 import org.lwjgl.system.MemoryUtil;
 import org.soutalab.facet.glcompat.DisplayListManager;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
+import org.soutalab.facet.glcompat.states.PixelStoreState;
 import org.soutalab.facet.glcompat.ffp.ShaderManager;
 import org.soutalab.facet.vulkan.BufferStorageRecord;
 import org.soutalab.facet.vulkan.FramebufferAttachmentTable;
@@ -24,6 +26,7 @@ import org.soutalab.facet.vulkan.NativeImageBindings;
 import org.soutalab.facet.vulkan.NativeRasterState;
 import org.soutalab.facet.vulkan.NativeTextureBindings;
 import org.soutalab.facet.vulkan.PixelUnpackState;
+import org.soutalab.facet.vulkan.TextureParameterRecord;
 import org.soutalab.facet.vulkan.VulkanTextureRegistry;
 import org.soutalab.facet.vulkan.lane2.Lane2StateMirror;
 
@@ -51,6 +54,17 @@ final class DirectGlCaptureQueryRouter {
      */
     private static final ThreadLocal<float[]> CLEAR_VALUE_SCRATCH =
             ThreadLocal.withInitial(() -> new float[4]);
+
+    /**
+     * Per-thread refill scratch for the four-component {@code GL_TEXTURE_BORDER_COLOR}
+     * query: the record fills it and the router reads it synchronously into the
+     * caller's buffer before returning, so no array escapes the call.
+     */
+    private static final ThreadLocal<float[]> BORDER_COLOR_SCRATCH =
+            ThreadLocal.withInitial(() -> new float[4]);
+
+    /** The driver's fixed-point integer reporting scale for color components. */
+    private static final double COLOR_SCALE = Integer.MAX_VALUE;
 
     /**
      * {@return the per-thread scratch refilled with the main clear colour} -
@@ -96,6 +110,12 @@ final class DirectGlCaptureQueryRouter {
         if (pname == 0x8E52) { // GL_SAMPLE_MASK_VALUE: per-index word (q-1182)
             return GlsmIndexedRasterState.current().sampleMask(index);
         }
+        if (pname == 0x8A28) { // GL_UNIFORM_BUFFER_BINDING
+            return DirectGlExecutor.EXECUTOR.getIndexedBufferBinding(0x8A11, index);
+        }
+        if (pname == 0x90D6) { // GL_SHADER_STORAGE_BUFFER_BINDING
+            return DirectGlExecutor.EXECUTOR.getIndexedBufferBinding(0x90D2, index);
+        }
         return getInteger(pname);
     }
 
@@ -110,7 +130,7 @@ final class DirectGlCaptureQueryRouter {
         if (entry == null || out == 0L) {
             return false;
         }
-        if (pname != 0x0BA2 && pname != 0x0C10 && getIntegerValue(entry, pname) == Integer.MIN_VALUE) {
+        if (!isVectorIntegerPname(pname) && getIntegerValue(entry, pname) == Integer.MIN_VALUE) {
             return false;
         }
         getInts(entry, pname, out);
@@ -177,18 +197,67 @@ final class DirectGlCaptureQueryRouter {
             int bound = NativeTextureBindings.current().boundTexture(target);
             textureName = bound < 0 ? 0 : bound;
         }
-        int value = textureParameterValue(textureName, paramPname);
-        if (name.endsWith("fv")) {
-            if (paramPname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - four components, GL's initial zero
+        answerTexParameter(name, textureName, paramPname, out);
+    }
+
+    /** The DSA tex-parameter query: the explicit texture name is the record key. */
+    public static void getTextureParameter(String name, int textureName, int paramPname, long out) {
+        if (out == 0L) {
+            return;
+        }
+        answerTexParameter(name, textureName, paramPname, out);
+    }
+
+    private static void answerTexParameter(String name, int textureName, int paramPname, long out) {
+        if (paramPname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - four components
+            float[] border = BORDER_COLOR_SCRATCH.get();
+            VulkanTextureRegistry.captureStore().parameters().borderColor(textureName, border);
+            if (name.endsWith("fv")) {
                 for (int i = 0; i < 4; i++) {
-                    MemoryUtil.memPutFloat(out + (long) i * 4L, 0.0f);
+                    MemoryUtil.memPutFloat(out + (long) i * 4L, border[i]);
                 }
-                return;
+            } else {
+                boolean unsigned = name.endsWith("Iuiv");
+                for (int i = 0; i < 4; i++) {
+                    MemoryUtil.memPutInt(out + (long) i * 4L,
+                            unsigned ? colorToUnsignedInt(border[i]) : colorToInt(border[i]));
+                }
+            }
+            return;
+        }
+        if (name.endsWith("fv")) {
+            float value;
+            if (TextureParameterRecord.isFloatPname(paramPname)) {
+                value = VulkanTextureRegistry.captureStore().parameters().floatValueOr(
+                        textureName, paramPname, TextureParameterRecord.defaultFloatValue(paramPname));
+            } else {
+                value = textureParameterValue(textureName, paramPname);
             }
             MemoryUtil.memPutFloat(out, value);
         } else {
-            MemoryUtil.memPutInt(out, value);
+            MemoryUtil.memPutInt(out, textureParameterValue(textureName, paramPname));
         }
+    }
+
+    /** Color state queried as an integer reports fixed-point components, matching GL's color queries. */
+    private static int colorToInt(float value) {
+        return (int) (value * COLOR_SCALE);
+    }
+
+    private static int roundToInt(float value) {
+        if (Float.isNaN(value)) return 0;
+        final int magnitude = (int) Math.floor(Math.abs(value) + 0.5f);
+        return value < 0.0f ? -magnitude : magnitude;
+    }
+
+    private static int colorToUnsignedInt(float value) {
+        if (!(value > 0.0f)) {
+            return 0;
+        }
+        if (value >= 1.0f) {
+            return 0xFFFFFFFF;
+        }
+        return (int) Math.round(value * (double) 0xFFFFFFFFL);
     }
 
     /** The scalar half of {@link #getInts}; {@link Integer#MIN_VALUE} means "not a tracked scalar pname". */
@@ -254,8 +323,8 @@ final class DirectGlCaptureQueryRouter {
                 return textureBindingOrZero(0x8513);
             case 0x8CA7: // GL_RENDERBUFFER_BINDING
                 return GlsmClientArrayState.current().boundRenderbuffer();
-            case 0x8919: // GL_SAMPLER_BINDING - sampler objects are not modelled
-                return 0;
+            case 0x8919: // GL_SAMPLER_BINDING - the active unit's bound sampler
+                return DirectGlExecutor.EXECUTOR.getInteger(0x8919);
             case 0x8A28: { // GL_UNIFORM_BUFFER_BINDING - the generic binding record
                 int bound = GlsmBufferState.current().bound(0x8A11);
                 return bound < 0 ? 0 : bound;
@@ -270,6 +339,10 @@ final class DirectGlCaptureQueryRouter {
             }
             case 0x8895: // GL_ELEMENT_ARRAY_BUFFER_BINDING - the binding the indexed decode reads
                 return GlsmBufferState.current().bound(0x8893);
+            case 0x90D6: { // GL_SHADER_STORAGE_BUFFER_BINDING - the generic binding record
+                int bound = GlsmBufferState.current().bound(0x90D2);
+                return bound < 0 ? 0 : bound;
+            }
             case 0x88ED: // GL_PIXEL_PACK_BUFFER_BINDING
                 return entry.pixelPackBuffer;
             case 0x88EF: // GL_PIXEL_UNPACK_BUFFER_BINDING
@@ -295,14 +368,21 @@ final class DirectGlCaptureQueryRouter {
                 Lane2ImmediateRecorder vulkan = DirectGlCaptureEntry.vulkanBackend();
                 return vulkan != null ? vulkan.facet$alphaTestFuncGl() : entry.attribAlphaFunc;
             }
-            case 0x0BC2: { // GL_ALPHA_TEST_REF
+            case 0x0BC2: { // GL_ALPHA_TEST_REF - fixed-point like every other integer color/ref query
                 Lane2ImmediateRecorder vulkan = DirectGlCaptureEntry.vulkanBackend();
                 float reference = vulkan != null ? vulkan.facet$alphaTestReference() : entry.attribAlphaReference;
-                return reference >= 0.5f ? 1 : 0;
+                return colorToInt(reference);
             }
             case 0x0B50: return DirectGlCaptureEntry.sharedEnabled(0x0B50) ? 1 : 0; // GL_LIGHTING
             case 0x0B60: return DirectGlCaptureEntry.sharedEnabled(0x0B60) ? 1 : 0; // GL_FOG
             case 0x0B71: return DirectGlCaptureEntry.sharedEnabled(0x0B71) ? 1 : 0; // GL_DEPTH_TEST
+            case 0x0B72: { // GL_DEPTH_WRITEMASK
+                Lane2ImmediateRecorder vulkan = DirectGlCaptureEntry.vulkanBackend();
+                boolean mask = vulkan != null ? vulkan.facet$depthWritesLive()
+                        : DirectGlCaptureEntry.sharedEnabled(DirectGlCaptureEntry.GL_DEPTH_WRITEMASK_CAP);
+                return mask ? 1 : 0;
+            }
+            case 0x0BD0: return 1; // GL_DITHER - matches the boolean query
             case 0x0BC0: return DirectGlCaptureEntry.sharedEnabled(0x0BC0) ? 1 : 0; // GL_ALPHA_TEST
             case 0x0C11: return DirectGlCaptureEntry.sharedEnabled(0x0C11) ? 1 : 0; // GL_SCISSOR_TEST
             // The delivered frame is RGBA8 colour with D24 depth and no stencil. Mods probe these to pick a format or
@@ -329,8 +409,8 @@ final class DirectGlCaptureQueryRouter {
                 // with SAMPLE_BUFFERS/SAMPLES above. If real multisample serving lands, this
                 // answer must rise with it.
                 return 0;
-            case 0x0B40: // GL_POLYGON_MODE - the rasterizer only fills, and glPolygonMode is a recorded no-op
-                return 0x1B02; // GL_FILL
+            case 0x0B40: // GL_POLYGON_MODE - the front face, as GL's scalar query reports it
+                return NativeRasterState.current().polygonModeFront();
             case 0x0C40: // GL_RENDER_MODE - no feedback or selection mode is ever entered
                 return 0x1C00; // GL_RENDER
             case 0x0D50: // GL_SUBPIXEL_BITS - the 8-bit subpixel precision Vulkan rasterization reports
@@ -339,10 +419,10 @@ final class DirectGlCaptureQueryRouter {
                 return 0x1D01;
             case 0x0B52: // GL_LIGHT_MODEL_TWO_SIDE - the shader lights one side of every face
                 return 0;
-            case 0x0C01: // GL_DRAW_BUFFER - the window's back buffer, or the colour attachment when a framebuffer is bound
-                return FramebufferBindings.current().drawFramebuffer() == 0 ? 0x0405 : 0x8CE0;
-            case 0x0C02: // GL_READ_BUFFER
-                return FramebufferBindings.current().readFramebuffer() == 0 ? 0x0405 : 0x8CE0;
+            case 0x0C01: // GL_DRAW_BUFFER - the draw target's current selection
+                return DirectGlExecutor.EXECUTOR.getInteger(0x0C01);
+            case 0x0C02: // GL_READ_BUFFER - the read target's current selection
+                return DirectGlExecutor.EXECUTOR.getInteger(0x0C02);
             case 0x0BA0: // GL_MATRIX_MODE - the stack glMatrixMode selected, as GL reports it
                 return Lane2StateMirror.current().matrixMode();
             case 0x0B74: { // GL_DEPTH_FUNC
@@ -352,20 +432,12 @@ final class DirectGlCaptureQueryRouter {
                 Lane2ImmediateRecorder vulkan = DirectGlCaptureEntry.vulkanBackend();
                 return vulkan != null ? vulkan.facet$depthFuncGl() : entry.attribDepthFunc;
             }
-            case 0x0D05: // GL_PACK_ALIGNMENT - the recorded value, read the same way as its unpack twin below
-                return GlsmBufferState.current().pixelStore(0x0D05);
-            case 0x0CF5: // GL_UNPACK_ALIGNMENT - the recorded value the upload conversion reads rows with
-                return GlsmBufferState.current().unpackAlignment();
-            case 0x0CF2: // GL_UNPACK_ROW_LENGTH
-                return GlsmBufferState.current().unpackRowLength();
-            case 0x0CF3: // GL_UNPACK_SKIP_ROWS - the same pnames the pixelStore setter uses
-                return GlsmBufferState.current().unpackSkipRows();
-            case 0x0CF4: // GL_UNPACK_SKIP_PIXELS
-                return GlsmBufferState.current().unpackSkipPixels();
-            case 0x0D02: // GL_PACK_ROW_LENGTH - the readback paths write tightly packed rows
-            case 0x0D03: // GL_PACK_SKIP_ROWS
-            case 0x0D04: // GL_PACK_SKIP_PIXELS
-                return 0;
+            case 0x0CF0, 0x0CF1, 0x0CF2, 0x0CF3, 0x0CF4, 0x0CF5,
+                 0x806B, 0x806C, 0x806D, 0x806E,
+                 0x0D00, 0x0D01, 0x0D02, 0x0D03, 0x0D04, 0x0D05:
+                // The full PACK_* / UNPACK_* family answered from the one pixel-store record
+                // the GLSM, capture and raw hint routes all write.
+                return GlsmBufferState.current().pixelStore(pname);
             case 0x0B65: // GL_FOG_MODE
                 return ImmediateFogState.current().glMode();
             case 0x0D3B: // GL_MAX_CLIENT_ATTRIB_STACK_DEPTH - the bounded stack the push/pop routes use
@@ -441,6 +513,9 @@ final class DirectGlCaptureQueryRouter {
             case 0x90DB: // GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS
                 return GlComputeLimits.answer(pname, 0);
             default:
+                if (GLStateManager.isEnableCap(pname)) {
+                    return DirectGlCaptureEntry.sharedEnabled(pname) ? 1 : 0;
+                }
                 return Integer.MIN_VALUE;
         }
     }
@@ -449,6 +524,15 @@ final class DirectGlCaptureQueryRouter {
     private static int textureBindingOrZero(int target) {
         int bound = NativeTextureBindings.current().boundTexture(target);
         return bound < 0 ? 0 : bound;
+    }
+
+    /** Whether {@link #getInts} answers {@code pname} as a vector without a scalar slot. */
+    private static boolean isVectorIntegerPname(int pname) {
+        return switch (pname) {
+            case 0x0BA2, 0x0C10, 0x0C23, 0x0B40, 0x0D3A,
+                 0x0B12, 0x846D, 0x0B22, 0x846E, 0x0B70, 0x8005, 0x0C22 -> true;
+            default -> false;
+        };
     }
 
     static void getInts(DirectGlCaptureEntry entry, int pname, long out) {
@@ -481,6 +565,36 @@ final class DirectGlCaptureQueryRouter {
                 MemoryUtil.memPutInt(out + 8, NativeRasterState.current().scissorWidth());
                 MemoryUtil.memPutInt(out + 12, NativeRasterState.current().scissorHeight());
                 return;
+            case 0x0B40: // GL_POLYGON_MODE - both faces, as GL reports the two-component vector
+                MemoryUtil.memPutInt(out, NativeRasterState.current().polygonModeFront());
+                MemoryUtil.memPutInt(out + 4, NativeRasterState.current().polygonModeBack());
+                return;
+            case 0x0B22: // GL_LINE_WIDTH_RANGE
+            case 0x846E: // GL_ALIASED_LINE_WIDTH_RANGE
+                MemoryUtil.memPutInt(out, roundToInt(lineWidthRangeMin()));
+                MemoryUtil.memPutInt(out + 4, roundToInt(lineWidthRangeMax()));
+                return;
+            case 0x0B12: // GL_POINT_SIZE_RANGE
+            case 0x846D: // GL_ALIASED_POINT_SIZE_RANGE
+                MemoryUtil.memPutInt(out, roundToInt(pointSizeRangeMin()));
+                MemoryUtil.memPutInt(out + 4, roundToInt(pointSizeRangeMax()));
+                return;
+            case 0x0B70: // GL_DEPTH_RANGE - the tracked near/far pair
+                MemoryUtil.memPutInt(out, roundToInt((float) GLStateManager.ctx().viewportState.depthRangeNear));
+                MemoryUtil.memPutInt(out + 4, roundToInt((float) GLStateManager.ctx().viewportState.depthRangeFar));
+                return;
+            case 0x8005: { // GL_BLEND_COLOR - four fixed-point channels
+                MemoryUtil.memPutInt(out, colorToInt(GLStateManager.ctx().blendState.getBlendColorR()));
+                MemoryUtil.memPutInt(out + 4, colorToInt(GLStateManager.ctx().blendState.getBlendColorG()));
+                MemoryUtil.memPutInt(out + 8, colorToInt(GLStateManager.ctx().blendState.getBlendColorB()));
+                MemoryUtil.memPutInt(out + 12, colorToInt(GLStateManager.ctx().blendState.getBlendColorA()));
+                return;
+            }
+            case 0x0C22: { // GL_COLOR_CLEAR_VALUE - four fixed-point channels
+                float[] clear = facet$mainClearValueScratch();
+                for (int i = 0; i < 4; i++) MemoryUtil.memPutInt(out + (long) i * 4L, colorToInt(clear[i]));
+                return;
+            }
             case 0x8872: // GL_MAX_TEXTURE_IMAGE_UNITS
                 value = DirectGlCaptureEntry.TEXTURE_UNITS_PER_STAGE;
                 break;
@@ -540,6 +654,10 @@ final class DirectGlCaptureQueryRouter {
         if (out == 0L) {
             return;
         }
+        if (PixelStoreState.isKnownPname(pname)) {
+            putFloatOrDouble(out, 0, GlsmBufferState.current().pixelStore(pname), asDouble);
+            return;
+        }
         NativeRasterState raster = NativeRasterState.current();
         switch (pname) {
             case 0x8038: { // GL_POLYGON_OFFSET_FACTOR
@@ -594,13 +712,13 @@ final class DirectGlCaptureQueryRouter {
             }
             case 0x0BC1: { // GL_ALPHA_TEST_FUNC, as a float as glGetFloatv reports enums
                 Lane2ImmediateRecorder vulkan = DirectGlCaptureEntry.vulkanBackend();
-                float func = vulkan != null ? vulkan.facet$alphaTestFuncGl() : (float) 0x0207;
+                float func = vulkan != null ? vulkan.facet$alphaTestFuncGl() : entry.attribAlphaFunc;
                 putFloatOrDouble(out, 0, func, asDouble);
                 return;
             }
             case 0x0BC2: { // GL_ALPHA_TEST_REF
                 Lane2ImmediateRecorder vulkan = DirectGlCaptureEntry.vulkanBackend();
-                float reference = vulkan != null ? vulkan.facet$alphaTestReference() : 0.0f;
+                float reference = vulkan != null ? vulkan.facet$alphaTestReference() : entry.attribAlphaReference;
                 putFloatOrDouble(out, 0, reference, asDouble);
                 return;
             }
@@ -680,7 +798,7 @@ final class DirectGlCaptureQueryRouter {
                 putFloatOrDouble(out, 0, 1.0f, asDouble);
                 return;
             case 0x0B22: // GL_LINE_WIDTH_RANGE - two values, not the point size
-                putFloatOrDouble(out, 0, 1.0f, asDouble);
+                putFloatOrDouble(out, 0, lineWidthRangeMin(), asDouble);
                 putFloatOrDouble(out, 1, lineWidthRangeMax(), asDouble);
                 return;
             case 0x0D3A: { // GL_MAX_VIEWPORT_DIMS - the float spelling of the int answer
@@ -698,7 +816,7 @@ final class DirectGlCaptureQueryRouter {
                 putFloatOrDouble(out, 2, 0.0f, asDouble);
                 return;
             case 0x846E: // GL_ALIASED_LINE_WIDTH_RANGE - the device's range, not the width currently set
-                putFloatOrDouble(out, 0, 1.0f, asDouble);
+                putFloatOrDouble(out, 0, lineWidthRangeMin(), asDouble);
                 putFloatOrDouble(out, 1, lineWidthRangeMax(), asDouble);
                 return;
             case 0x0B02: { // GL_CURRENT_NORMAL - the FFP owner's current normal (glNormal's only seat)
@@ -797,10 +915,14 @@ final class DirectGlCaptureQueryRouter {
         }
     }
 
-    /** {@return the max of the line-width range the queries answer}: the device's limit, or 1.0 before a backend exists. */
+    /** {@return the effective minimum of the published line-width range, matching GLSM and the state tracker. */
+    private static float lineWidthRangeMin() {
+        return org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMin();
+    }
+
+    /** {@return the effective maximum of the published line-width range, matching GLSM and the state tracker. */
     private static float lineWidthRangeMax() {
-        Lane2ImmediateRecorder vulkan = DirectGlCaptureEntry.vulkanBackend();
-        return vulkan != null ? vulkan.facet$lineWidthRangeMax() : 1.0f;
+        return org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMax();
     }
 
     /** {@return the min of the point-size range the queries answer}: the device's effective range, or 1.0 before a backend exists. */
@@ -836,6 +958,10 @@ final class DirectGlCaptureQueryRouter {
 
     static void routeBooleans(DirectGlCaptureEntry entry, int pname, long out) {
         if (out == 0L) {
+            return;
+        }
+        if (PixelStoreState.isKnownPname(pname)) {
+            MemoryUtil.memPutByte(out, (byte) (GlsmBufferState.current().pixelStore(pname) != 0 ? 1 : 0));
             return;
         }
         // The query used to write a single false byte and nothing else, whatever was asked. Callers that save and restore
@@ -899,6 +1025,11 @@ final class DirectGlCaptureQueryRouter {
                 MemoryUtil.memPutByte(out, (byte) (DirectGlCaptureEntry.sharedEnabled(0x0DE1) ? 1 : 0));
                 return;
             default:
+                if (GLStateManager.isEnableCap(pname)) {
+                    MemoryUtil.memPutByte(out,
+                            (byte) (DirectGlCaptureEntry.sharedEnabled(pname) ? 1 : 0));
+                    return;
+                }
                 // A query this provider has no record for: the spec says the value is undefined, and writing false over
                 // the caller's whole destination would destroy whatever it had laid out next. One byte stays, as before.
                 MemoryUtil.memPutByte(out, (byte) 0);

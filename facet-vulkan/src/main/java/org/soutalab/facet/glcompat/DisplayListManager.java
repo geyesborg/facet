@@ -290,6 +290,18 @@ public final class DisplayListManager {
         currentRecorder.recordDisable(cap);
     }
 
+    public static void recordEnablei(int cap, int index) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordEnablei(cap, index);
+    }
+
+    public static void recordDisablei(int cap, int index) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordDisablei(cap, index);
+    }
+
     // Clear commands sit between draws in list order: they clear the buffer (or set the value a
     // later clear uses), so a merged draw range must not move across them and replay either before
     // or after the clear in the wrong order.
@@ -345,6 +357,12 @@ public final class DisplayListManager {
         currentRecorder.recordColorMask(r, g, b, a);
     }
 
+    public static void recordColorMaski(int index, boolean r, boolean g, boolean b, boolean a) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordColorMaski(index, r, g, b, a);
+    }
+
     public static void recordDepthMask(boolean flag) {
         if (currentRecorder == null) return;
         drawBarrier();
@@ -367,6 +385,12 @@ public final class DisplayListManager {
         if (currentRecorder == null) return;
         drawBarrier();
         currentRecorder.recordBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+    }
+
+    public static void recordBlendFuncSeparatei(int buf, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordBlendFuncSeparatei(buf, srcRgb, dstRgb, srcAlpha, dstAlpha);
     }
 
     public static void recordBlendEquation(int modeRgb, int modeAlpha) {
@@ -447,6 +471,46 @@ public final class DisplayListManager {
         // The pending delta must be flushed before the pop is recorded.
         flushMatrix();
         currentRecorder.recordPopMatrix();
+    }
+
+    /**
+     * Records a refused glOrtho as the raw ORTHO command (valid calls bake
+     * into the relative transform instead), so replay re-enters the GLSM
+     * guard and records GL_INVALID_VALUE there. The pending delta flushes
+     * first, keeping list order.
+     */
+    public static void recordOrtho(double left, double right, double bottom, double top,
+                                   double zNear, double zFar) {
+        if (currentRecorder == null) return;
+        flushMatrix();
+        currentRecorder.recordOrtho(left, right, bottom, top, zNear, zFar);
+    }
+
+    /**
+     * Records a refused glTranslate as the raw TRANSLATE command (valid
+     * calls bake into the relative transform instead), so replay
+     * re-enters the GLSM guard and refuses again. The pending delta
+     * flushes first, keeping list order.
+     */
+    public static void recordTranslate(double x, double y, double z) {
+        if (currentRecorder == null) return;
+        flushMatrix();
+        currentRecorder.recordTranslate(x, y, z);
+    }
+
+    /** The glScale twin of {@link #recordTranslate}. */
+    public static void recordScale(double x, double y, double z) {
+        if (currentRecorder == null) return;
+        flushMatrix();
+        currentRecorder.recordScale(x, y, z);
+    }
+
+    /** The glFrustum twin of {@link #recordOrtho}. */
+    public static void recordFrustum(double left, double right, double bottom, double top,
+                                     double zNear, double zFar) {
+        if (currentRecorder == null) return;
+        flushMatrix();
+        currentRecorder.recordFrustum(left, right, bottom, top, zNear, zFar);
     }
 
     public static void recordViewport(int x, int y, int width, int height) {
@@ -725,6 +789,54 @@ public final class DisplayListManager {
         if (currentRecorder == null) return;
         drawBarrier();
         currentRecorder.recordMaterial(face, pname, params);
+    }
+
+    public static void recordTexEnvi(int target, int pname, int param) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexEnvi(target, pname, param);
+    }
+
+    public static void recordTexEnvf(int target, int pname, float param) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexEnvf(target, pname, param);
+    }
+
+    public static void recordTexEnv(int target, int pname, java.nio.FloatBuffer params) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexEnv(target, pname, params);
+    }
+
+    public static void recordTexEnv(int target, int pname, java.nio.IntBuffer params) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexEnv(target, pname, params);
+    }
+
+    public static void recordTexGeni(int coord, int pname, int param) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexGeni(coord, pname, param);
+    }
+
+    public static void recordTexGen(int coord, int pname, java.nio.FloatBuffer params) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexGen(coord, pname, params);
+    }
+
+    public static void recordTexGen(int coord, int pname, java.nio.DoubleBuffer params) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexGen(coord, pname, params);
+    }
+
+    public static void recordTexGen(int coord, int pname, java.nio.IntBuffer params) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordTexGen(coord, pname, params);
     }
 
     public static void recordClipPlane(int plane, double a, double b, double c, double d) {

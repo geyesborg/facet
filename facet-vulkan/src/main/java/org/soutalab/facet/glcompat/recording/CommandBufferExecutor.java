@@ -37,8 +37,10 @@ import org.soutalab.facet.glcompat.GLSMLighting;
 import org.soutalab.facet.glcompat.GLSMMatrices;
 import org.soutalab.facet.glcompat.GLSMPrograms;
 import org.soutalab.facet.glcompat.GLSMRasterizer;
+import org.soutalab.facet.glcompat.GLSMTexEnvGen;
 import org.soutalab.facet.glcompat.GLSMTextures;
 import org.soutalab.facet.glcompat.GLSMVertexInput;
+import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
 import org.soutalab.facet.glcompat.ffp.FfpExtendedAttribs;
 
 /**
@@ -91,6 +93,22 @@ public final class CommandBufferExecutor {
                 case GLCommand.DISABLE -> {
                     GLSMEnable.glDisable(memGetInt(ptr));
                     ptr += 4;
+                }
+                case GLCommand.ENABLE_I -> {
+                    final int cap = memGetInt(ptr);
+                    final int index = memGetInt(ptr + 4);
+                    ptr += 8;
+                    // The production capture route owns the indexed enable's seats (executor,
+                    // flat enable record and scalar index-0 mirrors), so replay and a direct
+                    // call leave identical state; GLSMEnable's own recording path still
+                    // executes the executor write.
+                    DirectGlCaptureEntry.setCapabilityIndexed(cap, index, true);
+                }
+                case GLCommand.DISABLE_I -> {
+                    final int cap = memGetInt(ptr);
+                    final int index = memGetInt(ptr + 4);
+                    ptr += 8;
+                    DirectGlCaptureEntry.setCapabilityIndexed(cap, index, false);
                 }
                 case GLCommand.CLEAR -> {
                     GLSMFramebuffer.glClear(memGetInt(ptr));
@@ -261,6 +279,17 @@ public final class CommandBufferExecutor {
                         GLSMBlend.glBlendEquationSeparate(modeRgb, modeAlpha);
                     }
                 }
+                case GLCommand.BLEND_FUNC_SEPARATE_I -> {
+                    final int buf = memGetInt(ptr);
+                    final int srcRgb = memGetInt(ptr + 4);
+                    final int dstRgb = memGetInt(ptr + 8);
+                    final int srcAlpha = memGetInt(ptr + 12);
+                    final int dstAlpha = memGetInt(ptr + 16);
+                    ptr += 20;
+                    // Same production route as the raw/transformed indexed setter: buffer 0
+                    // also mirrors the Lane 2 ledgers, buffers above 0 stay per-buffer.
+                    DirectGlCaptureEntry.blendFuncSeparateIndexed(buf, srcRgb, dstRgb, srcAlpha, dstAlpha);
+                }
                 case GLCommand.PIXEL_STORE_I -> {
                     final int pname = memGetInt(ptr);
                     final int param = memGetInt(ptr + 4);
@@ -279,7 +308,7 @@ public final class CommandBufferExecutor {
                     final int modeRgb = memGetInt(ptr + 4);
                     final int modeAlpha = memGetInt(ptr + 8);
                     ptr += 12;
-                    GLSMBlend.glBlendEquationSeparatei(buf, modeRgb, modeAlpha);
+                    DirectGlCaptureEntry.blendEquationIndexed(buf, modeRgb, modeAlpha);
                 }
                 case GLCommand.COLOR_MASK -> {
                     final boolean r = memGetInt(ptr) != 0;
@@ -288,6 +317,15 @@ public final class CommandBufferExecutor {
                     final boolean a = memGetInt(ptr + 12) != 0;
                     ptr += 16;
                     GLSMBlend.glColorMask(r, g, b, a);
+                }
+                case GLCommand.COLOR_MASK_I -> {
+                    final int index = memGetInt(ptr);
+                    final boolean r = memGetInt(ptr + 4) != 0;
+                    final boolean g = memGetInt(ptr + 8) != 0;
+                    final boolean b = memGetInt(ptr + 12) != 0;
+                    final boolean a = memGetInt(ptr + 16) != 0;
+                    ptr += 20;
+                    DirectGlCaptureEntry.colorMaskIndexed(index, r, g, b, a);
                 }
                 case GLCommand.STENCIL_FUNC_SEPARATE -> {
                     final int face = memGetInt(ptr);
@@ -661,6 +699,93 @@ public final class CommandBufferExecutor {
                     GLSMLighting.glMaterial(face, pname, PARAMS_BUFFER);
                 }
 
+                case GLCommand.TEXENV_I -> {
+                    final int target = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int param = memGetInt(ptr + 8);
+                    ptr += 12;
+                    GLSMTexEnvGen.glTexEnvi(target, pname, param);
+                }
+                case GLCommand.TEXENV_F -> {
+                    final int target = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final float param = memGetFloat(ptr + 8);
+                    ptr += 12;
+                    GLSMTexEnvGen.glTexEnvf(target, pname, param);
+                }
+                case GLCommand.TEXENV_FV -> {
+                    final int target = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int count = memGetInt(ptr + 8);
+                    ptr += 12;
+                    PARAMS_BUFFER.clear();
+                    for (int i = 0; i < count; i++) {
+                        PARAMS_BUFFER.put(memGetFloat(ptr));
+                        ptr += 4;
+                    }
+                    PARAMS_BUFFER.flip();
+                    GLSMTexEnvGen.glTexEnv(target, pname, PARAMS_BUFFER);
+                }
+                case GLCommand.TEXENV_IV -> {
+                    final int target = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int count = memGetInt(ptr + 8);
+                    ptr += 12;
+                    DRAW_BUFFERS_BUFFER.clear();
+                    for (int i = 0; i < count; i++) {
+                        DRAW_BUFFERS_BUFFER.put(memGetInt(ptr));
+                        ptr += 4;
+                    }
+                    DRAW_BUFFERS_BUFFER.flip();
+                    GLSMTexEnvGen.glTexEnv(target, pname, DRAW_BUFFERS_BUFFER);
+                }
+                case GLCommand.TEXGEN_I -> {
+                    final int coord = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int param = memGetInt(ptr + 8);
+                    ptr += 12;
+                    GLSMTexEnvGen.glTexGeni(coord, pname, param);
+                }
+                case GLCommand.TEXGEN_FV -> {
+                    final int coord = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int count = memGetInt(ptr + 8);
+                    ptr += 12;
+                    PARAMS_BUFFER.clear();
+                    for (int i = 0; i < count; i++) {
+                        PARAMS_BUFFER.put(memGetFloat(ptr));
+                        ptr += 4;
+                    }
+                    PARAMS_BUFFER.flip();
+                    GLSMTexEnvGen.glTexGen(coord, pname, PARAMS_BUFFER);
+                }
+                case GLCommand.TEXGEN_DV -> {
+                    final int coord = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int count = memGetInt(ptr + 8);
+                    ptr += 12;
+                    PARAMS_DOUBLE_BUFFER.clear();
+                    for (int i = 0; i < count; i++) {
+                        PARAMS_DOUBLE_BUFFER.put(memGetDouble(ptr));
+                        ptr += 8;
+                    }
+                    PARAMS_DOUBLE_BUFFER.flip();
+                    GLSMTexEnvGen.glTexGen(coord, pname, PARAMS_DOUBLE_BUFFER);
+                }
+                case GLCommand.TEXGEN_IV -> {
+                    final int coord = memGetInt(ptr);
+                    final int pname = memGetInt(ptr + 4);
+                    final int count = memGetInt(ptr + 8);
+                    ptr += 12;
+                    DRAW_BUFFERS_BUFFER.clear();
+                    for (int i = 0; i < count; i++) {
+                        DRAW_BUFFERS_BUFFER.put(memGetInt(ptr));
+                        ptr += 4;
+                    }
+                    DRAW_BUFFERS_BUFFER.flip();
+                    GLSMTexEnvGen.glTexGen(coord, pname, DRAW_BUFFERS_BUFFER);
+                }
+
                 case GLCommand.CLIP_PLANE -> {
                     final int plane = memGetInt(ptr);
                     final double a = memGetDouble(ptr + 4);
@@ -722,7 +847,7 @@ public final class CommandBufferExecutor {
                     ptr += 4;
                 }
                 case GLCommand.DRAW_BUFFERS -> {
-                    final int count = memGetInt(ptr);
+                    final int count = Math.max(0, Math.min(memGetInt(ptr), MAX_DRAW_BUFFERS));
                     ptr += 4;
                     DRAW_BUFFERS_BUFFER.clear();
                     for (int i = 0; i < count; i++) {

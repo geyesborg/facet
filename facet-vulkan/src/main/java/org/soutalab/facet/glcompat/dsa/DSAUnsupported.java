@@ -94,8 +94,10 @@ public class DSAUnsupported implements DSAAccess {
 
     @Override
     public void drawBuffers(int framebuffer, IntBuffer buffers) {
-        GLSMFramebuffer.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer);
-        EXECUTOR.drawBuffers(buffers);
+        // Through the named GLSM seat: binding first would move the
+        // bound framebuffer even when the list is refused, and the
+        // executor route records no refusal error.
+        GLSMFramebuffer.glNamedFramebufferDrawBuffers(framebuffer, buffers);
     }
 
     @Override

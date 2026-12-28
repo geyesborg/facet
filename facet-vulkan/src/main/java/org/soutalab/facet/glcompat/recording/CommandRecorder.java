@@ -14,6 +14,7 @@ import org.soutalab.facet.glcompat.recording.commands.IndexedDrawBatchBuilder;
 import org.soutalab.facet.glcompat.recording.commands.IndexedDrawCapture;
 import org.joml.Matrix4f;
 
+import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 
@@ -72,6 +73,14 @@ public final class CommandRecorder {
         track(() -> buffer.writeDisable(cap));
     }
 
+    public void recordEnablei(int cap, int index) {
+        track(() -> buffer.writeEnablei(cap, index));
+    }
+
+    public void recordDisablei(int cap, int index) {
+        track(() -> buffer.writeDisablei(cap, index));
+    }
+
     public void recordClear(int mask) {
         track(() -> buffer.writeClear(mask));
     }
@@ -104,6 +113,10 @@ public final class CommandRecorder {
         track(() -> buffer.writeColorMask(r, g, b, a));
     }
 
+    public void recordColorMaski(int index, boolean r, boolean g, boolean b, boolean a) {
+        track(() -> buffer.writeColorMaski(index, r, g, b, a));
+    }
+
     public void recordDepthMask(boolean flag) {
         track(() -> buffer.writeDepthMask(flag));
     }
@@ -118,6 +131,10 @@ public final class CommandRecorder {
 
     public void recordBlendFunc(int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
         track(() -> buffer.writeBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha));
+    }
+
+    public void recordBlendFuncSeparatei(int buf, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        track(() -> buffer.writeBlendFuncSeparatei(buf, srcRgb, dstRgb, srcAlpha, dstAlpha));
     }
 
     public void recordBlendEquationSeparatei(int buf, int modeRgb, int modeAlpha) {
@@ -182,6 +199,14 @@ public final class CommandRecorder {
 
     public void recordLoadMatrix(Matrix4f matrix) {
         track(() -> buffer.writeLoadMatrix(matrix));
+    }
+
+    public void recordTranslate(double x, double y, double z) {
+        track(() -> buffer.writeTranslate(x, y, z));
+    }
+
+    public void recordScale(double x, double y, double z) {
+        track(() -> buffer.writeScale(x, y, z));
     }
 
     public void recordOrtho(double left, double right, double bottom, double top, double zNear, double zFar) {
@@ -351,6 +376,38 @@ public final class CommandRecorder {
 
     public void recordMaterial(int face, int pname, FloatBuffer params) {
         track(() -> buffer.writeMaterial(face, pname, params));
+    }
+
+    public void recordTexEnvi(int target, int pname, int param) {
+        track(() -> buffer.writeTexEnvi(target, pname, param));
+    }
+
+    public void recordTexEnvf(int target, int pname, float param) {
+        track(() -> buffer.writeTexEnvf(target, pname, param));
+    }
+
+    public void recordTexEnv(int target, int pname, FloatBuffer params) {
+        track(() -> buffer.writeTexEnv(target, pname, params));
+    }
+
+    public void recordTexEnv(int target, int pname, IntBuffer params) {
+        track(() -> buffer.writeTexEnv(target, pname, params));
+    }
+
+    public void recordTexGeni(int coord, int pname, int param) {
+        track(() -> buffer.writeTexGeni(coord, pname, param));
+    }
+
+    public void recordTexGen(int coord, int pname, FloatBuffer params) {
+        track(() -> buffer.writeTexGen(coord, pname, params));
+    }
+
+    public void recordTexGen(int coord, int pname, DoubleBuffer params) {
+        track(() -> buffer.writeTexGen(coord, pname, params));
+    }
+
+    public void recordTexGen(int coord, int pname, IntBuffer params) {
+        track(() -> buffer.writeTexGen(coord, pname, params));
     }
 
     public void recordClipPlane(int plane, double a, double b, double c, double d) {

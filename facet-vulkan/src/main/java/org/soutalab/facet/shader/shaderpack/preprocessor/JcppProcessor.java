@@ -9,22 +9,8 @@ import org.anarres.cpp.StringLexerSource;
 import org.anarres.cpp.Token;
 
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 public class JcppProcessor {
-	// The three directive-marker rewrites in markVersionAndExtensionDirectives,
-	// compiled once instead of on every GLSL source preprocessed (one set of
-	// compiles per cache-miss shader source in a pack load). Pattern is
-	// immutable and each call takes its own Matcher, so nothing here has to
-	// stay in sync with another system; the regex texts and replacements are
-	// exactly the inline replaceAll calls they replace.
-	private static final Pattern SPACED_DIRECTIVE_PATTERN = Pattern.compile(
-			"(?m)^([ \\t]*)#[ \\t]+(version|extension)(?=[ \\t]|$)");
-	private static final Pattern VERSION_DIRECTIVE_PATTERN = Pattern.compile(
-			"#version(?=[ \\t\\r\\n\\f\\u000B]|/[*]|//|$)");
-	private static final Pattern EXTENSION_DIRECTIVE_PATTERN = Pattern.compile(
-			"#extension(?=[ \\t\\r\\n\\f\\u000B]|/[*]|//|$)");
-
 	/**
 	 * Preprocesses a GLSL source identified by the content hash of the file and every file it includes.
 	 *
@@ -51,19 +37,18 @@ public class JcppProcessor {
 	 * Normalises spaced {@code # version} / {@code # extension} spellings and
 	 * rewrites glued {@code #version} / {@code #extension} directives to the
 	 * {@code #warning} markers jcpp reports back for hoisting, in that order.
-	 * Package-private for the contract test; the patterns above are the exact
-	 * texts the inline {@code replaceAll} calls compiled per source before.
+	 * Package-private for the contract test.
 	 */
 	static String markVersionAndExtensionDirectives(String source) {
-		// Each scan below only runs when the literal its pattern cannot
-		// match without is present: the spaced pattern needs the word
-		// "version" or "extension", the glued patterns need "#version"
+		// Each scan below only runs when the literal it cannot match
+		// without is present: the spaced pattern needs the word
+		// "version" or "extension", the glued splices need "#version"
 		// and "#extension" respectively. The guards are exact necessary
 		// conditions, checked in the original order on the updated
 		// source, so a spaced directive normalised by the first scan is
 		// still seen by the glued guard after it. A source with no
-		// extension directive (the common case) skips that full-source
-		// regex scan, and one with neither word skips all three.
+		// extension directive (the common case) skips that splice, and
+		// one with neither word skips all three scans.
 		// Whitespace between '#' and the directive name is legal GLSL
 		// preprocessor spelling ("# version 330") and jcpp accepts it
 		// for the directives it knows, but the marker rewrite below
@@ -74,7 +59,7 @@ public class JcppProcessor {
 		// the word boundary keeps "# versionX" refused, and hoisting,
 		// inactive-branch and comment behaviour stay as they were.
 		if (source.contains("version") || source.contains("extension")) {
-			source = SPACED_DIRECTIVE_PATTERN.matcher(source).replaceAll("$1#$2");
+			source = normalizeSpacedDirectives(source);
 		}
 		// The glued rewrite needs the same word boundary the spaced
 		// normalisation above has: a plain prefix replace turned a
@@ -86,14 +71,155 @@ public class JcppProcessor {
 		// end of the source is rewritten; a longer name reaches jcpp
 		// raw and is refused as unknown, like the spaced form.
 		if (source.contains("#version")) {
-			source = VERSION_DIRECTIVE_PATTERN.matcher(source)
-					.replaceAll(GlslCollectingListener.VERSION_MARKER);
+			source = markGluedDirective(source, "#version",
+					GlslCollectingListener.VERSION_MARKER);
 		}
 		if (source.contains("#extension")) {
-			source = EXTENSION_DIRECTIVE_PATTERN.matcher(source)
-					.replaceAll(GlslCollectingListener.EXTENSION_MARKER);
+			source = markGluedDirective(source, "#extension",
+					GlslCollectingListener.EXTENSION_MARKER);
 		}
 		return source;
+	}
+
+	// One indexOf splice instead of the full-source regex replaceAll scan
+	// the spaced normalisation used to run on every source mentioning
+	// version or extension (nearly every shader, glued #version
+	// included): jumping straight to each '#' and checking exactly the
+	// old pattern's parts gives exactly its ruling. A '#' qualifies only
+	// at a line start (source start or after a line terminator, with
+	// only spaces/tabs before it on the line), followed by spaces/tabs,
+	// then version or extension, then a space/tab, a line terminator
+	// or the end of the source - so "# versionX", a mid-line
+	// "# version", a form feed or non-breaking space in any of those
+	// slots, and a longer name all stay verbatim, as they did. Only the
+	// spaces/tabs between '#' and the name are removed; the leading
+	// whitespace is kept, occurrences are consumed left to right
+	// without rescanning, and a source with no qualifying occurrence
+	// is returned unchanged.
+	private static String normalizeSpacedDirectives(String source) {
+		StringBuilder out = null;
+		int copied = 0;
+		int from = 0;
+		while (true) {
+			int at = source.indexOf('#', from);
+			if (at < 0) {
+				break;
+			}
+			int name = at + 1;
+			while (name < source.length()
+					&& (source.charAt(name) == ' ' || source.charAt(name) == '\t')) {
+				name++;
+			}
+			int nameLength = 0;
+			if (name > at + 1) {
+				if (source.startsWith("version", name)) {
+					nameLength = 7;
+				} else if (source.startsWith("extension", name)) {
+					nameLength = 9;
+				}
+			}
+			int after = name + nameLength;
+			if (nameLength > 0 && isSpacedDirectiveBoundary(source, after)
+					&& isAtLineStart(source, at)) {
+				if (out == null) {
+					out = new StringBuilder(source.length());
+				}
+				out.append(source, copied, at + 1)
+						.append(source, name, after);
+				copied = after;
+				from = after;
+			} else {
+				from = at + 1;
+			}
+		}
+		if (out == null) {
+			return source;
+		}
+		return out.append(source, copied, source.length()).toString();
+	}
+
+	private static boolean isAtLineStart(String source, int at) {
+		int i = at - 1;
+		while (i >= 0 && (source.charAt(i) == ' ' || source.charAt(i) == '\t')) {
+			i--;
+		}
+		return i < 0 || isLineTerminator(source.charAt(i));
+	}
+
+	private static boolean isSpacedDirectiveBoundary(String source, int after) {
+		if (after >= source.length()) {
+			return true;
+		}
+		char next = source.charAt(after);
+		return next == ' ' || next == '\t' || isLineTerminator(next);
+	}
+
+	private static boolean isLineTerminator(char c) {
+		return c == '\n' || c == '\r' || c == '\u0085'
+				|| c == '\u2028' || c == '\u2029';
+	}
+
+	// One indexOf splice instead of a full-source regex replaceAll scan
+	// per glued directive: the old patterns were the literal directive
+	// name plus a following-character lookahead, so jumping straight to
+	// each literal occurrence and checking the character after it gives
+	// exactly the old ruling. A name qualifies only when followed by
+	// space, tab, CR, LF, form feed or vertical tab, by a comment opener
+	// (/* or //), or by the end of the source - including the regex $
+	// case of a lone final line terminator (NEL, LS or PS) after the
+	// name. A longer name (#versionX, #version330, a non-breaking space
+	// after the name) does not qualify and stays verbatim; occurrences
+	// are consumed left to right without rescanning the marker, as
+	// replaceAll did, and a source with no qualifying occurrence is
+	// returned unchanged. Neither marker contains $ or a backslash, so
+	// the old replacement-text interpretation never applied.
+	private static String markGluedDirective(String source, String directive, String marker) {
+		StringBuilder out = null;
+		int copied = 0;
+		int from = 0;
+		while (true) {
+			int at = source.indexOf(directive, from);
+			if (at < 0) {
+				break;
+			}
+			int after = at + directive.length();
+			if (isGluedDirectiveBoundary(source, after)) {
+				if (out == null) {
+					out = new StringBuilder(source.length() + 32);
+				}
+				out.append(source, copied, at).append(marker);
+				copied = after;
+				from = after;
+			} else {
+				from = at + 1;
+			}
+		}
+		if (out == null) {
+			return source;
+		}
+		return out.append(source, copied, source.length()).toString();
+	}
+
+	private static boolean isGluedDirectiveBoundary(String source, int after) {
+		if (after >= source.length()) {
+			return true;
+		}
+		char next = source.charAt(after);
+		if (next == ' ' || next == '\t' || next == '\r' || next == '\n'
+				|| next == '\f' || next == '\u000B') {
+			return true;
+		}
+		if (next == '/' && after + 1 < source.length()) {
+			char second = source.charAt(after + 1);
+			if (second == '*' || second == '/') {
+				return true;
+			}
+		}
+		// The old lookahead's $ also matched before a final line
+		// terminator; CR and LF are already accepted above, so only a
+		// lone final NEL, LS or PS remains.
+		return after == source.length() - 1
+				&& (next == '\u0085' || next == '\u2028' || next == '\u2029');
 	}
 
 	// Derived from GlShader from Canvas, licenced under LGPL

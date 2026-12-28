@@ -56,21 +56,6 @@ public class GlslTransformUtils {
         Map.entry("textureSize2D", "textureSize")
     );
 
-    /**
-     * Legacy texture builtins that the grammar lexes as keyword tokens but never accepts in
-     * function-call position, so ANTLR silently recovers and the transformer would emit broken
-     * GLSL. All of them map to the core {@code texture} builtin and are renamed pre-parse; their
-     * Proj/Lod variants parse fine and are handled by {@link #TEXTURE_RENAMES} instead.
-     */
-    private static final List<ReservedWordRename> PRE_PARSE_TEXTURE_RENAMES = List.of(
-        new ReservedWordRename("texture1D", "texture"),
-        new ReservedWordRename("textureCube", "texture"),
-        new ReservedWordRename("texture2DRect", "texture"),
-        new ReservedWordRename("texture1DArray", "texture"),
-        new ReservedWordRename("texture2DArray", "texture"),
-        new ReservedWordRename("textureCubeArray", "texture")
-    );
-
     private static final Pattern TEXTURE_PATTERN = Pattern.compile("\\btexture\\s*\\(|(\\btexture\\b)");
 
     private record ReservedWordRename(String needle, String replacement) {}
@@ -102,16 +87,70 @@ public class GlslTransformUtils {
     }
 
     public static String replaceTexture(String input) {
-        // The pattern requires the literal, so a source without it matched
-        // nothing and only paid for a full copy through the builder.
-        if (!input.contains("texture")) {
+        // One indexOf scan over the literal occurrences instead of a
+        // contains guard plus the regex scan that followed it whenever the
+        // literal was present. The ruling is exactly the pattern's
+        // (\btexture\s*\(|(\btexture\b)): an occurrence flanked by an
+        // ASCII word character is not standalone, an occurrence followed
+        // by regex whitespace and an opening paren is a call kept as
+        // written (consumed through the paren, as the matcher consumed
+        // it), and any other standalone occurrence is the bare word that
+        // renames. A non-ASCII flank hands the whole source back to the
+        // pattern, whose word-boundary ruling for combining marks is not
+        // the ASCII one. Only a bare texture word renames; the output is
+        // built lazily at the first rename, so a source whose matches are
+        // all calls (the common case) is returned untouched instead of
+        // copied through a builder.
+        StringBuilder builder = null;
+        int copied = 0;
+        int from = 0;
+        while (true) {
+            final int at = input.indexOf("texture", from);
+            if (at < 0) {
+                break;
+            }
+            final int end = at + "texture".length();
+            if ((at > 0 && input.charAt(at - 1) > 127)
+                    || (end < input.length() && input.charAt(end) > 127)) {
+                return replaceTextureWithPattern(input);
+            }
+            if (at > 0 && isAsciiWordChar(input.charAt(at - 1))) {
+                from = at + 1;
+                continue;
+            }
+            int i = end;
+            while (i < input.length() && isRegexWhitespace(input.charAt(i))) {
+                i++;
+            }
+            if (i < input.length() && input.charAt(i) == '(') {
+                from = i + 1;
+                continue;
+            }
+            if (end < input.length() && isAsciiWordChar(input.charAt(end))) {
+                from = at + 1;
+                continue;
+            }
+            if (builder == null) {
+                builder = new StringBuilder(input.length());
+            }
+            builder.append(input, copied, at).append(RENAMED_PREFIX).append("texture");
+            copied = end;
+            from = end;
+        }
+        if (builder == null) {
             return input;
         }
+        return builder.append(input, copied, input.length()).toString();
+    }
+
+    private static boolean isRegexWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == 0x0B || c == '\f' || c == '\r';
+    }
+
+    // The original pattern scan, kept for sources where a non-ASCII
+    // character flanks a texture occurrence.
+    private static String replaceTextureWithPattern(String input) {
         Matcher matcher = TEXTURE_PATTERN.matcher(input);
-        // Only a bare texture word renames; a texture( call is kept as
-        // written. Build the output lazily at the first rename, so a
-        // source whose matches are all calls (the common case) is
-        // returned untouched instead of copied through a builder.
         StringBuilder builder = null;
         int copied = 0;
         while (matcher.find()) {
@@ -131,19 +170,84 @@ public class GlslTransformUtils {
     }
 
     /**
-     * Rename legacy texture builtins the parser rejects in call position to the core
-     * {@code texture} builtin. Must run after {@link #replaceTexture} so the {@code texture}
-     * calls introduced here are not mistaken for texture-as-variable usage.
+     * Rename the legacy texture builtins the grammar lexes as keyword tokens but never accepts
+     * in function-call position ({@code texture1D}, {@code textureCube}, {@code texture2DRect},
+     * {@code texture1DArray}, {@code texture2DArray} and {@code textureCubeArray}), so ANTLR
+     * would silently recover and the transformer would emit broken GLSL. All of them map to the
+     * core {@code texture} builtin; their Proj/Lod variants parse fine and are handled by
+     * {@link #TEXTURE_RENAMES} instead. Must run after {@link #replaceTexture} so the
+     * {@code texture} calls introduced here are not mistaken for texture-as-variable usage.
      */
     public static String renameParseBreakingTextureFunctions(String source) {
-        for (var rename : PRE_PARSE_TEXTURE_RENAMES) {
-            // Each rename is its needle between ASCII word boundaries, so
-            // one in-place scan per name replaces the guard scan plus the
-            // regex scan that followed it when the name was present; an
-            // absent name returns the source untouched.
-            source = replaceWholeWord(source, rename.needle(), rename.replacement());
+        // All six names share the texture prefix, so one candidate pass
+        // over its occurrences replaces the six whole-source scans this
+        // used to run, one per name. The character after the prefix
+        // dispatches to the names that can follow it, longer suffix
+        // first so textureCubeArray is not read as textureCube plus a
+        // glued Array. The ruling is exactly the six whole-word scans':
+        // a name between ASCII word boundaries renames (a non-ASCII
+        // letter beside it is a boundary, a letter, digit or underscore
+        // is not), occurrences are consumed left to right without
+        // rescanning the replacement, and a source with no whole-word
+        // occurrence is returned untouched. A refused occurrence
+        // advances by one, so a name starting inside it is still found.
+        StringBuilder out = null;
+        int copied = 0;
+        int from = 0;
+        while (true) {
+            final int at = source.indexOf("texture", from);
+            if (at < 0) {
+                break;
+            }
+            final int after = at + "texture".length();
+            int end = -1;
+            if ((at == 0 || !isAsciiWordChar(source.charAt(at - 1)))
+                    && after < source.length()) {
+                switch (source.charAt(after)) {
+                    case '1' -> {
+                        if (source.startsWith("1DArray", after)) {
+                            end = after + "1DArray".length();
+                        } else if (source.startsWith("1D", after)) {
+                            end = after + "1D".length();
+                        }
+                    }
+                    case 'C' -> {
+                        if (source.startsWith("CubeArray", after)) {
+                            end = after + "CubeArray".length();
+                        } else if (source.startsWith("Cube", after)) {
+                            end = after + "Cube".length();
+                        }
+                    }
+                    case '2' -> {
+                        if (source.startsWith("2DRect", after)) {
+                            end = after + "2DRect".length();
+                        } else if (source.startsWith("2DArray", after)) {
+                            end = after + "2DArray".length();
+                        }
+                    }
+                    default -> {
+                    }
+                }
+                if (end >= 0 && end < source.length()
+                        && isAsciiWordChar(source.charAt(end))) {
+                    end = -1;
+                }
+            }
+            if (end < 0) {
+                from = at + 1;
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(source.length());
+            }
+            out.append(source, copied, at).append("texture");
+            copied = end;
+            from = end;
         }
-        return source;
+        if (out == null) {
+            return source;
+        }
+        return out.append(source, copied, source.length()).toString();
     }
 
     public static String renameReservedWords(String source, int targetVersion) {

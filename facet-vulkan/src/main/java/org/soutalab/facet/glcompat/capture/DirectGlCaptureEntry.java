@@ -14,6 +14,7 @@ import org.soutalab.facet.glcompat.DisplayListManager;
 import org.soutalab.facet.glcompat.DirectGlDispatcher;
 import org.soutalab.facet.glcompat.backend.CaptureSpanDump;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
+import org.soutalab.facet.glcompat.backend.DirectGlStateTracker;
 import org.soutalab.facet.glcompat.GLSMAttribStack;
 import org.soutalab.facet.glcompat.GLSMBlend;
 import org.soutalab.facet.glcompat.GLSMBuffers;
@@ -48,7 +49,6 @@ import org.soutalab.facet.vulkan.GlsmBufferState;
 import org.soutalab.facet.vulkan.GlsmClientArrayState;
 import org.soutalab.facet.vulkan.GlsmEnableState;
 import org.soutalab.facet.vulkan.GlsmIndexedRasterState;
-import org.soutalab.facet.vulkan.GlsmImmediateState;
 import org.soutalab.facet.vulkan.GlsmAttribStacks;
 import org.soutalab.facet.vulkan.GlsmNameLedger;
 import org.soutalab.facet.vulkan.LegacyAttribSnapshot;
@@ -204,6 +204,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     // 92=#989 SEM_BLEND_COLOR, 93=#984 (renumbered), 94-98=#990 indexed raster (renumbered); 99-100 here (e93).
     public static final int SEM_POINT_SIZE = 99;     // (size) float bits -> the point-size seat (e86)
     public static final int SEM_SAMPLE_COVERAGE = 100; // (value,invert) -> the sample-coverage seat (e86)
+    public static final int SEM_TEX_GEN_I = 101;     // (coord,pname,param) -> texgen int seat
+    public static final int SEM_TEX_GEN_F = 102;     // (coord,pname,param) -> texgen float seat
+    public static final int SEM_TEX_GEN_D = 103;     // (coord,pname,param) -> texgen double seat
+    public static final int SEM_TEX_GEN_FV = 104;    // (coord,pname,values) -> texgen float array
+    public static final int SEM_TEX_GEN_IV = 105;    // (coord,pname,values) -> texgen int array
+    public static final int SEM_TEX_GEN_DV = 106;    // (coord,pname,values) -> texgen double array
 
     /**
      * Registers one function-table row; called only by {@link GlFunctionTable}
@@ -759,21 +765,29 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GLSMBuffers.glBindBuffer((int) c[0], (int) c[1]);
                 return 0L;
             case SEM_BIND_TEXTURE:
-                NativeTextureBindings.current().bindTexture((int) c[0], (int) c[1]);
-                // The converter learns every bind, program or none: its binding map is the
-                // ledger its draws resolve samplers from, and a fixed-function caller (no
-                // program selected) binds exactly here. The program gate this carried since
-                // the E4-b2 port left the converter resolving against the excursion seed -
-                // and the stale seed is what syncToRegister then published back over Lane 2's
-                // newer binds (seam census C-3). SEM_BIND_BUFFER forwards unconditionally.
-                GLSMTextures.glBindTexture((int) c[0], (int) c[1]);
+                final int bindTarget = (int) c[0];
+                final int bindTexture = (int) c[1];
+                // The converter learns every accepted bind, program or none: its binding map
+                // is the ledger its draws resolve samplers from. The Lane 2 ledger follows
+                // only when GLSM accepts the bind and it executes (not GL_COMPILE), so a
+                // refused proxy/deferred bind cannot pre-write it.
+                final boolean bindAccepted = GLSMTextures.acceptsTextureBind(bindTarget, bindTexture);
+                GLSMTextures.glBindTexture(bindTarget, bindTexture);
+                if (bindAccepted
+                        && DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+                    NativeTextureBindings.current().bindTexture(bindTarget, bindTexture);
+                }
                 return 0L;
             case SEM_ACTIVE_TEXTURE:
                 // The unit index, not the raw enum: the getter adds the GL_TEXTURE0 base back, and a stored enum made
                 // every save/restore round trip add another base (measured as the 0x84C0 ladder in the game's own
                 // active-unit reads), which sent every unit-keyed binding record to a key no reader looked up.
-                NativeTextureBindings.current().activeUnit((int) c[0] - 0x84C0);
-                GLSMTextures.glActiveTexture((int) c[0]);
+                final int activeUnitEnum = (int) c[0];
+                GLSMTextures.glActiveTexture(activeUnitEnum);
+                if (GLSMTextures.isValidTextureUnit(activeUnitEnum)
+                        && DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+                    NativeTextureBindings.current().activeUnit(activeUnitEnum - 0x84C0);
+                }
                 return 0L;
             case SEM_TEXIMAGE:
                 CaptureUploadContext.current().recordExtent((int) c[0], 0, (int) c[2], (int) c[3], (int) c[4]);
@@ -801,15 +815,20 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                         (int) c[3], (int) c[4], (int) c[5], uploadPixels(c[7], (int) c[6]));
                 return 0L;
             case SEM_PIXEL_STORE:
+                // The GLSM front owns validation/error recording and keeps the GLSM,
+                // capture and tracker pixel-store records in step; the raw route used to
+                // write only the capture record and accepted illegal values silently.
                 if (fn.name.indexOf('f') == fn.name.length() - 1) {
-                    PixelUnpackState.current().pixelStore((int) c[0], (int) f(c[1]));
+                    GLSMTextures.glPixelStoref((int) c[0], f(c[1]));
                 } else {
-                    PixelUnpackState.current().pixelStore((int) c[0], (int) c[1]);
+                    GLSMTextures.glPixelStorei((int) c[0], (int) c[1]);
                 }
                 return 0L;
             case SEM_POINT_SIZE:
                 // Was a no-op row (e86): a raw glPointSize never reached the GLSM seat,
                 // so the point-size query and the sink's size push kept the initial 1.0.
+                // The GLSM front validates the size and mirrors an accepted value into
+                // both its tracked seat and GlsmImmediateState (the capture query's answer).
                 GLSMRasterizer.glPointSize(f(c[0]));
                 return 0L;
             case SEM_SAMPLE_COVERAGE:
@@ -818,12 +837,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GLSMRasterizer.glSampleCoverage(f(c[0]), c[1] != 0L);
                 return 0L;
             case SEM_VIEWPORT:
-                FramebufferViewportState.current().set((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
+                // The GLSM front owns validation/error recording, display-list
+                // recording, the tracker viewport and the capture rectangle.
+                GLSMRasterizer.glViewport((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
                 return 0L;
-            case SEM_SCISSOR:
-                NativeRasterState.current().noteScissorCall();
-                NativeRasterState.current().scissor((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
+            case SEM_SCISSOR: {
+                final int x = (int) c[0];
+                final int y = (int) c[1];
+                final int width = (int) c[2];
+                final int height = (int) c[3];
+                // GLSM validates/records the box; the Lane 2 mirror and call
+                // counter move only for an accepted box.
+                GLSMRasterizer.glScissor(x, y, width, height);
+                if (GLSMRasterizer.isValidScissor(width, height)) {
+                    NativeRasterState.current().noteScissorCall();
+                    NativeRasterState.current().scissor(x, y, width, height);
+                }
                 return 0L;
+            }
             case SEM_CLEAR:
                 recordClear((int) c[0]);
                 return 0L;
@@ -838,11 +869,16 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GLSMDepthStencilAlpha.glClearStencil((int) c[0]);
                 return 0L;
             case SEM_LINE_WIDTH:
-                GlsmImmediateState.current().lineWidth(f(c[0]));
+                // Route through the GLSM front so a non-positive width is refused with
+                // GL_INVALID_VALUE and never reaches GlsmImmediateState or the tracker.
+                GLSMRasterizer.glLineWidth(f(c[0]));
                 return 0L;
             case SEM_USE_PROGRAM:
-                GLSMPrograms.glUseProgram((int) c[0]);
-                Lane2StateMirror.current().register().setActiveProgramId((int) c[0]);
+                final int usedProgram = (int) c[0];
+                GLSMPrograms.glUseProgram(usedProgram);
+                if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+                    Lane2StateMirror.current().register().setActiveProgramId(usedProgram);
+                }
                 return 0L;
             case SEM_NEW_LIST:
                 GLSMDraws.glNewList((int) c[0], (int) c[1]);
@@ -871,8 +907,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GLSMVertexInput.glBindVertexArray((int) c[0]);
                 return 0L;
             case SEM_BIND_FRAMEBUFFER:
-                bindFramebuffer((int) c[0], (int) c[1]);
-                GLSMFramebuffer.glBindFramebuffer((int) c[0], (int) c[1]);
+                if (isValidFramebufferTarget((int) c[0])) {
+                    bindFramebuffer((int) c[0], (int) c[1]);
+                    GLSMFramebuffer.glBindFramebuffer((int) c[0], (int) c[1]);
+                } else {
+                    DirectGlExecutor.EXECUTOR.recordError(0x0500);
+                }
                 return 0L;
             case SEM_BLIT_FRAMEBUFFER:
                 noteBlitFramebuffer((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4],
@@ -911,13 +951,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 return 0L;
             case SEM_TEX_PARAM_IV:
-                if ((int) c[1] == 0x1004 && fn.name.endsWith("fv") && c[2] != 0L) {
+                if ((int) c[1] == 0x1004 && c[2] != 0L) {
                     // GL_TEXTURE_BORDER_COLOR is the one four-component pname (#2760): the
                     // whole vector is recorded, not the first component the scalar seat reads.
-                    CaptureUploadContext.current().setTextureBorderColorBound((int) c[0],
-                            MemoryUtil.memGetFloat(c[2]), MemoryUtil.memGetFloat(c[2] + 4L),
-                            MemoryUtil.memGetFloat(c[2] + 8L), MemoryUtil.memGetFloat(c[2] + 12L),
-                            paramSite());
+                    setBorderColorVector(false, fn.name, (int) c[0], c[2]);
                 } else if (fn.name.endsWith("fv")) {
                     CaptureUploadContext.current().setTextureParameterBoundFloat((int) c[0], (int) c[1],
                             firstParamFloatValue(c[2]), paramSite());
@@ -936,12 +973,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 return 0L;
             case SEM_TEX_PARAM_IV_DSA:
-                if ((int) c[1] == 0x1004 && fn.name.endsWith("fv") && c[2] != 0L) {
+                if ((int) c[1] == 0x1004 && c[2] != 0L) {
                     // The DSA twin of the border-colour vector seat above (#2760).
-                    CaptureUploadContext.current().setTextureBorderColor((int) c[0],
-                            MemoryUtil.memGetFloat(c[2]), MemoryUtil.memGetFloat(c[2] + 4L),
-                            MemoryUtil.memGetFloat(c[2] + 8L), MemoryUtil.memGetFloat(c[2] + 12L),
-                            paramSite());
+                    setBorderColorVector(true, fn.name, (int) c[0], c[2]);
                 } else if (fn.name.endsWith("fv")) {
                     CaptureUploadContext.current().setTextureParameterFloat((int) c[0], (int) c[1],
                             firstParamFloatValue(c[2]), paramSite());
@@ -981,28 +1015,41 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return matrixTransform(fn, c);
             case SEM_MATRIX_MODE: {
                 final int mode = (int) c[0];
-                // Direct to the Lane 2 mirror (the forwarding record that used to sit
-                // between this seat and the mirror was deleted in E4-b2-tail); the fall-through to MODELVIEW for values outside
-                // the three matrix modes, which the record applied on write, is kept here.
-                Lane2StateMirror.current().setMatrixMode(
-                        mode == 0x1700 || mode == 0x1701 || mode == 0x1702 ? mode : 0x1700);
                 GLSMMatrices.glMatrixMode(mode);
+                // Direct to the Lane 2 mirror only for a defined matrix mode: a refused
+                // enum already recorded GL_INVALID_ENUM in GLSM and must leave the mirror
+                // on its previous mode. GL_COLOR (valid to GL, outside the mirror's three
+                // matrix stacks) keeps the record's MODELVIEW fallback.
+                if (mode == 0x1700 || mode == 0x1701 || mode == 0x1702) {
+                    Lane2StateMirror.current().setMatrixMode(mode);
+                } else if (mode == 0x1800) {
+                    Lane2StateMirror.current().setMatrixMode(0x1700);
+                }
                 return 0L;
             }
-            case SEM_CULL_FACE:
-                GLSMRasterizer.glCullFace((int) c[0]);
-                // The ledger write is the whole register story now (C-4 single-ledger
-                // ruling): NativeRasterState is the only cull owner, the mirror derives
-                // the key's cull mode from it, and the ledger's change listener
-                // republishes the register an excursion inherits - including the
-                // "off, face remembered" case the mirror's old single field could not
-                // hold, which is why this seat used to forward to the mirror by hand.
-                NativeRasterState.current().cullFace((int) c[0]);
+            case SEM_CULL_FACE: {
+                final int face = (int) c[0];
+                // GLSM validates/records the face; the single ledger writes only
+                // for an accepted face. NativeRasterState is the cull owner, the
+                // mirror derives the key's cull mode from it, and the ledger's
+                // change listener republishes the register an excursion inherits -
+                // including the "off, face remembered" case the mirror's old
+                // single field could not hold, which is why this seat used to
+                // forward to the mirror by hand.
+                GLSMRasterizer.glCullFace(face);
+                if (GLSMRasterizer.isValidCullFace(face)) {
+                    NativeRasterState.current().cullFace(face);
+                }
                 return 0L;
-            case SEM_FRONT_FACE:
-                GLSMRasterizer.glFrontFace((int) c[0]);
-                NativeRasterState.current().frontFace((int) c[0]);
+            }
+            case SEM_FRONT_FACE: {
+                final int mode = (int) c[0];
+                GLSMRasterizer.glFrontFace(mode);
+                if (GLSMRasterizer.isValidFrontFace(mode)) {
+                    NativeRasterState.current().frontFace(mode);
+                }
                 return 0L;
+            }
             case SEM_POLYGON_OFFSET:
                 GLSMRasterizer.glPolygonOffset(f(c[0]), f(c[1]));
                 NativeRasterState.current().polygonOffset(f(c[0]), f(c[1]));
@@ -1020,22 +1067,44 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 // indexed setter reached neither seat and masked clears (PR #978) never saw it.
                 colorMaskIndexed((int) c[0], c[1] != 0L, c[2] != 0L, c[3] != 0L, c[4] != 0L);
                 return 0L;
-            case SEM_BLEND_FUNC:
-                GLSMBlend.glBlendFunc((int) c[0], (int) c[1]);
-                NativeRasterState.current().blendFunc((int) c[0], (int) c[1], (int) c[0], (int) c[1]);
+            case SEM_BLEND_FUNC: {
+                final int src = (int) c[0];
+                final int dst = (int) c[1];
+                GLSMBlend.glBlendFunc(src, dst);
+                if (DirectGlStateTracker.isBlendFactor(src) && DirectGlStateTracker.isBlendFactor(dst)) {
+                    NativeRasterState.current().blendFunc(src, dst, src, dst);
+                }
                 return 0L;
-            case SEM_BLEND_FUNC_SEPARATE:
-                GLSMBlend.glBlendFuncSeparate((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
-                NativeRasterState.current().blendFunc((int) c[0], (int) c[1], (int) c[2], (int) c[3]);
+            }
+            case SEM_BLEND_FUNC_SEPARATE: {
+                final int srcRgb = (int) c[0];
+                final int dstRgb = (int) c[1];
+                final int srcAlpha = (int) c[2];
+                final int dstAlpha = (int) c[3];
+                GLSMBlend.glBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
+                if (DirectGlStateTracker.isBlendFactor(srcRgb) && DirectGlStateTracker.isBlendFactor(dstRgb)
+                        && DirectGlStateTracker.isBlendFactor(srcAlpha) && DirectGlStateTracker.isBlendFactor(dstAlpha)) {
+                    NativeRasterState.current().blendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+                }
                 return 0L;
-            case SEM_BLEND_EQUATION:
-                GLSMBlend.glBlendEquation((int) c[0]);
-                NativeRasterState.current().blendEquation((int) c[0], (int) c[0]);
+            }
+            case SEM_BLEND_EQUATION: {
+                final int mode = (int) c[0];
+                GLSMBlend.glBlendEquation(mode);
+                if (DirectGlStateTracker.isBlendEquation(mode)) {
+                    NativeRasterState.current().blendEquation(mode, mode);
+                }
                 return 0L;
-            case SEM_BLEND_EQUATION_SEPARATE:
-                GLSMBlend.glBlendEquationSeparate((int) c[0], (int) c[1]);
-                NativeRasterState.current().blendEquation((int) c[0], (int) c[1]);
+            }
+            case SEM_BLEND_EQUATION_SEPARATE: {
+                final int modeRgb = (int) c[0];
+                final int modeAlpha = (int) c[1];
+                GLSMBlend.glBlendEquationSeparate(modeRgb, modeAlpha);
+                if (DirectGlStateTracker.isBlendEquation(modeRgb) && DirectGlStateTracker.isBlendEquation(modeAlpha)) {
+                    NativeRasterState.current().blendEquation(modeRgb, modeAlpha);
+                }
                 return 0L;
+            }
             // Indexed blend state (q-1163): these sat in the no-op table, so even buf=0 -
             // the one attachment this renderer has - silently kept the previous factors,
             // while the transformer route applied index 0 to the native raster seat.
@@ -1044,39 +1113,19 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // recorded in the tracker (blendFuncForBuffer/blendEquationForBuffer) instead
             // of vanishing, matching blendFuncSeparatei's existing record contract.
             case SEM_BLEND_FUNC_I:
-                if ((int) c[0] >= 0) {
-                    // Indexed even for buffer 0: the unindexed form would broadcast over
-                    // (and clear) the per-buffer records above 0, as glColorMaski(0, ...)
-                    // already avoids. Buffer 0 also moves the native raster seat.
-                    GLSMBlend.glBlendFuncSeparatei((int) c[0], (int) c[1], (int) c[2], (int) c[1], (int) c[2]);
-                    if ((int) c[0] == 0) {
-                        NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[1], (int) c[2]);
-                    }
-                }
+                // Indexed even for buffer 0: the unindexed form would broadcast over
+                // (and clear) the per-buffer records above 0, as glColorMaski(0, ...)
+                // already avoids. Buffer 0 also moves the native raster seat.
+                blendFuncSeparateIndexed((int) c[0], (int) c[1], (int) c[2], (int) c[1], (int) c[2]);
                 return 0L;
             case SEM_BLEND_FUNC_SEPARATE_I:
-                if ((int) c[0] >= 0) {
-                    GLSMBlend.glBlendFuncSeparatei((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
-                    if ((int) c[0] == 0) {
-                        NativeRasterState.current().blendFunc((int) c[1], (int) c[2], (int) c[3], (int) c[4]);
-                    }
-                }
+                blendFuncSeparateIndexed((int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4]);
                 return 0L;
             case SEM_BLEND_EQUATION_I:
-                if ((int) c[0] >= 0) {
-                    GLSMBlend.glBlendEquationSeparatei((int) c[0], (int) c[1], (int) c[1]);
-                    if ((int) c[0] == 0) {
-                        NativeRasterState.current().blendEquation((int) c[1], (int) c[1]);
-                    }
-                }
+                blendEquationIndexed((int) c[0], (int) c[1], (int) c[1]);
                 return 0L;
             case SEM_BLEND_EQUATION_SEPARATE_I:
-                if ((int) c[0] >= 0) {
-                    GLSMBlend.glBlendEquationSeparatei((int) c[0], (int) c[1], (int) c[2]);
-                    if ((int) c[0] == 0) {
-                        NativeRasterState.current().blendEquation((int) c[1], (int) c[2]);
-                    }
-                }
+                blendEquationIndexed((int) c[0], (int) c[1], (int) c[2]);
                 return 0L;
             case SEM_BLEND_COLOR:
                 // Was a no-op row (q-1174): a raw glBlendColor never reached the GLSM
@@ -1096,10 +1145,19 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                         (int) c[5], c[6]);
                 return 0L;
             case SEM_FOG_I:
-                org.soutalab.facet.vulkan.ImmediateFogState.current().parameter((int) c[0], (int) c[1]);
+                // Refused raw fog records the GLSM seat's error instead of
+                // vanishing in the owner's silent refusal; valid writes
+                // proceed exactly as before.
+                if (!GLSMFog.refuseRawScalar((int) c[0], (int) c[1])) {
+                    org.soutalab.facet.vulkan.ImmediateFogState.current()
+                            .parameter((int) c[0], (int) c[1]);
+                }
                 return 0L;
             case SEM_FOG_F:
-                org.soutalab.facet.vulkan.ImmediateFogState.current().parameter((int) c[0], f(c[1]));
+                if (!GLSMFog.refuseRawScalar((int) c[0], f(c[1]))) {
+                    org.soutalab.facet.vulkan.ImmediateFogState.current()
+                            .parameter((int) c[0], f(c[1]));
+                }
                 return 0L;
             case SEM_FOG_FV:
             case SEM_FOG_IV:
@@ -1109,34 +1167,81 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     boolean ints = fn.semantics == SEM_FOG_IV;
                     if ((int) c[0] == 0x0B66) {
                         // Integer fog colours are normalized signed integers, unlike the enum/scalar parameters.
-                        fog.color(ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1]) / 2147483647.0) : MemoryUtil.memGetFloat(c[1]),
-                                ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1] + 4) / 2147483647.0) : MemoryUtil.memGetFloat(c[1] + 4),
-                                ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1] + 8) / 2147483647.0) : MemoryUtil.memGetFloat(c[1] + 8),
-                                ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1] + 12) / 2147483647.0) : MemoryUtil.memGetFloat(c[1] + 12));
-                    } else fog.parameter((int) c[0], ints ? MemoryUtil.memGetInt(c[1]) : MemoryUtil.memGetFloat(c[1]));
+                        float red = ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1]) / 2147483647.0) : MemoryUtil.memGetFloat(c[1]);
+                        float green = ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1] + 4) / 2147483647.0) : MemoryUtil.memGetFloat(c[1] + 4);
+                        float blue = ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1] + 8) / 2147483647.0) : MemoryUtil.memGetFloat(c[1] + 8);
+                        float alpha = ints ? (float) Math.max(-1.0, MemoryUtil.memGetInt(c[1] + 12) / 2147483647.0) : MemoryUtil.memGetFloat(c[1] + 12);
+                        if (!GLSMFog.refuseRawColor(red, green, blue, alpha)) {
+                            fog.color(red, green, blue, alpha);
+                        }
+                    } else {
+                        float value = ints ? MemoryUtil.memGetInt(c[1]) : MemoryUtil.memGetFloat(c[1]);
+                        if (!GLSMFog.refuseRawScalar((int) c[0], value)) {
+                            fog.parameter((int) c[0], value);
+                        }
+                    }
                 }
                 return 0L;
             case SEM_TEX_ENV_I:
-                org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
-                        .parameter((int) c[0], (int) c[1], (int) c[2]);
+                // glTexEnviv carries a pointer, glTexEnvi a value; both
+                // converge on the GLSM seat first so a refusal records
+                // its GL error, and the native mirror runs only when
+                // the seat accepted the call.
+                if (fn.name.endsWith("iv")) {
+                    texEnvInts((int) c[0], (int) c[1], c[2]);
+                } else if (GLSMTexEnvGen.glTexEnvi((int) c[0], (int) c[1], (int) c[2])) {
+                    org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                            .parameter((int) c[0], (int) c[1], (int) c[2]);
+                }
                 return 0L;
             case SEM_TEX_ENV_F:
                 // An A_FLOAT slot carries the raw IEEE-754 bits; decode it the way the int form
                 // records, so both spellings land on the same value (the monolith's BH-34 note).
-                org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
-                        .parameter((int) c[0], (int) c[1], Math.round(Float.intBitsToFloat((int) c[2])));
+                if (GLSMTexEnvGen.glTexEnvf((int) c[0], (int) c[1], f(c[2]))) {
+                    org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                            .parameter((int) c[0], (int) c[1], Math.round(f(c[2])));
+                }
                 return 0L;
             case SEM_TEX_ENV_FV:
                 texEnvFloats((int) c[0], (int) c[1], c[2]);
                 return 0L;
             case SEM_GET_TEX_ENV_I:
                 if (c[2] != 0L) {
-                    MemoryUtil.memPutInt(c[2], org.soutalab.facet.vulkan.NativeTextureEnvironment
-                            .current().activeParameter((int) c[0], (int) c[1]));
+                    java.nio.IntBuffer scratch = java.nio.IntBuffer.allocate(4);
+                    if (GLSMTexEnvGen.glGetTexEnv((int) c[0], (int) c[1], scratch)) {
+                        MemoryUtil.memPutInt(c[2], (int) c[0] == 0x2300
+                                ? org.soutalab.facet.vulkan.NativeTextureEnvironment
+                                        .current().activeParameter((int) c[0], (int) c[1])
+                                : scratch.get(0));
+                    }
                 }
                 return 0L;
             case SEM_GET_TEX_ENV_FV:
                 getTexEnvFloats((int) c[0], (int) c[1], c[2]);
+                return 0L;
+            case SEM_TEX_GEN_I:
+                if (GLSMTexEnvGen.glTexGeni((int) c[0], (int) c[1], (int) c[2])) {
+                    texGenModeMirror((int) c[0], (int) c[1], (int) c[2]);
+                }
+                return 0L;
+            case SEM_TEX_GEN_F:
+                if (GLSMTexEnvGen.glTexGenf((int) c[0], (int) c[1], f(c[2]))) {
+                    texGenModeMirror((int) c[0], (int) c[1], Math.round(f(c[2])));
+                }
+                return 0L;
+            case SEM_TEX_GEN_D:
+                if (GLSMTexEnvGen.glTexGend((int) c[0], (int) c[1], d(c[2]))) {
+                    texGenModeMirror((int) c[0], (int) c[1], (int) Math.round(d(c[2])));
+                }
+                return 0L;
+            case SEM_TEX_GEN_FV:
+                texGenFloats((int) c[0], (int) c[1], c[2]);
+                return 0L;
+            case SEM_TEX_GEN_IV:
+                texGenInts((int) c[0], (int) c[1], c[2]);
+                return 0L;
+            case SEM_TEX_GEN_DV:
+                texGenDoubles((int) c[0], (int) c[1], c[2]);
                 return 0L;
             case SEM_VERTEX_POINTER:
                 vertexPointer(fn, c);
@@ -1175,8 +1280,17 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         GlsmBufferState.current().bind(target, name);
     }
 
+    /** {@return whether {@code target} names a GL framebuffer binding point}. */
+    public static boolean isValidFramebufferTarget(int target) {
+        return target == 0x8D40 || target == 0x8CA9 || target == 0x8CA8;
+    }
+
     /** The framebuffer binding record plus the raw-bind registration with the renderer. */
     private void bindFramebuffer(int target, int name) {
+        if (!isValidFramebufferTarget(target)) {
+            DirectGlExecutor.EXECUTOR.recordError(0x0500);
+            return;
+        }
         FramebufferBindings.current().bind(target, name);
         // The registration the renderer makes from a raw bind (identity, records, pair, shared-depth borrow)
         // is triggered here rather than in the hint's report: every raw bind lands in this record, including
@@ -1215,6 +1329,18 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     /** {@return how many framebuffer binds the seat has recorded}. */
     public static long framebufferBindSerial() {
         return FramebufferBindings.current().bindSerial();
+    }
+
+    /** Mirrors the bound pixel-pack buffer into the installed capture entry the readback paths read. */
+    public static void notePixelPackBuffer(int buffer) {
+        DirectGlCaptureEntry entry = installed;
+        if (entry != null) entry.pixelPackBuffer = buffer;
+    }
+
+    /** Clears the installed capture entry's pixel-pack binding when it named the deleted buffer. */
+    public static void forgetPixelPackBuffer(int buffer) {
+        DirectGlCaptureEntry entry = installed;
+        if (entry != null && entry.pixelPackBuffer == buffer) entry.pixelPackBuffer = 0;
     }
 
     /** The bound pixel pack buffer record (the unpack half lives in {@link PixelUnpackState}). */
@@ -1292,6 +1418,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             return;
         }
         org.soutalab.facet.glcompat.GLSMBlend.glColorMaski(0, red, green, blue, alpha);
+        // GL_COMPILE records the indexed command without executing it; the ledger mirrors
+        // follow only an execution, exactly as the GLSM path leaves its cache alone there.
+        if (DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE) {
+            return;
+        }
         NativeRasterState.current().colorMask((red ? 0x1 : 0) | (green ? 0x2 : 0)
                 | (blue ? 0x4 : 0) | (alpha ? 0x8 : 0));
         if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
@@ -1299,61 +1430,165 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
     }
 
+    /**
+     * Records one indexed blend function through the GLSM recording/execution path
+     * ({@code glBlendFuncSeparatei} and its {@code glBlendFunci}/{@code ...IndexedEXT} forms).
+     * Index 0 also mirrors the Lane 2 ledgers, but only when the call actually executes:
+     * under GL_COMPILE the command is recorded and the live seats stay untouched.
+     */
+    public static void blendFuncSeparateIndexed(int buf, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
+        if (buf < 0) {
+            return;
+        }
+        GLSMBlend.glBlendFuncSeparatei(buf, srcRgb, dstRgb, srcAlpha, dstAlpha);
+        if (buf != 0 || DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE
+                || !DirectGlStateTracker.isBlendFactor(srcRgb) || !DirectGlStateTracker.isBlendFactor(dstRgb)
+                || !DirectGlStateTracker.isBlendFactor(srcAlpha) || !DirectGlStateTracker.isBlendFactor(dstAlpha)) {
+            return;
+        }
+        NativeRasterState.current().blendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                    .setBlendFuncSeparate(srcRgb, dstRgb, srcAlpha, dstAlpha);
+        }
+    }
+
+    /**
+     * Records one indexed blend equation through the GLSM recording/execution path; like
+     * {@link #blendFuncSeparateIndexed}, the buffer-0 ledger mirror follows execution only.
+     */
+    public static void blendEquationIndexed(int buf, int modeRgb, int modeAlpha) {
+        if (buf < 0) {
+            return;
+        }
+        GLSMBlend.glBlendEquationSeparatei(buf, modeRgb, modeAlpha);
+        if (buf != 0 || DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE
+                || !DirectGlStateTracker.isBlendEquation(modeRgb)
+                || !DirectGlStateTracker.isBlendEquation(modeAlpha)) {
+            return;
+        }
+        NativeRasterState.current().blendEquation(modeRgb, modeAlpha);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                    .setBlendEquation(modeRgb, modeAlpha);
+        }
+    }
+
     public static void setCapability(int capability, boolean enabled) {
         if (capability < 0 || capability >= 0x10000) {
             return;
         }
-        setCapabilitySeatsOnly(capability, enabled);
         GlsmEnableState.current().set(capability, enabled);
-    }
-
-    /** The mirror/seat writes of {@link #setCapability}, without the flat-record broadcast. */
-    private static void setCapabilitySeatsOnly(int capability, boolean enabled) {
+        // Keep the GLSM cached context stacks in step with the raw toggle before the
+        // raw mirror seats and special-case routes write their own records.
+        GLSMEnable.applyRawCapabilityState(capability, enabled);
         switch (capability) {
-            case 0x0B60: // GL_FOG
-                ImmediateFogState.current().enabled(enabled);
-                break;
-            case 0x0B71: { // GL_DEPTH_TEST
-                org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
-                if (backend != null) backend.setDepthTest(enabled);
-                break;
-            }
-            case 0x0BC0: { // GL_ALPHA_TEST
-                org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
-                if (backend != null) backend.setAlphaTestEnabled(enabled);
-                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-                    // Raw toggles must survive enterLane3's adoption and the alpha seed reads this table.
-                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setAlphaTestEnabled(enabled);
-                }
-                // GLSM owns the enable bit FragmentKey.packFromState and CompatUniformManager read;
-                // use the same door as GLSMEnable so display-list recording and deferral are preserved.
+            case 0x0BC0: // GL_ALPHA_TEST: the GLSM door updates the cache and mirrors the seats.
                 if (enabled) {
                     GLSMDepthStencilAlpha.enableAlphaTest();
                 } else {
                     GLSMDepthStencilAlpha.disableAlphaTest();
                 }
-                break;
-            }
-            case 0x0B50: { // GL_LIGHTING
-                org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
-                if (backend != null) backend.setLightingEnabled(enabled);
+                return;
+            case 0x0DE1: // GL_TEXTURE_2D: the GLSM door updates the unit stack and mirrors the seats.
+                if (enabled) {
+                    GLSMTextures.enableTexture();
+                } else {
+                    GLSMTextures.disableTexture();
+                }
+                return;
+            case 0x0B50: // GL_LIGHTING
                 org.soutalab.facet.glcompat.GLStateManager.getLightingState().setEnabled(enabled);
-                break;
-            }
+                mirrorCapability(capability, enabled);
+                return;
             case 0x4000: // GL_LIGHT0
             case 0x4001: { // GL_LIGHT1
                 int lightIndex = capability - 0x4000;
-                org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
-                if (backend != null) backend.setLightEnabled(lightIndex, enabled);
                 org.soutalab.facet.glcompat.stacks.BooleanStateStack[] lightStates =
                         org.soutalab.facet.glcompat.GLStateManager.getLightStates();
                 if (lightIndex < lightStates.length) {
                     lightStates[lightIndex].setEnabled(enabled);
                 }
+                mirrorCapability(capability, enabled);
+                return;
+            }
+            case 0x0B57: // GL_COLOR_MATERIAL
+                org.soutalab.facet.glcompat.GLStateManager.getColorMaterial().setEnabled(enabled);
+                mirrorCapability(capability, enabled);
+                return;
+            case 0x0C11: // GL_SCISSOR_TEST: the toggle census counts the raw capability door only.
+                NativeRasterState.current().noteScissorToggle();
+                mirrorCapability(capability, enabled);
+                return;
+            default:
+                mirrorCapability(capability, enabled);
+        }
+    }
+
+    /**
+     * Mirrors one accepted capability enable/disable into the direct-query and Lane 2 owners,
+     * without re-entering the GLSM cache or display-list recording path. This is the shared
+     * seat mapping both the raw capability door and the GLSM enable/disable wrappers use.
+     */
+    public static void mirrorCapability(int capability, boolean enabled) {
+        mirrorCapability(capability, enabled, -1);
+    }
+
+    /** Mirror variant for a texture-2D toggle that already knows the unit it landed on. */
+    public static void mirrorCapability(int capability, boolean enabled, int textureUnit) {
+        if (capability < 0 || capability >= 0x10000) {
+            return;
+        }
+        mirrorCapabilitySeats(capability, enabled, textureUnit);
+        GlsmEnableState.current().set(capability, enabled);
+    }
+
+    /** The owner writes of {@link #mirrorCapability}, without the flat-record broadcast. */
+    private static void mirrorCapabilitySeats(int capability, boolean enabled) {
+        mirrorCapabilitySeats(capability, enabled, -1);
+    }
+
+    private static void mirrorCapabilitySeats(int capability, boolean enabled, int textureUnit) {
+        switch (capability) {
+            case 0x0B60: // GL_FOG
+                ImmediateFogState.current().enabled(enabled);
+                break;
+            case 0x0B71: { // GL_DEPTH_TEST
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setDepthTestEnabled(enabled);
+                } else {
+                    org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
+                    if (backend != null) backend.setDepthTest(enabled);
+                }
+                Lane2StateMirror.current().setDepthTestEnabled(enabled);
                 break;
             }
-            case 0x0B57: { // GL_COLOR_MATERIAL
-                org.soutalab.facet.glcompat.GLStateManager.getColorMaterial().setEnabled(enabled);
+            case 0x0BC0: // GL_ALPHA_TEST
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                    // Raw and GLSM toggles must survive enterLane3's adoption and the alpha seed reads this table.
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setAlphaTestEnabled(enabled);
+                } else {
+                    org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
+                    if (backend != null) backend.setAlphaTestEnabled(enabled);
+                }
+                break;
+            case 0x0B50: // GL_LIGHTING
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setLightingEnabled(enabled);
+                } else {
+                    org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
+                    if (backend != null) backend.setLightingEnabled(enabled);
+                }
+                break;
+            case 0x4000: // GL_LIGHT0
+            case 0x4001: { // GL_LIGHT1
+                int lightIndex = capability - 0x4000;
+                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setLightEnabled(lightIndex, enabled);
+                } else {
+                    org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
+                    if (backend != null) backend.setLightEnabled(lightIndex, enabled);
+                }
                 break;
             }
             // GL_BLEND is written to the Lane 2 mirror as well as the native record: the
@@ -1366,68 +1601,65 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // republishes the mirror's key (glprobe seat 2: a raw glDisable(GL_CULL_FACE)
             // never arrived and every converted draw stayed CULL_BACK - the failure this
             // projection keeps closed).
-            case 0x0BE2: NativeRasterState.current().blendEnabled(enabled);
+            case 0x0BE2: // GL_BLEND
+                NativeRasterState.current().blendEnabled(enabled);
                 Lane2StateMirror.current().setBlendEnabled(enabled);
                 if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
                     // #1130/#1541: In SINGLE_TABLE mode, enterLane3() immediately calls syncToHousehold(),
                     // which overwrites NativeRasterState/Lane2StateMirror from RenderStateTable.
-                    // Write raw GL_BLEND toggles into RenderStateTable so they survive enterLane3().
+                    // Write GL_BLEND toggles into RenderStateTable so they survive enterLane3().
                     org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setBlendEnabled(enabled);
                 }
-                break; // GL_BLEND
+                break;
             // GL_STENCIL_TEST and GL_COLOR_LOGIC_OP are written through to the mirror's
             // register key, the GL_BLEND pattern applied to the converter-owned bits:
             // the key is the only seed a converter excursion reads for these two, and a
-            // raw enable that landed only in the flat record below left the key stale,
-            // so the excursion inherited stencil/logic-op off whatever the guest set
-            // (state census B-7).
-            // #1822: GL_STENCIL_TEST also lands in the native record Lane 2's group capture
-            // reads - this route never reaches the executor mirror the GLSM front writes it through.
-            case 0x0B90: NativeRasterState.current().stencilTestEnabled(enabled);
-                Lane2StateMirror.current().setStencilTestEnabled(enabled); break; // GL_STENCIL_TEST
-            // #1822: GL_COLOR_LOGIC_OP also lands in the native record Lane 2's group capture
-            // reads, the GL_STENCIL_TEST dual-write above.
-            case 0x0BF2: NativeRasterState.current().logicOpEnabled(enabled);
-                Lane2StateMirror.current().setLogicOpEnabled(enabled); break; // GL_COLOR_LOGIC_OP
+            // toggle that landed only in the flat record left the key stale, so the
+            // excursion inherited stencil/logic-op off whatever the guest set (state census B-7).
+            // #1822: both also land in the native record Lane 2's group capture reads.
+            case 0x0B90: // GL_STENCIL_TEST
+                NativeRasterState.current().stencilTestEnabled(enabled);
+                Lane2StateMirror.current().setStencilTestEnabled(enabled);
+                break;
+            case 0x0BF2: // GL_COLOR_LOGIC_OP
+                NativeRasterState.current().logicOpEnabled(enabled);
+                Lane2StateMirror.current().setLogicOpEnabled(enabled);
+                break;
             case 0x0B44: NativeRasterState.current().cullEnabled(enabled); break; // GL_CULL_FACE
-            case 0x0C11: NativeRasterState.current().noteScissorToggle();
-                NativeRasterState.current().scissorTest(enabled); break; // GL_SCISSOR_TEST
+            case 0x0C11: NativeRasterState.current().scissorTest(enabled); break; // GL_SCISSOR_TEST
             case 0x8037: NativeRasterState.current().polygonOffsetFillEnabled(enabled); break; // GL_POLYGON_OFFSET_FILL
             // #1822: the line/point offset enables land beside fill - the capture picks the one
             // matching the front polygon mode, so a wireframe batch reads its own enable.
             case 0x2A02: NativeRasterState.current().polygonOffsetLineEnabled(enabled); break; // GL_POLYGON_OFFSET_LINE
             case 0x2A01: NativeRasterState.current().polygonOffsetPointEnabled(enabled); break; // GL_POLYGON_OFFSET_POINT
-            case 0x0DE1: // GL_TEXTURE_2D
-                NativeTextureBindings.current().enabled2d(enabled);
+            case 0x0DE1: { // GL_TEXTURE_2D
+                NativeTextureBindings bindings = NativeTextureBindings.current();
                 if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-                    // In single-table mode the table is the state store every route
-                    // writes: the raw route's binds and active-unit selections are
-                    // adopted into it (bindTextureRoute / activeTextureRoute), but
-                    // this enable never was, so the entry adoption (syncToHousehold)
-                    // republished the table's older flag over the raw caller's newer
-                    // one - a raw glDisable(GL_TEXTURE_2D) was resurrected as enabled
-                    // at every excursion entrance, and the excursion's variant gate,
-                    // seeded from the household, inherited the resurrection. The
-                    // table's setter lands on the table's active unit, which the
-                    // raw route keeps current through the same adoption.
-                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
-                            .setTexture2dEnabled(enabled);
-                }
-                // The converter's fixed-function key reads the GLSM unit state
-                // (FragmentKey.packFromState: enabled && bound), and this raw call
-                // used to land only in the native record - so a fixed-function
-                // caller that enabled texturing here still got the sampler-less
-                // fragment variant and every textured quad drew as flat vertex
-                // colour (glprobe checker family, residual hunt (b)). The GLSM
-                // door is the same one the bind forwarding above uses: it writes
-                // the active unit's state and, while a list records, records the
-                // enable instead of mutating live state, as GL requires.
-                if (enabled) {
-                    GLSMTextures.enableTexture();
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable table =
+                            org.soutalab.facet.vulkan.lane2.RenderStateTable.current();
+                    int unit = textureUnit >= 0 ? textureUnit : table.activeTextureUnit();
+                    if (textureUnit < 0) {
+                        int nativeUnit = bindings.activeUnit();
+                        if (nativeUnit >= org.soutalab.facet.vulkan.lane2.RenderStateTable.TEXTURE_UNITS) {
+                            unit = nativeUnit;
+                        }
+                    }
+                    bindings.enabled2d(unit, enabled);
+                    if (unit >= 0 && unit < org.soutalab.facet.vulkan.lane2.RenderStateTable.TEXTURE_UNITS) {
+                        // In single-table mode the table is the state store every route writes;
+                        // a selected unit above the 16-seat table has no table slot to update.
+                        table.setTexture2dEnabled(enabled);
+                        // The mirror's single texture-2D flag is the base sampler's, adopted by
+                        // syncFromHousehold at excursion exit; a base-unit toggle must move it or
+                        // the exit adoption resurrects the pre-excursion value.
+                        if (unit == 0) Lane2StateMirror.current().setTexture2dEnabled(enabled);
+                    }
                 } else {
-                    GLSMTextures.disableTexture();
+                    bindings.enabled2d(enabled);
+                    Lane2StateMirror.current().setTexture2dEnabled(enabled);
                 }
                 break;
+            }
             default: break;
         }
     }
@@ -1443,11 +1675,53 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         if (capability < 0 || capability >= 0x10000 || index < 0) {
             return;
         }
+        final boolean compileOnly =
+                DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE;
+        // Route through GLSMEnable so the indexed command is recorded into display lists,
+        // executes through the executor outside GL_COMPILE, and invalidates the cached
+        // blend/scissor enable where the indexed write makes it stale.
+        if (enabled) {
+            GLSMEnable.glEnablei(capability, index);
+        } else {
+            GLSMEnable.glDisablei(capability, index);
+        }
+        if (compileOnly) {
+            return;
+        }
         if (index == 0) {
             // Scalar seat writes without the scalar broadcast: setCapability would also
             // reset the indexed default/exceptions for the other indices.
             GlsmEnableState.current().setIndexed(capability, 0, enabled);
-            setCapabilitySeatsOnly(capability, enabled);
+            switch (capability) {
+                case 0x0BC0: // GL_ALPHA_TEST
+                    GLSMDepthStencilAlpha.applyAlphaTestEnabledState(enabled);
+                    break;
+                case 0x0DE1: // GL_TEXTURE_2D
+                    GLSMTextures.applyTexture2DEnabledState(enabled);
+                    break;
+                case 0x0B50: // GL_LIGHTING
+                    org.soutalab.facet.glcompat.GLStateManager.getLightingState().setEnabled(enabled);
+                    break;
+                case 0x4000: // GL_LIGHT0
+                case 0x4001: { // GL_LIGHT1
+                    int lightIndex = capability - 0x4000;
+                    org.soutalab.facet.glcompat.stacks.BooleanStateStack[] lightStates =
+                            org.soutalab.facet.glcompat.GLStateManager.getLightStates();
+                    if (lightIndex < lightStates.length) {
+                        lightStates[lightIndex].setEnabled(enabled);
+                    }
+                    break;
+                }
+                case 0x0B57: // GL_COLOR_MATERIAL
+                    org.soutalab.facet.glcompat.GLStateManager.getColorMaterial().setEnabled(enabled);
+                    break;
+                default:
+                    break;
+            }
+            if (capability == 0x0C11) {
+                NativeRasterState.current().noteScissorToggle();
+            }
+            mirrorCapabilitySeats(capability, enabled);
             return;
         }
         GlsmEnableState.current().setIndexed(capability, index, enabled);
@@ -1467,7 +1741,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * only in the indexed record and must not move the scalar seat.
      */
     public static void viewportIndexed(int index, float x, float y, float width, float height) {
-        GlsmIndexedRasterState.current().viewportIndexed(index, x, y, width, height);
+        // The scalar mirror is conditional on the owner accepting the write:
+        // a refused call (non-finite component, negative size) moves no state.
+        boolean accepted = GlsmIndexedRasterState.current().viewportIndexed(index, x, y, width, height);
+        if (!accepted) {
+            recordIndexedRasterRefusal();
+            return;
+        }
         if (index == 0) {
             FramebufferViewportState.current().set(Math.round(x), Math.round(y),
                     Math.round(width), Math.round(height));
@@ -1476,17 +1756,29 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** Records one indexed scissor box (glScissorIndexed, q-1182); index 0 also takes the scalar seat. */
     public static void scissorIndexed(int index, int x, int y, int width, int height) {
-        GlsmIndexedRasterState.current().scissorIndexed(index, x, y, width, height);
+        boolean accepted = GlsmIndexedRasterState.current().scissorIndexed(index, x, y, width, height);
+        if (!accepted) {
+            recordIndexedRasterRefusal();
+            return;
+        }
         if (index == 0) {
             NativeRasterState.current().noteScissorCall();
             NativeRasterState.current().scissor(x, y, width, height);
         }
     }
 
+    /** Records the GL error for an indexed viewport/scissor write the owner refused. */
+    private static void recordIndexedRasterRefusal() {
+        // Indexed viewport/scissor writes are not display-list recorded, so there is
+        // no replay pass to re-enter this guard: record the refusal immediately even
+        // while a list is being compiled.
+        DirectGlExecutor.EXECUTOR.recordError(0x0501); // GL_INVALID_VALUE
+    }
+
     /** Records one indexed depth range (glDepthRangeIndexed, q-1182); index 0 also takes the scalar seat. */
     public static void depthRangeIndexed(int index, double near, double far) {
-        GlsmIndexedRasterState.current().depthRangeIndexed(index, near, far);
-        if (index == 0) {
+        boolean accepted = GlsmIndexedRasterState.current().depthRangeIndexed(index, near, far);
+        if (accepted && index == 0) {
             GLSMDepthStencilAlpha.glDepthRange(near, far);
         }
     }
@@ -1514,10 +1806,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x2A02: return NativeRasterState.current().polygonOffsetLineEnabled(); // GL_POLYGON_OFFSET_LINE
             case 0x2A01: return NativeRasterState.current().polygonOffsetPointEnabled(); // GL_POLYGON_OFFSET_POINT
             case 0x0DE1: { // GL_TEXTURE_2D
+                NativeTextureBindings textures = NativeTextureBindings.current();
                 if (game != null) {
+                    int nativeUnit = textures.activeUnit();
+                    if (nativeUnit >= org.soutalab.facet.vulkan.lane2.RenderStateTable.TEXTURE_UNITS) {
+                        return textures.enabled2d(nativeUnit);
+                    }
                     return game.texture2dEnabled(game.activeTextureUnit());
                 }
-                NativeTextureBindings textures = NativeTextureBindings.current();
                 return textures.enabled2d(textures.activeUnit());
             }
             // The mirror is the authority for these three: vanilla's GlStateManager cache can skip the native
@@ -1570,10 +1866,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** The record of a raw {@code glAlphaFunc}, for the query fallback when no backend mirror exists. */
     public static void noteAlphaFunc(int func, float reference) {
+        if (Float.isNaN(reference)) {
+            return;
+        }
         DirectGlCaptureEntry entry = installed;
         if (entry != null) {
             entry.attribAlphaFunc = func;
-            entry.attribAlphaReference = reference;
+            entry.attribAlphaReference = Math.max(0.0f, Math.min(1.0f, reference));
         }
     }
 
@@ -1613,7 +1912,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         } finally {
             DirectGlDispatcher.exitLane3();
         }
-        Lane2StateMirror.current().register().setActiveProgramId(program);
+        if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+            Lane2StateMirror.current().register().setActiveProgramId(program);
+        }
     }
 
     // Texture-unit query census: one line per pname for the life of this JVM.
@@ -1843,7 +2144,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** The pointer form of the tex-env write: the colour pname reads four floats, the rest one. */
     private static void texEnvFloats(int target, int pname, long values) {
-        if (values == 0L || target != 0x2300) { // GL_TEXTURE_ENV
+        int components = pname == 0x2201 ? 4 : 1; // GL_TEXTURE_ENV_COLOR
+        boolean accepted = GLSMTexEnvGen.glTexEnv(target, pname,
+                values != 0L ? MemoryUtil.memFloatBuffer(values, components)
+                        : java.nio.FloatBuffer.allocate(0));
+        if (!accepted || values == 0L || target != 0x2300) { // GL_TEXTURE_ENV
             return;
         }
         org.soutalab.facet.vulkan.NativeTextureEnvironment env =
@@ -1856,9 +2161,28 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         }
     }
 
+    /** The int-pointer form of the tex-env write, converged the same way. */
+    private static void texEnvInts(int target, int pname, long values) {
+        int components = pname == 0x2201 ? 4 : 1; // GL_TEXTURE_ENV_COLOR
+        boolean accepted = GLSMTexEnvGen.glTexEnv(target, pname,
+                values != 0L ? MemoryUtil.memIntBuffer(values, components)
+                        : java.nio.IntBuffer.allocate(0));
+        if (!accepted || values == 0L || target != 0x2300 || pname == 0x2201) {
+            return;
+        }
+        org.soutalab.facet.vulkan.NativeTextureEnvironment.current()
+                .parameter(target, pname, MemoryUtil.memGetInt(values));
+    }
+
     /** The float form of the tex-env read. */
     private static void getTexEnvFloats(int target, int pname, long out) {
-        if (out == 0L || target != 0x2300) { // GL_TEXTURE_ENV
+        java.nio.FloatBuffer scratch = java.nio.FloatBuffer.allocate(4);
+        boolean accepted = GLSMTexEnvGen.glGetTexEnv(target, pname, scratch);
+        if (!accepted || out == 0L) {
+            return;
+        }
+        if (target != 0x2300) { // GL_TEXTURE_ENV; POINT_SPRITE answers from the seat scratch
+            MemoryUtil.memPutFloat(out, scratch.get(0));
             return;
         }
         org.soutalab.facet.vulkan.NativeTextureEnvironment env =
@@ -1869,6 +2193,66 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             }
         } else {
             MemoryUtil.memPutFloat(out, env.activeParameter(target, pname));
+        }
+    }
+
+    // Capture texgen: the GLSM seat validates and records refusals
+    // first; the NativeTexGen rendering seat mirrors only accepted
+    // calls, so a non-finite plane cannot mutate it before refusal.
+    private static void texGenModeMirror(int coord, int pname, int mode) {
+        if (pname == 0x2500 && coord >= 0x2000 && coord <= 0x2003) { // GL_TEXTURE_GEN_MODE, GL_S..GL_Q
+            org.soutalab.facet.vulkan.NativeTexGen.current().setMode(coord - 0x2000, mode);
+        }
+    }
+
+    private static void texGenPlaneMirror(int coord, int pname, float a, float b, float c, float d) {
+        if (coord >= 0x2000 && coord <= 0x2003) {
+            org.soutalab.facet.vulkan.NativeTexGen.current().setPlane(coord - 0x2000, pname, a, b, c, d);
+        }
+    }
+
+    private static void texGenFloats(int coord, int pname, long values) {
+        int components = pname == 0x2500 ? 1 : 4; // GL_TEXTURE_GEN_MODE
+        boolean accepted = GLSMTexEnvGen.glTexGen(coord, pname,
+                values != 0L ? MemoryUtil.memFloatBuffer(values, components)
+                        : java.nio.FloatBuffer.allocate(0));
+        if (!accepted || values == 0L) {
+            return;
+        }
+        if (pname == 0x2500) {
+            texGenModeMirror(coord, pname, Math.round(MemoryUtil.memGetFloat(values)));
+        } else {
+            texGenPlaneMirror(coord, pname, MemoryUtil.memGetFloat(values),
+                    MemoryUtil.memGetFloat(values + 4L), MemoryUtil.memGetFloat(values + 8L),
+                    MemoryUtil.memGetFloat(values + 12L));
+        }
+    }
+
+    private static void texGenInts(int coord, int pname, long values) {
+        int components = pname == 0x2500 ? 1 : 4;
+        boolean accepted = GLSMTexEnvGen.glTexGen(coord, pname,
+                values != 0L ? MemoryUtil.memIntBuffer(values, components)
+                        : java.nio.IntBuffer.allocate(0));
+        if (accepted && values != 0L && pname == 0x2500) {
+            texGenModeMirror(coord, pname, MemoryUtil.memGetInt(values));
+        }
+    }
+
+    private static void texGenDoubles(int coord, int pname, long values) {
+        int components = pname == 0x2500 ? 1 : 4;
+        boolean accepted = GLSMTexEnvGen.glTexGen(coord, pname,
+                values != 0L ? MemoryUtil.memDoubleBuffer(values, components)
+                        : java.nio.DoubleBuffer.allocate(0));
+        if (!accepted || values == 0L) {
+            return;
+        }
+        if (pname == 0x2500) {
+            texGenModeMirror(coord, pname, (int) Math.round(MemoryUtil.memGetDouble(values)));
+        } else {
+            texGenPlaneMirror(coord, pname, (float) MemoryUtil.memGetDouble(values),
+                    (float) MemoryUtil.memGetDouble(values + 8L),
+                    (float) MemoryUtil.memGetDouble(values + 16L),
+                    (float) MemoryUtil.memGetDouble(values + 24L));
         }
     }
 
@@ -2044,6 +2428,17 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** {@code glDeleteLists} from the transformer's route. */
     public static void deleteListsRoute(int first, int range) {
+        if (range < 0) {
+            // Converge with the GLSM seat instead of silently dropping the
+            // call: GL_INVALID_VALUE, and no list is deleted.
+            DirectGlDispatcher.enterLane3();
+            try {
+                GLSMDraws.glDeleteLists(first, range);
+            } finally {
+                DirectGlDispatcher.exitLane3();
+            }
+            return;
+        }
         DirectGlCaptureEntry entry = installed;
         if (entry != null && first > 0 && range > 0) {
             entry.deleteListsRange(first, range);
@@ -2571,6 +2966,38 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 ? callSite(5) : "";
     }
 
+    /** Records a four-component GL_TEXTURE_BORDER_COLOR vector from either pointer spelling. */
+    private static void setBorderColorVector(boolean dsa, String name, int targetOrTexture, long values) {
+        float red;
+        float green;
+        float blue;
+        float alpha;
+        if (name.endsWith("fv")) {
+            red = MemoryUtil.memGetFloat(values);
+            green = MemoryUtil.memGetFloat(values + 4L);
+            blue = MemoryUtil.memGetFloat(values + 8L);
+            alpha = MemoryUtil.memGetFloat(values + 12L);
+        } else {
+            boolean unsigned = name.endsWith("Iuiv");
+            red = borderColorComponent(MemoryUtil.memGetInt(values), unsigned);
+            green = borderColorComponent(MemoryUtil.memGetInt(values + 4L), unsigned);
+            blue = borderColorComponent(MemoryUtil.memGetInt(values + 8L), unsigned);
+            alpha = borderColorComponent(MemoryUtil.memGetInt(values + 12L), unsigned);
+        }
+        CaptureUploadContext context = CaptureUploadContext.current();
+        if (dsa) {
+            context.setTextureBorderColor(targetOrTexture, red, green, blue, alpha, paramSite());
+        } else {
+            context.setTextureBorderColorBound(targetOrTexture, red, green, blue, alpha, paramSite());
+        }
+    }
+
+    private static float borderColorComponent(int bits, boolean unsigned) {
+        return unsigned
+                ? ((long) bits & 0xFFFFFFFFL) / (float) 0xFFFFFFFFL
+                : bits / (float) Integer.MAX_VALUE;
+    }
+
     /** The first element of an array-valued texture parameter: every scalar pname this record carries is one wide. */
     static int firstParamValue(GlFn fn, long values) {
         if (values == 0L) {
@@ -2702,18 +3129,16 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     /** The transformer's buffer-binding route: the same seat writes the dispatch makes. */
     public static void bindBufferRoute(int target, int name) {
         DirectGlCaptureEntry entry = installed;
-        if (entry == null) {
-            if (target == 0x8892) { // GL_ARRAY_BUFFER
-                NativeGeometryBuffer.bindId(name);
-            }
-            return;
-        }
-        entry.bindBuffer(target, name);
+        if (entry != null) entry.bindBuffer(target, name);
         GLSMBuffers.glBindBuffer(target, name);
     }
 
     /** The transformer's framebuffer-binding route. */
     public static void bindFramebufferRoute(int target, int name) {
+        if (!isValidFramebufferTarget(target)) {
+            DirectGlExecutor.EXECUTOR.recordError(0x0500);
+            return;
+        }
         DirectGlCaptureEntry entry = installed;
         if (entry != null) {
             entry.bindFramebuffer(target, name);
@@ -2742,43 +3167,57 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * face runs inside a dispatcher excursion, so its outcome publishes back
      * to the register at the excursion's exit - the register being the only
      * channel the next excursion seeds from. The executor's binding map is
-     * written unconditionally beside it: the GLSM face is cache-gated, so a
-     * rebind of the very name its cache already holds executes nothing there,
-     * and without this write the map would keep the excursion's stale seed
-     * (and the exit would publish that seed back over the rebind). A bind
-     * being recorded into a display list (GL_COMPILE) executes nothing, so
-     * the map write is skipped there, exactly as the GLSM face skips
-     * execution; COMPILE_AND_EXECUTE executes, and the write stands.
+     * written beside it when GLSM accepts the bind: the GLSM face is cache-gated,
+     * so a rebind of the very name its cache already holds executes nothing
+     * there, and without this write the map would keep the excursion's stale
+     * seed (and the exit would publish that seed back over the rebind). A bind
+     * being recorded into a display list (GL_COMPILE) or refused (proxy target,
+     * rejected deferred delete) executes nothing, so the mirrors and map write
+     * are skipped there, exactly as the GLSM face skips execution;
+     * COMPILE_AND_EXECUTE executes, and the write stands.
      */
     public static void bindTextureRoute(int target, int texture) {
         if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
             // The GUI texture trace's raw-route seat: before the note below files the name.
             org.soutalab.facet.vulkan.GuiTexTrace.rawBind(target, texture);
         }
-        NativeTextureBindings.current().noteBoundTexture(target, texture);
-        if (target == 0x0DE1 // GL_TEXTURE_2D
-                && org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-            // In single-table mode the entry adoption (RenderStateTable.syncToHousehold)
-            // republishes the table's per-unit names over the Native ledger, so a raw
-            // bind the table never heard of was overwritten by the table's older name
-            // before the excursion body ran. The table is the state store every route
-            // writes in this mode - the manager route writes it in its mixin - so the
-            // raw bind lands there too, on the raw route's own active unit, the unit
-            // the note above filed the name under (the table holds 16 units; a name
-            // on a higher unit has no table slot and the adoption never covered it).
-            // The note itself stays before entry: the excursion seeds from the
-            // household registers, and a note that lands after the seeding leaves the
-            // excursion's draws keyed by the previous bind (measured: GUI icon/widget
-            // batches sampling the wrong texture).
-            int unit = NativeTextureBindings.current().activeUnit();
-            if (unit < 16) {
-                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().bindTexture(unit, texture);
+        // GLSM owns the acceptance/lifetime decision (proxy target, rejected deferred
+        // delete); a refused or GL_COMPILE-recorded bind must not pre-write the Lane 2
+        // ledgers or the executor map before the GLSM face has spoken.
+        final boolean accepted = GLSMTextures.acceptsTextureBind(target, texture);
+        if (!accepted) {
+            // Still route the command and refusal through GLSM (display-list record,
+            // GL_INVALID_ENUM on proxy); no excursion means no sync may move a mirror.
+            GLSMTextures.glBindTexture(target, texture);
+            return;
+        }
+        final boolean execute = DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE;
+        if (execute) {
+            NativeTextureBindings.current().noteBoundTexture(target, texture);
+            if (target == 0x0DE1 // GL_TEXTURE_2D
+                    && org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                // In single-table mode the entry adoption (RenderStateTable.syncToHousehold)
+                // republishes the table's per-unit names over the Native ledger, so a raw
+                // bind the table never heard of was overwritten by the table's older name
+                // before the excursion body ran. The table is the state store every route
+                // writes in this mode - the manager route writes it in its mixin - so the
+                // raw bind lands there too, on the raw route's own active unit, the unit
+                // the note above filed the name under (the table holds 16 units; a name
+                // on a higher unit has no table slot and the adoption never covered it).
+                // The note itself stays before entry: the excursion seeds from the
+                // household registers, and a note that lands after the seeding leaves the
+                // excursion's draws keyed by the previous bind (measured: GUI icon/widget
+                // batches sampling the wrong texture).
+                int unit = NativeTextureBindings.current().activeUnit();
+                if (unit < 16) {
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().bindTexture(unit, texture);
+                }
             }
         }
         DirectGlDispatcher.enterLane3();
         try {
             GLSMTextures.glBindTexture(target, texture);
-            if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+            if (execute) {
                 DirectGlExecutor.EXECUTOR.bindTexture(target, texture);
             }
         } finally {
@@ -2792,32 +3231,43 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * {@code GL11.glActiveTexture} issues. The Native ledger takes the unit
      * index (its readers add the GL_TEXTURE0 base back, the form the capture
      * dispatch's SEM_ACTIVE_TEXTURE case pins), the GLSM face takes the enum,
-     * and the executor's unit follows unconditionally inside the excursion -
-     * the GLSM face is cache-gated the same way, so reselection of the unit
-     * it already holds would otherwise leave the converter working on the
-     * seeded unit while the guest's binds land on another.
+     * and for a valid executing call the executor's unit follows inside the
+     * excursion - the GLSM face is cache-gated the same way, so reselection
+     * of the unit it already holds would otherwise leave the converter
+     * working on the seeded unit while the guest's binds land on another.
+     * An invalid unit is refused before any mirror or executor write.
      */
     public static void activeTextureRoute(int unit) {
         if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
             org.soutalab.facet.vulkan.GuiTexTrace.rawUnit(unit - 0x84C0);
         }
-        NativeTextureBindings.current().activeUnit(unit - 0x84C0);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
-            // The table's active unit is the one the entry adoption imposes on the
-            // ledger, so a raw unit selection the table never heard of left the two
-            // stores pointing at different units and the next routed bind landed on
-            // the wrong slot of one of them. The manager route keeps the table's
-            // unit current in its mixin; the raw route does the same here (the
-            // table holds 16 units; a higher selection has no table seat).
-            int index = unit - 0x84C0;
-            if (index >= 0 && index < 16) {
-                org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setActiveTextureUnit(index);
+        final boolean accepted = GLSMTextures.isValidTextureUnit(unit);
+        if (!accepted) {
+            // Still route the command and refusal through GLSM (display-list record,
+            // GL_INVALID_ENUM); no excursion means no sync may move a mirror.
+            GLSMTextures.glActiveTexture(unit);
+            return;
+        }
+        final boolean execute = DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE;
+        if (execute) {
+            NativeTextureBindings.current().activeUnit(unit - 0x84C0);
+            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+                // The table's active unit is the one the entry adoption imposes on the
+                // ledger, so a raw unit selection the table never heard of left the two
+                // stores pointing at different units and the next routed bind landed on
+                // the wrong slot of one of them. The manager route keeps the table's
+                // unit current in its mixin; the raw route does the same here (the
+                // table holds 16 units; a higher selection has no table seat).
+                int index = unit - 0x84C0;
+                if (index >= 0 && index < 16) {
+                    org.soutalab.facet.vulkan.lane2.RenderStateTable.current().setActiveTextureUnit(index);
+                }
             }
         }
         DirectGlDispatcher.enterLane3();
         try {
             GLSMTextures.glActiveTexture(unit);
-            if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
+            if (execute) {
                 DirectGlExecutor.EXECUTOR.activeTexture(unit);
             }
         } finally {
@@ -2907,6 +3357,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * kind-aware; the shader/program family seats tag SHADER / PROGRAM explicitly
      * because their names come out of the converter's own id space.
      */
+    private static int reserveFreshBufferName() {
+        return DirectGlExecutor.EXECUTOR.reserveBufferName();
+    }
+
     private long generate(GlFn fn, long[] c) {
         if (GlsmNameLedger.kindForGenerateName(fn.name) == GlsmNameLedger.NameKind.TEXTURE) {
             // Raw texture generation is the lifetime's retirement point, as it is in
@@ -2919,10 +3373,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             // ruling item 25): they live in the GLSM allocator's space - the same space
             // glIsList and glDeleteLists answer from - so generation, query and deletion can
             // never split. The allocator hands out a contiguous range, which Minecraft relies
-            // on (RenderGlobal's star lists are base, base+1, base+2). The spec: a range of
-            // zero (or less) generates nothing and returns 0.
+            // on (RenderGlobal's star lists are base, base+1, base+2). The GLSM seat owns
+            // the range ruling: zero generates nothing and returns 0, a negative range
+            // records GL_INVALID_VALUE and returns 0.
             int range = (int) c[0];
-            return range <= 0 ? 0 : GLSMDraws.glGenLists(range);
+            return GLSMDraws.glGenLists(range);
         }
         if ("glCreateShaderProgramv".equals(fn.name)) {
             // Scalar-return form whose pointer argument is an INPUT (the shader source
@@ -2951,10 +3406,19 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GlsmNameLedger.current().addName(id, GlsmNameLedger.NameKind.PROGRAM);
                 return id;
             }
+            GlsmNameLedger.NameKind kind = GlsmNameLedger.kindForGenerateName(fn.name);
+            if (kind == GlsmNameLedger.NameKind.BUFFER) {
+                int first = 0;
+                for (int i = 0; i < range; i++) {
+                    int name = reserveFreshBufferName();
+                    if (i == 0) first = name;
+                    GlsmNameLedger.current().addName(name, kind);
+                }
+                return first;
+            }
             int scalar = RenderObjectIds.reserve(range);
             for (int i = 0; i < range; i++) {
-                GlsmNameLedger.current().addName(scalar + i,
-                        GlsmNameLedger.kindForGenerateName(fn.name));
+                GlsmNameLedger.current().addName(scalar + i, kind);
             }
             return scalar;
         }
@@ -2983,7 +3447,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         int n = countFromArgs(fn, c, outIndex);
         GlsmNameLedger.NameKind kind = GlsmNameLedger.kindForGenerateName(fn.name);
         for (int i = 0; i < n; i++) {
-            int name = RenderObjectIds.reserve(1);
+            int name = kind == GlsmNameLedger.NameKind.BUFFER
+                    ? reserveFreshBufferName() : RenderObjectIds.reserve(1);
             GlsmNameLedger.current().addName(name, kind);
             MemoryUtil.memPutInt(out + (long) i * 4L, name);
         }
@@ -3031,6 +3496,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             boolean vertexArrays = "glDeleteVertexArrays".equals(family);
             boolean renderbuffers = "glDeleteRenderbuffers".equals(family);
             boolean textures = "glDeleteTextures".equals(family);
+            boolean samplers = "glDeleteSamplers".equals(family);
             for (int i = 0; i < count; i++) {
                 int name = MemoryUtil.memGetInt(names + (long) i * 4L);
                 // Kind-aware: this delete retires only its own family's claim, so a
@@ -3052,6 +3518,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 if (framebuffers) {
                     forgetFramebuffer(name);
+                }
+                if (samplers) {
+                    GLSMTextures.glDeleteSamplers(name);
                 }
             }
             return;
@@ -3091,6 +3560,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 }
                 if ("glDeleteFramebuffers".equals(family)) {
                     forgetFramebuffer(name);
+                }
+                if ("glDeleteSamplers".equals(family)) {
+                    GLSMTextures.glDeleteSamplers(name);
                 }
             }
         }
@@ -3349,11 +3821,23 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case "glGetVertexAttribPointerv":
                 getVertexAttribPointer(obj, pname, out);
                 return;
-            case "glGetTexParameteriv":
-                MemoryUtil.memPutInt(out, GLSMTextures.glGetTexParameteri(obj, pname));
+            case "glGetTextureParameteriv":
+            case "glGetTextureParameterfv":
+            case "glGetTextureParameterIiv":
+            case "glGetTextureParameterIuiv":
+                DirectGlCaptureQueryRouter.getTextureParameter(fn.name, obj, pname, out);
                 return;
+            case "glGetTexParameteriv":
             case "glGetTexParameterfv":
-                MemoryUtil.memPutFloat(out, GLSMTextures.glGetTexParameterf(obj, pname));
+            case "glGetTexParameterIiv":
+            case "glGetTexParameterIuiv":
+                if (pname == 0x1004) { // GL_TEXTURE_BORDER_COLOR - four components
+                    getTexParameter(fn.name, obj, pname, out);
+                } else if (fn.name.endsWith("fv")) {
+                    MemoryUtil.memPutFloat(out, GLSMTextures.glGetTexParameterf(obj, pname));
+                } else {
+                    MemoryUtil.memPutInt(out, GLSMTextures.glGetTexParameteri(obj, pname));
+                }
                 return;
             case "glGetSamplerParameteriv": case "glGetSamplerParameterIiv": case "glGetSamplerParameterIuiv":
                 if (pname == 0x1004) {
@@ -3506,6 +3990,11 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     /** The non-DSA tex-parameter query for the transformer's natives: (target, pname, out). */
     public static void getTexParameter(String name, int target, int paramPname, long out) {
         DirectGlCaptureQueryRouter.getTexParameter(name, target, paramPname, out);
+    }
+
+    /** The DSA tex-parameter query for the transformer's natives: (texture, pname, out). */
+    public static void getTextureParameter(String name, int textureName, int paramPname, long out) {
+        DirectGlCaptureQueryRouter.getTextureParameter(name, textureName, paramPname, out);
     }
 
     /**

@@ -9,6 +9,8 @@ import org.soutalab.facet.glcompat.DisplayListManager;
 import org.soutalab.facet.glcompat.GLContextState;
 import org.soutalab.facet.glcompat.GLSMBlend;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.vulkan.NativeRasterState;
+import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -98,5 +100,8 @@ class BlendEquationSeparateIDisplayListTest {
 
         assertEquals(GL_FUNC_SUBTRACT, ctx.blendState.getEquationRgb());
         assertEquals(GL_FUNC_REVERSE_SUBTRACT, ctx.blendState.getEquationAlpha());
+        GLSMBlend.glBlendEquation(GL_FUNC_ADD);
+        NativeRasterState.current().blendEquation(GL_FUNC_ADD, GL_FUNC_ADD);
+        RenderStateTable.current().setBlendEquation(GL_FUNC_ADD, GL_FUNC_ADD);
     }
 }

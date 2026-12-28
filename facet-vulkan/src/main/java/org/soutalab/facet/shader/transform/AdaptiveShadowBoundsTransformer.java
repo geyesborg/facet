@@ -137,28 +137,93 @@ final class AdaptiveShadowBoundsTransformer {
 
     static boolean checksBounds(String body, String coordinate) {
         // Packs use either a bounds helper, a centered X test, or explicit comparisons on both axes.
-        // Scan the body in place instead of lower-casing the whole helper
-        // body (and the coordinate name) to look for these ASCII markers:
-        // an ASCII case-insensitive hit is a hit the old lower-cased
-        // contains would also find, since toLowerCase folds those same
-        // ASCII letters. A body or coordinate with a non-ASCII character
-        // keeps the old path, so any Unicode fold into a marker still
-        // resolves exactly as before.
-        if (!isAscii(body) || !isAscii(coordinate)) {
-            String lowerBody = body.toLowerCase(Locale.ROOT);
-            String coord = coordinate.toLowerCase(Locale.ROOT);
-            return lowerBody.contains("shadowbounds") || lowerBody.contains("issampleinshadowmap")
-                || lowerBody.contains("abs(" + coord + ".x)")
-                || (lowerBody.contains(coord + ".x>") && lowerBody.contains(coord + ".x<")
-                    && lowerBody.contains(coord + ".y>") && lowerBody.contains(coord + ".y<"));
+        // The authored camelCase helper names and the coordinate
+        // as written are searched in place
+        // with the intrinsic contains/indexOf first: a naive scalar
+        // case-insensitive scan of the whole helper body loses badly
+        // to that. Only when no authored spelling hits and the body
+        // or coordinate carries an upper-case or non-ASCII character
+        // (which could fold into a marker, the Kelvin sign included)
+        // does the old lower-cased search run, so every body rules
+        // exactly as the lower-cased contains did; an all-lower-case
+        // body resolves its lower-case markers with no copy at all.
+        if (body.length() > 192) {
+            // Long helper bodies keep the intrinsic fold whole: the
+            // exact pre-searches below would only add scans ahead
+            // of it there.
+            return foldedChecksBounds(body, coordinate);
         }
-        return containsAsciiIgnoreCase(body, "shadowbounds")
-            || containsAsciiIgnoreCase(body, "issampleinshadowmap")
-            || containsCoordinate(body, coordinate, "abs(", ".x)")
-            || (containsCoordinate(body, coordinate, "", ".x>")
-                && containsCoordinate(body, coordinate, "", ".x<")
-                && containsCoordinate(body, coordinate, "", ".y>")
-                && containsCoordinate(body, coordinate, "", ".y<"));
+        if (body.contains("shadowBounds") || body.contains("isSampleInShadowMap")) {
+            return true;
+        }
+        boolean centered = false;
+        boolean xGreater = false;
+        boolean xLess = false;
+        boolean yGreater = false;
+        boolean yLess = false;
+        if (!coordinate.isEmpty()) {
+            for (int from = 0; ; ) {
+                int at = body.indexOf(coordinate, from);
+                if (at < 0) {
+                    break;
+                }
+                int after = at + coordinate.length();
+                if (at >= 4 && body.regionMatches(at - 4, "abs(", 0, 4)
+                        && after + 3 <= body.length()
+                        && body.regionMatches(after, ".x)", 0, 3)) {
+                    centered = true;
+                }
+                if (after + 3 <= body.length() && body.charAt(after) == '.') {
+                    char axis = body.charAt(after + 1);
+                    char comparison = body.charAt(after + 2);
+                    if (axis == 'x' && comparison == '>') {
+                        xGreater = true;
+                    } else if (axis == 'x' && comparison == '<') {
+                        xLess = true;
+                    } else if (axis == 'y' && comparison == '>') {
+                        yGreater = true;
+                    } else if (axis == 'y' && comparison == '<') {
+                        yLess = true;
+                    }
+                }
+                from = at + 1;
+            }
+        } else {
+            centered = body.contains("abs(.x)");
+            xGreater = body.contains(".x>");
+            xLess = body.contains(".x<");
+            yGreater = body.contains(".y>");
+            yLess = body.contains(".y<");
+        }
+        if (centered || (xGreater && xLess && yGreater && yLess)) {
+            // An exact coordinate hit is only trusted for an ASCII
+            // coordinate: ASCII folds the same alone and inside the
+            // body, but a non-ASCII coordinate can fold differently
+            // in context (a final sigma in "A\u03a3" alone, a
+            // non-final one before ".x"), so an exact hit there does
+            // not prove the folded search hits. Those rule through
+            // the folded search, exactly as before. The ASCII
+            // helper-name hits above are safe for the same reason:
+            // ASCII letters fold context-free. Checking only on a
+            // would-be hit keeps unguarded bodies at the old cost.
+            return isAscii(coordinate)
+                || foldedChecksBounds(body, coordinate);
+        }
+        if (!needsFold(body) && !needsFold(coordinate)) {
+            return body.contains("shadowbounds")
+                    || body.contains("issampleinshadowmap");
+        }
+        return foldedChecksBounds(body, coordinate);
+    }
+
+    /** The lower-cased marker search, exactly as it always ruled. */
+    private static boolean foldedChecksBounds(String body, String coordinate) {
+        String lowerBody = body.toLowerCase(Locale.ROOT);
+        String coord = coordinate.toLowerCase(Locale.ROOT);
+        return lowerBody.contains("shadowbounds") || lowerBody.contains("issampleinshadowmap")
+            || lowerBody.contains("abs(" + coord + ".x)")
+            || (lowerBody.contains(coord + ".x>") && lowerBody.contains(coord + ".x<")
+                && lowerBody.contains(coord + ".y>") && lowerBody.contains(coord + ".y<"));
     }
 
     private static boolean isAscii(String value) {
@@ -170,34 +235,15 @@ final class AdaptiveShadowBoundsTransformer {
         return true;
     }
 
-    private static char asciiLower(char c) {
-        return c >= 'A' && c <= 'Z' ? (char) (c + ('a' - 'A')) : c;
-    }
-
-    private static boolean containsAsciiIgnoreCase(String body, String needle) {
-        return containsCoordinate(body, needle, "", "");
-    }
-
-    /** Whether {@code prefix + name + suffix} occurs in {@code body}, ASCII case-insensitively. */
-    private static boolean containsCoordinate(String body, String name, String prefix, String suffix) {
-        int length = prefix.length() + name.length() + suffix.length();
-        int last = body.length() - length;
-        for (int start = 0; start <= last; start++) {
-            if (matchesAt(body, start, prefix)
-                && matchesAt(body, start + prefix.length(), name)
-                && matchesAt(body, start + prefix.length() + name.length(), suffix)) {
+    /** Whether a fold could change this text: upper-case or non-ASCII present. */
+    private static boolean needsFold(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || c > 0x7f) {
                 return true;
             }
         }
         return false;
     }
 
-    private static boolean matchesAt(String body, int start, String needle) {
-        for (int i = 0; i < needle.length(); i++) {
-            if (asciiLower(body.charAt(start + i)) != asciiLower(needle.charAt(i))) {
-                return false;
-            }
-        }
-        return true;
-    }
 }

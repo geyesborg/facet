@@ -61,6 +61,28 @@ public class CompatibilityTransformer {
     private static final String CLOUD_MOVEMENT_TIME_REPLACEMENT =
         "float cloud_movement = (iris_worldTimeSmooth + mod(worldDay,100)*24000.0) / 24.0 * Cloud_Speed;";
 
+    // The caller already found the first match (and read its groups), so
+    // splice the replacement in from that match onward instead of
+    // Matcher.replaceAll resetting the matcher and rescanning the whole
+    // fragment from the start to land on the same first match again.
+    // Every later match gets the same replacement, exactly as the old
+    // replaceAll applied it, and the replacement is inserted literally:
+    // neither caller's replacement holds a group reference or escape for
+    // appendReplacement to interpret (the reference-distance form already
+    // used the literal function overload). Both patterns require literal
+    // text, so no match is empty and the scan always advances. Text
+    // outside the matches is copied once into one presized builder.
+    private static String replaceFromFoundMatch(Matcher matcher, String source,
+            String replacement) {
+        StringBuilder patched = new StringBuilder(source.length() + replacement.length());
+        int copied = 0;
+        do {
+            patched.append(source, copied, matcher.start()).append(replacement);
+            copied = matcher.end();
+        } while (matcher.find());
+        return patched.append(source, copied, source.length()).toString();
+    }
+
     static String patchCaveSkyholeClouds(String fragment) {
         // Every neutralization pattern requires the literal "skyhole", so its
         // absence proves none of the three scans can match; skip them (and the
@@ -68,15 +90,40 @@ public class CompatibilityTransformer {
         if (!fragment.contains("skyhole")) {
             return fragment;
         }
-        // Neutralize each skyhole factor in turn: rgb scale, alpha mix, sky color term.
-        Object[][] neutralizations = {
-            {CLOUD_RGB_SKYHOLE, "VolumetricClouds.rgb *= 1.0;"},
-            {CLOUD_ALPHA_SKYHOLE, "VolumetricClouds.a = mix(VolumetricClouds.a, 1.0, 0.0);"},
-            {SKY_COLOR_SKYHOLE, "isSky ? 0.0 : 0.0"},
-        };
+        // Neutralize each skyhole factor in turn: rgb scale, alpha mix, sky
+        // color term. The cloud patterns both start with the literal
+        // "VolumetricClouds" and the sky-color pattern starts with "isSky",
+        // so no match can begin before that anchor's first occurrence: a
+        // fragment mentioning skyhole without an anchor skips that regex
+        // scan entirely, and with one the matcher only scans from the anchor
+        // onward instead of replaceAll scanning and copying the whole
+        // fragment even when nothing matches. The patterns hold no boundary
+        // anchors or lookaround, so the region cannot change a ruling, and
+        // a fragment no pattern matches comes back as the same instance.
         String patched = fragment;
-        for (Object[] step : neutralizations) {
-            patched = ((Pattern) step[0]).matcher(patched).replaceAll((String) step[1]);
+        int cloudsAt = patched.indexOf("VolumetricClouds");
+        if (cloudsAt >= 0) {
+            Matcher rgbMatcher = CLOUD_RGB_SKYHOLE.matcher(patched);
+            rgbMatcher.region(cloudsAt, patched.length());
+            if (rgbMatcher.find()) {
+                patched = replaceFromFoundMatch(rgbMatcher, patched,
+                    "VolumetricClouds.rgb *= 1.0;");
+                cloudsAt = patched.indexOf("VolumetricClouds");
+            }
+            Matcher alphaMatcher = CLOUD_ALPHA_SKYHOLE.matcher(patched);
+            alphaMatcher.region(cloudsAt, patched.length());
+            if (alphaMatcher.find()) {
+                patched = replaceFromFoundMatch(alphaMatcher, patched,
+                    "VolumetricClouds.a = mix(VolumetricClouds.a, 1.0, 0.0);");
+            }
+        }
+        int skyAt = patched.indexOf("isSky");
+        if (skyAt >= 0) {
+            Matcher skyMatcher = SKY_COLOR_SKYHOLE.matcher(patched);
+            skyMatcher.region(skyAt, patched.length());
+            if (skyMatcher.find()) {
+                patched = replaceFromFoundMatch(skyMatcher, patched, "isSky ? 0.0 : 0.0");
+            }
         }
         return patched;
     }
@@ -130,7 +177,7 @@ public class CompatibilityTransformer {
                     : length(%s) < maxdist ? length(%s) - 1.0 : 100000000.0;
                 """.formatted(position, position, position);
         }
-        return referenceMatcher.replaceAll(matchResult -> replacement);
+        return replaceFromFoundMatch(referenceMatcher, fragment, replacement);
     }
 
     private static void appendAuxiliaryDepthSample(StringBuilder depthSamples, String fragment,
@@ -155,7 +202,8 @@ public class CompatibilityTransformer {
             return fragment;
         }
 
-        String patched = cloudMatcher.replaceAll(CLOUD_MOVEMENT_TIME_REPLACEMENT);
+        String patched = replaceFromFoundMatch(cloudMatcher, fragment,
+            CLOUD_MOVEMENT_TIME_REPLACEMENT);
         if (patched.contains("uniform float iris_worldTimeSmooth;")) {
             return patched;
         }
@@ -317,8 +365,52 @@ public class CompatibilityTransformer {
         }
         String declaration = ShaderPrinter.getFormattedShader(inputDecl.fully_specified_type())
             + " " + name + ";";
-        previousTree.injectVariable(declaration.replaceFirst("\\bin\\b", "out"));
+        previousTree.injectVariable(inQualifierToOut(declaration));
         initializeIfUnassigned(previousTree, inputDecl, name);
+    }
+
+    /**
+     * The synthesized declaration with its first standalone {@code in}
+     * qualifier rewritten to {@code out}, exactly as
+     * {@code replaceFirst("\\bin\\b", "out")} ruled, without recompiling
+     * that regex for every synthesized output. A candidate {@code in}
+     * flanked by ASCII word characters ({@code [A-Za-z0-9_]}) is not
+     * standalone and the scan moves on; a non-ASCII neighbour hands the
+     * whole declaration back to the regex, whose word-boundary ruling
+     * for combining marks is not the ASCII one. Pure, so the contract
+     * test judges it without a shader tree.
+     */
+    static String inQualifierToOut(String declaration) {
+        for (int i = declaration.indexOf("in"); i >= 0; i = declaration.indexOf("in", i + 1)) {
+            boolean beforeOk;
+            if (i == 0) {
+                beforeOk = true;
+            } else {
+                char before = declaration.charAt(i - 1);
+                if (before >= 128) {
+                    return declaration.replaceFirst("\\bin\\b", "out");
+                }
+                beforeOk = !isAsciiWord(before);
+            }
+            boolean afterOk;
+            if (i + 2 == declaration.length()) {
+                afterOk = true;
+            } else {
+                char after = declaration.charAt(i + 2);
+                if (after >= 128) {
+                    return declaration.replaceFirst("\\bin\\b", "out");
+                }
+                afterOk = !isAsciiWord(after);
+            }
+            if (beforeOk && afterOk) {
+                return declaration.substring(0, i) + "out" + declaration.substring(i + 2);
+            }
+        }
+        return declaration;
+    }
+
+    private static boolean isAsciiWord(char c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
     }
 
     private static void initializeIfUnassigned(Transformer tree,

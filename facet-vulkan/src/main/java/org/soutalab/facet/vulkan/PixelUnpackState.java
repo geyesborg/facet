@@ -50,8 +50,8 @@ public final class PixelUnpackState {
     }
 
     /** Records one {@code glPixelStorei} value; the record is {@link GlsmBufferState}'s. */
-    public void pixelStore(int pname, int value) {
-        GlsmBufferState.current().pixelStore(pname, value);
+    public boolean pixelStore(int pname, int value) {
+        return GlsmBufferState.current().pixelStore(pname, value);
     }
 
     /** {@return a recorded pixel-store value} from {@link GlsmBufferState}'s record. */

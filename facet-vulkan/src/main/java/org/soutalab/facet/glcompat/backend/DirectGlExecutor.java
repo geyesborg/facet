@@ -203,11 +203,23 @@ public final class DirectGlExecutor {
     }
 
     public void blendColor(float red, float green, float blue, float alpha) {
-        this.runtime.stateTracker.blendColor(red, green, blue, alpha);
+        // Executor state path for glBlendColor (attrib/GLStateManager restores
+        // bypass the GLSM setter): GL clamps the recorded colour to [0, 1] and
+        // a NaN component refuses the whole call, so tracker and ledger agree
+        // with GL_BLEND_COLOR instead of one seat clamping alone.
+        if (Float.isNaN(red) || Float.isNaN(green) || Float.isNaN(blue) || Float.isNaN(alpha)) {
+            return;
+        }
+        float clampedRed = Math.max(0.0f, Math.min(1.0f, red));
+        float clampedGreen = Math.max(0.0f, Math.min(1.0f, green));
+        float clampedBlue = Math.max(0.0f, Math.min(1.0f, blue));
+        float clampedAlpha = Math.max(0.0f, Math.min(1.0f, alpha));
+        this.runtime.stateTracker.blendColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
         // Lane 2 ledger mirror (#1822), the stencilMask precedent below: attrib-stack
         // restores call the executor directly, bypassing the GLSM setters, and Lane 2's
         // group capture reads the colour from NativeRasterState alone.
-        org.soutalab.facet.vulkan.NativeRasterState.current().blendColor(red, green, blue, alpha);
+        org.soutalab.facet.vulkan.NativeRasterState.current()
+                .blendColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
     }
 
     public void depthFunc(int func) {
@@ -220,17 +232,32 @@ public final class DirectGlExecutor {
 
     public void colorMask(boolean red, boolean green, boolean blue, boolean alpha) {
         this.runtime.stateTracker.colorMask(red, green, blue, alpha);
-        // Lane 2 ledger mirror (#1822), the blendColor precedent below: attrib-stack restores
-        // call the executor directly, bypassing the GLSM setters, and the Lane 2 clear seats
-        // (FramebufferClearState) read the mask from NativeRasterState alone.
-        org.soutalab.facet.vulkan.NativeRasterState.current().colorMask(
-                (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));
+        mirrorColorMask(red, green, blue, alpha);
     }
 
     /** Indexed colour mask: buffer 0 lands on the live mask; higher indices are
      * recorded per buffer (q-1224) instead of being dropped or clobbering buffer 0. */
     public void colorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
         this.runtime.stateTracker.colorMaski(index, red, green, blue, alpha);
+        if (index == 0) {
+            mirrorColorMask(red, green, blue, alpha);
+        }
+    }
+
+    /**
+     * Lane 2 ledger mirror for buffer 0's colour mask (#1822 and display-list replay):
+     * attrib-stack restores and display-list replay call the executor directly, bypassing
+     * the GLSM setters, and the Lane 2 clear seats (FramebufferClearState) read the mask
+     * from NativeRasterState alone. In SINGLE_TABLE mode the table is the write-through
+     * owner, so keep it consistent with the raw NativeRasterState.glColorMask route too.
+     */
+    private static void mirrorColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
+        org.soutalab.facet.vulkan.NativeRasterState.current().colorMask(
+                (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current()
+                    .setColorMask(red, green, blue, alpha);
+        }
     }
 
     public void cullFace(int mode) {
@@ -310,12 +337,26 @@ public final class DirectGlExecutor {
     }
 
     public void clearColor(float red, float green, float blue, float alpha) {
-        this.runtime.stateTracker.clearColor(red, green, blue, alpha);
+        // Executor state path for glClearColor (attrib/GLStateManager restores
+        // bypass the GLSM setter): GL clamps the recorded colour to [0, 1] and
+        // a NaN component refuses the whole call. The clamp/refusal lives here
+        // and in GLSMBlend, not in the shared latch: glClearBufferfv stores its
+        // raw caller value in that latch (float attachments clear unclamped),
+        // as the raw depth half already does through clearDepth below.
+        if (Float.isNaN(red) || Float.isNaN(green) || Float.isNaN(blue) || Float.isNaN(alpha)) {
+            return;
+        }
+        float clampedRed = Math.max(0.0f, Math.min(1.0f, red));
+        float clampedGreen = Math.max(0.0f, Math.min(1.0f, green));
+        float clampedBlue = Math.max(0.0f, Math.min(1.0f, blue));
+        float clampedAlpha = Math.max(0.0f, Math.min(1.0f, alpha));
+        this.runtime.stateTracker.clearColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
         // One GL clear-colour state, two ledgers: the Lane 3 tracker above and the
         // Lane 2 latch (FramebufferClearState) the queued/main clears snapshot.
         // Mirror here so every executor caller (GLSM setters, attrib restore)
         // keeps both in step, as glClearStencil already does (q-1162).
-        org.soutalab.facet.vulkan.FramebufferClearState.current().clearColor(red, green, blue, alpha);
+        org.soutalab.facet.vulkan.FramebufferClearState.current()
+                .clearColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
     }
 
     public void clearDepth(double depth) {
@@ -985,6 +1026,15 @@ public final class DirectGlExecutor {
 
     public void bindBuffer(int target, int buffer) {
         this.runtime.resourceStore.bindBuffer(target, buffer);
+        this.runtime.resourceStore.syncIndexedZero(target, buffer);
+    }
+
+    public boolean isBufferDeletePending(int buffer) {
+        return this.runtime.resourceStore.isBufferDeletePending(buffer);
+    }
+
+    public int reserveBufferName() {
+        return this.runtime.resourceStore.reserveBufferName();
     }
 
     public void bindBufferBase(int target, int index, int buffer) {
@@ -1265,6 +1315,10 @@ public final class DirectGlExecutor {
 
     public void namedFramebufferTexture(int framebuffer, int attachment, int texture, int level) {
         this.runtime.framebufferController.namedFramebufferTexture(framebuffer, attachment, texture, level);
+    }
+
+    public void namedFramebufferDrawBuffer(int framebuffer, int mode) {
+        this.runtime.framebufferController.namedFramebufferDrawBuffer(framebuffer, mode);
     }
 
     public void namedFramebufferReadBuffer(int framebuffer, int mode) {

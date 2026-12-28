@@ -67,8 +67,9 @@ class AdaptiveShadowBoundsInPlaceScanContractTest {
             "shadowPos", "SHADOWPOS", "shadowpos", ".x)", ".X)", ".x>", ".x<",
             ".y>", ".y<", ".z>", "pos", "p", "texture", "\u212a", "\u00e9",
             "shadowBounds\u212a", "abs (", "abs(shadowPos.x )",
+            "A\u03a3", "a\u03c2", "a\u03c3", "abs(A\u03a3.x)",
         };
-        String[] coordinates = {"shadowPos", "SHADOWPOS", "p", "", "pos\u212a"};
+        String[] coordinates = {"shadowPos", "SHADOWPOS", "p", "", "pos\u212a", "A\u03a3"};
         int checked = 0;
         for (String coord : coordinates) {
             for (String a : fragments) {
@@ -85,4 +86,41 @@ class AdaptiveShadowBoundsInPlaceScanContractTest {
         }
         assertTrue(checked > 100_000, "generated coverage shrank: " + checked);
     }
+
+    @Test
+    void authoredAndLongBodiesKeepTheirRulings() {
+        assertTrue(AdaptiveShadowBoundsTransformer.checksBounds(
+            "{ if (!shadowBounds(shadowPos)) return 1.0; }", "shadowPos"));
+        assertTrue(AdaptiveShadowBoundsTransformer.checksBounds(
+            "{ if (!SHADOWBOUNDS(shadowPos)) return 1.0; }", "shadowPos"));
+        assertTrue(AdaptiveShadowBoundsTransformer.checksBounds(
+            "{ if (shadowbounds) return 1.0; }", "shadowPos"));
+        // Contextual folding: a coordinate ending in capital sigma
+        // folds to final sigma alone but non-final sigma inside the
+        // body before ".x", so the exact authored spelling in the
+        // body is NOT a folded hit and the helper stays unguarded.
+        // The exact coordinate scan must not return true ahead of
+        // the folded search for a non-ASCII coordinate.
+        assertFalse(AdaptiveShadowBoundsTransformer.checksBounds(
+            "abs(A\u03a3.x)", "A\u03a3"));
+        assertFalse(AdaptiveShadowBoundsTransformer.checksBounds(
+            "A\u03a3.x>A\u03a3.x<A\u03a3.y>A\u03a3.y<", "A\u03a3"));
+        // The folded spelling does count: the body already carrying
+        // the final-sigma form the coordinate folds to.
+        assertTrue(AdaptiveShadowBoundsTransformer.checksBounds(
+            "abs(a\u03c2.x)", "A\u03a3"));
+        // An ASCII coordinate in a non-ASCII body still hits exactly,
+        // and an ASCII helper name beside non-ASCII text still counts.
+        assertTrue(AdaptiveShadowBoundsTransformer.checksBounds(
+            "{ \u03a3 abs(pos.x) }", "pos"));
+        assertTrue(AdaptiveShadowBoundsTransformer.checksBounds(
+            "{ \u03a3 shadowBounds(pos) }", "pos"));
+        String longUnguarded = "{ return texture2DShadow(shadowtex, shadowPos); } ".repeat(6);
+        assertTrue(longUnguarded.length() > 192);
+        assertFalse(AdaptiveShadowBoundsTransformer.checksBounds(
+            longUnguarded, "shadowPos"));
+        assertTrue(AdaptiveShadowBoundsTransformer.checksBounds(
+            longUnguarded + "shadowBounds(shadowPos);", "shadowPos"));
+    }
+
 }

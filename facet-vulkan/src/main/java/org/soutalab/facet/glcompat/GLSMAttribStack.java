@@ -57,6 +57,10 @@ public final class GLSMAttribStack {
         rejectExitCapture();
         final int slot = ctx().clientAttribStackPointer;
         if (slot >= CLIENT_ATTRIB_STACK_DEPTH) {
+            // A push on a full client stack is GL_STACK_OVERFLOW with the
+            // stack unchanged; warning and ignoring it silently made
+            // glGetError report GL_NO_ERROR.
+            EXECUTOR.recordError(GL11.GL_STACK_OVERFLOW);
             warnOnce("pushclientattrib-overflow", "glPushClientAttrib called with a full client attribute stack ({} deep); ignoring", CLIENT_ATTRIB_STACK_DEPTH);
             return;
         }
@@ -73,6 +77,9 @@ public final class GLSMAttribStack {
     public static void glPopClientAttrib() {
         rejectExitCapture();
         if (ctx().clientAttribStackPointer == 0) {
+            // A pop on an empty client stack is GL_STACK_UNDERFLOW, as
+            // above; the warning alone left glGetError at GL_NO_ERROR.
+            EXECUTOR.recordError(GL11.GL_STACK_UNDERFLOW);
             warnOnce("popclientattrib-underflow", "glPopClientAttrib called with an empty client attribute stack; ignoring");
             return;
         }
@@ -90,7 +97,20 @@ public final class GLSMAttribStack {
     }
 
     public static void glPushAttrib(int mask) {
+        // Record first, then validate (the #6947 convention): compiling
+        // records the push with no error, replay re-enters here and
+        // errors against a full stack, and compile-and-execute both
+        // records and errors at once. Guarding before recording dropped
+        // a refused push from the list while a following pop was
+        // recorded, so replay popped an extra level. The guard still
+        // sits before the debug group and any state mutation, so a
+        // refused push is GL_STACK_OVERFLOW with the stack unchanged
+        // instead of pushStateLive throwing out of the GL call.
         if (compileOnly(() -> DisplayListManager.recordPushAttrib(mask))) {
+            return;
+        }
+        if (ctx().attribDepth >= MAX_ATTRIB_STACK_DEPTH) {
+            EXECUTOR.recordError(GL11.GL_STACK_OVERFLOW);
             return;
         }
         GLDebug.pushGroup("pushState");
@@ -98,7 +118,19 @@ public final class GLSMAttribStack {
     }
 
     public static void glPopAttrib() {
+        // Record first, then validate, as with the push above:
+        // compiling records the pop with no error, replay re-enters
+        // here and errors against an empty stack, and
+        // compile-and-execute both records and errors at once. The
+        // guard still sits before the debug group and any state
+        // mutation, so a refused pop is GL_STACK_UNDERFLOW with
+        // nothing restored and poppingAttributes never flipping,
+        // instead of popState throwing out of the GL call.
         if (compileOnly(DisplayListManager::recordPopAttrib)) {
+            return;
+        }
+        if (ctx().attribDepth <= 0) {
+            EXECUTOR.recordError(GL11.GL_STACK_UNDERFLOW);
             return;
         }
         GLDebug.popGroup();

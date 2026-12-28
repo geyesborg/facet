@@ -7,6 +7,7 @@ import static org.soutalab.facet.forge.splash.cls.ClsExpression.truth;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.awt.image.RescaleOp;
 import java.io.IOException;
@@ -14,11 +15,14 @@ import java.io.StringReader;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Pattern;
 import com.google.gson.JsonArray;
@@ -32,11 +36,13 @@ import com.google.gson.stream.JsonToken;
 final class ClsScreen {
     private static final int MAX_ELEMENTS = 64;
     private static final int MAX_HISTORY = 64;
+    private static final int MAX_CONFIG_PARENTS = 8;
     private static final Pattern SIGNATURE = Pattern.compile("([a-zA-Z_]\\w*)\\(([^()]*)\\)");
     private static final Pattern IS_RELOADING = Pattern.compile("\\bis_reloading\\b");
     private static final Pattern PARAMETER_NAME = Pattern.compile("[a-zA-Z_]\\w*");
     private static final Pattern EXPLICIT_ALPHA_COLOUR = Pattern.compile("0[xX][0-9a-fA-F]{8}");
     private static final ClsExpression ALWAYS = ClsExpression.literal(true);
+    private static final ClsExpression NEVER = ClsExpression.literal(false);
     private static final ClsExpression ZERO = ClsExpression.literal(0L);
     private static final ClsExpression ONE = ClsExpression.literal(1L);
     private static final ClsExpression WHITE = ClsExpression.literal(0xffffffffL);
@@ -66,19 +72,21 @@ final class ClsScreen {
 
     private static final class Factory {
         final ClsExpression change;
+        final ClsExpression destroy;
         final Map<String, ClsExpression> locals;
         final Map<String, ClsExpression> kept;
-        final Element element;
+        final List<Element> elements;
         final ArrayDeque<History> entries = new ArrayDeque<>();
         Object previous;
         long count;
 
-        Factory(ClsExpression change, Map<String, ClsExpression> locals, Map<String, ClsExpression> kept,
-                Element element) {
+        Factory(ClsExpression change, ClsExpression destroy, Map<String, ClsExpression> locals,
+                Map<String, ClsExpression> kept, List<Element> elements) {
             this.change = change;
+            this.destroy = destroy;
             this.locals = locals;
             this.kept = kept;
-            this.element = element;
+            this.elements = elements;
         }
     }
 
@@ -88,32 +96,61 @@ final class ClsScreen {
         final Rect position;
         final Rect uv;
         final ClsExpression condition;
-        final ClsExpression wrapperCondition;
+        final List<ClsExpression> wrapperConditions;
         final ClsExpression colour;
         final boolean explicitAlpha;
         final ClsExpression text;
+        final ClsExpression textScale;
         final ClsExpression shadow;
         final BufferedImage image;
+        final List<BufferedImage> slides;
+        final ClsExpression frame;
         final ClsFont font;
 
-        Element(JsonObject data, ClsExpression wrapperCondition, ClsAssets assets,
+        Element(JsonObject data, List<ClsExpression> wrapperConditions, ClsAssets assets,
                 Map<String, ClsFont> fonts) throws IOException {
-            boolean isText = switch (property(data, "parent", "")) {
+            String parent = property(data, "parent", "");
+            boolean isText = switch (parent) {
                 case "builtin/text" -> true;
-                case "builtin/image" -> false;
+                case "builtin/image", "builtin/slideshow" -> false;
                 default -> throw invalid("unsupported render parent");
             };
+            boolean isSlideshow = parent.equals("builtin/slideshow");
             positionAnchor = Anchor.valueOf(property(data, "position_type", "TOP_LEFT"));
             offsetAnchor = Anchor.valueOf(property(data, "offset_pos", positionAnchor.name()));
-            this.wrapperCondition = wrapperCondition;
+            this.wrapperConditions = wrapperConditions;
             condition = expression(data, "should_render", ALWAYS);
             colour = expression(data, "colour", WHITE);
             explicitAlpha = explicitAlpha(property(data, "colour", ""));
             text = isText ? expression(data, "text", ClsExpression.literal("")) : null;
+            textScale = isText ? expression(data, "scale", ONE) : ONE;
             shadow = expression(data, "shadow", ALWAYS);
             String id = property(data, "image", isText ? ClsAssets.DEFAULT_FONT : "");
-            image = isText ? null : assets.image(id);
-            if (!isText && image == null) throw new IOException("missing image " + id);
+            // A slideshow inherits the image fields except loop:
+            // every '#' in the pattern takes the slide index, slides
+            // load in index order until the first missing one (a
+            // missing index 0 is skipped, not the end), and frame
+            // selects the slide instead of a GIF frame.
+            frame = isSlideshow ? expression(data, "frame", ClsExpression.compile("time")) : null;
+            if (isSlideshow) {
+                List<BufferedImage> loaded = new ArrayList<>();
+                for (int index = 0; index <= 999; index++) {
+                    BufferedImage slide = assets.image(id.replace("#", Integer.toString(index)));
+                    if (slide == null) {
+                        if (index == 0 && id.contains("#")) continue;
+                        break;
+                    }
+                    loaded.add(slide);
+                    if (!id.contains("#")) break;
+                }
+                if (loaded.isEmpty()) throw new IOException("missing slideshow image " + id);
+                slides = List.copyOf(loaded);
+                image = slides.get(0);
+            } else {
+                slides = null;
+                image = isText ? null : assets.image(id);
+                if (!isText && image == null) throw new IOException("missing image " + id);
+            }
             if (isText && !fonts.containsKey(id)) {
                 if (fonts.size() >= 8) throw invalid("font sheet limit");
                 BufferedImage sheet = assets.image(id);
@@ -182,25 +219,25 @@ final class ClsScreen {
             else root = settings.random().get(ThreadLocalRandom.current().nextInt(settings.random().size()));
         }
         JsonObject data;
+        String rootIdentity = null;
         if (List.of("sample/default", "sample/white", "sample/scrolling", "sample/slideshow").contains(root)) {
             data = readJson(PRESET).getAsJsonObject();
             if (root.equals("sample/scrolling")) {
                 data.add("factories", readJson(SCROLLING));
             }
         } else {
-            String definition;
-            if (root.startsWith("config/")) {
-                definition = assets.text(ClsAssets.NAMESPACE, "config/" + root.substring(7) + ".json");
-            } else {
-                definition = reference(assets, "config", root);
-            }
-            if (definition == null) throw new IOException("missing screen " + root);
-            data = readJson(definition).getAsJsonObject();
+            Resolved resolved = root.startsWith("config/")
+                    ? resolved(assets, ClsAssets.NAMESPACE, "config/" + root.substring(7) + ".json")
+                    : resolveReference(assets, "config", root);
+            if (resolved == null) throw new IOException("missing screen " + root);
+            rootIdentity = resolved.identity();
+            data = readJson(resolved.text()).getAsJsonObject();
         }
-        return new ClsScreen(assets, data, root, language);
+        return new ClsScreen(assets, data, root, rootIdentity, language);
     }
 
-    private ClsScreen(ClsAssets assets, JsonObject data, String root, String language) throws IOException {
+    private ClsScreen(ClsAssets assets, JsonObject data, String root, String rootIdentity,
+            String language) throws IOException {
         this.assets = assets;
         boolean white = root.equals("sample/white");
         this.background = white ? Color.WHITE : Color.BLACK;
@@ -208,6 +245,9 @@ final class ClsScreen {
             data.getAsJsonArray("renders").get(0).getAsJsonObject().addProperty("colour", "0xff222222");
         }
         checkIsReloading(data);
+        Set<String> seen = new HashSet<>();
+        if (rootIdentity != null) seen.add(rootIdentity);
+        data = mergeConfigParent(data, seen, 0);
         readDefinitions(data.get("constants"), true);
         readDefinitions(data.get("variables"), false);
         readFunctions(data.get("functions"));
@@ -232,14 +272,15 @@ final class ClsScreen {
                     break;
                 }
                 try {
-                    JsonObject factory = item.getAsJsonObject();
+                    JsonObject factory = factoryObject(item);
                     String parent = property(factory, "parent", "");
                     if (!parent.equals("builtin/change")) {
                         warn("unsupported factory parent: " + parent);
                         continue;
                     }
-                    factories.add(new Factory(expression(factory, "change", ALWAYS), expressions(factory.get("variables")),
-                            expressions(factory.get("kept_variables")), element(factory.get("to_create"))));
+                    factories.add(new Factory(expression(factory, "change", ALWAYS),
+                            expression(factory, "should_destroy", NEVER), expressions(factory.get("variables")),
+                            expressions(factory.get("kept_variables")), factoryElements(factory.get("to_create"))));
                 } catch (IOException | IllegalArgumentException | IllegalStateException
                          | UnsupportedOperationException error) {
                     warn(error);
@@ -481,33 +522,420 @@ final class ClsScreen {
         }
     }
 
+    /**
+     * Reads one render entry: an inline Render, a RenderingPart wrapper
+     * whose {@code image} is a Render or a reference string, or a
+     * reference string itself. A {@code renders} or factory
+     * {@code to_create} entry string is a RenderingPart reference and
+     * resolves under the {@code imagemeta} folder, falling back to the
+     * {@code image} folder for the documented direct Render reference;
+     * a wrapper's {@code image} string is a Render reference and
+     * resolves under {@code image} only. Bare, namespaced and
+     * namespace/slash forms take the same route as factory references;
+     * a referenced file may hold a Render, a RenderingPart, or another
+     * reference string of the same kind. A file found under
+     * {@code imagemeta} is the element even when it then fails to read:
+     * the {@code image} fallback is for a missing RenderingPart file,
+     * never a mask for a broken one. The chain is capped and cycles
+     * are refused by the source file actually read, so alias spellings
+     * of one file cannot loop. Every wrapper {@code should_render}
+     * along the way applies, outermost first. A missing or invalid
+     * reference throws, naming the reference, and the caller warns and
+     * skips just that element.
+     */
     private Element element(JsonElement value) throws IOException {
+        return element(value, List.of(), new HashSet<>(), null, true, new HashSet<>());
+    }
+
+    private Element element(JsonElement value, List<ClsExpression> conditions,
+            Set<String> seen, String lastRef, boolean partReference,
+            Set<String> parentSeen) throws IOException {
         if (value == null) throw invalid("missing render");
         if (value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
             String ref = value.getAsString();
-            String resource = reference(assets, "image", ref);
-            if (resource == null) throw new IOException("missing render " + ref);
-            value = readJson(resource);
-            checkIsReloading(value);
+            if (seen.size() >= MAX_CONFIG_PARENTS) {
+                throw invalid("render reference cycle or chain too deep: " + ref);
+            }
+            Resolved resolved;
+            try {
+                resolved = partReference ? resolvePartReference(ref)
+                        : resolveReference(assets, "image", ref);
+            } catch (IOException | RuntimeException error) {
+                throw new IOException("render reference " + ref + " ignored: " + error.getMessage(), error);
+            }
+            if (resolved == null) throw new IOException("missing render " + ref);
+            if (!seen.add(resolved.identity())) {
+                throw invalid("render reference cycle or chain too deep: " + ref);
+            }
+            JsonElement referenced;
+            try {
+                referenced = readJson(resolved.text());
+            } catch (IOException | RuntimeException error) {
+                throw new IOException("render reference " + ref + " ignored: " + error.getMessage(), error);
+            }
+            checkIsReloading(referenced);
+            try {
+                return element(referenced, conditions, seen, ref, partReference, parentSeen);
+            } catch (IOException | RuntimeException error) {
+                String message = error.getMessage();
+                if (message != null && (message.startsWith("render reference ")
+                        || message.startsWith("missing render "))) {
+                    throw error;
+                }
+                throw new IOException("render reference " + ref + " ignored: " + message, error);
+            }
         }
-        JsonObject wrapper = value.getAsJsonObject();
-        if (wrapper.has("parent")) return new Element(wrapper, ALWAYS, assets, fonts);
-        return new Element(object(wrapper, "image"), expression(wrapper, "should_render", ALWAYS), assets, fonts);
+        JsonObject wrapper;
+        try {
+            wrapper = value.getAsJsonObject();
+        } catch (RuntimeException error) {
+            if (lastRef == null) throw error;
+            throw new IOException("render reference " + lastRef + " ignored: " + error.getMessage(), error);
+        }
+        if (wrapper.has("parent")) {
+            JsonElement parent = wrapper.get("parent");
+            if (!parent.isJsonPrimitive() || !parent.getAsJsonPrimitive().isString()) {
+                throw invalid("invalid parent field");
+            }
+            {
+                String ref = parent.getAsString();
+                if (ref.equals("builtin/panorama")) {
+                    throw invalid("unsupported render parent: " + ref);
+                }
+                if (!ref.equals("builtin/text") && !ref.equals("builtin/image")
+                        && !ref.equals("builtin/slideshow")) {
+                    // A copy: the merged element's own image may reuse a
+                    // file already in this parent chain without cycling.
+                    return element(inheritParent(wrapper, parentSeen), conditions, seen,
+                            lastRef, partReference, new HashSet<>(parentSeen));
+                }
+            }
+            return new Element(wrapper, conditions, assets, fonts);
+        }
+        List<ClsExpression> nested = new ArrayList<>(conditions);
+        nested.add(expression(wrapper, "should_render", ALWAYS));
+        JsonElement image = wrapper.get("image");
+        if (image != null && image.isJsonPrimitive() && image.getAsJsonPrimitive().isString()) {
+            return element(image, nested, seen, lastRef, false, new HashSet<>(parentSeen));
+        }
+        if (image != null && image.isJsonObject()
+                && image.getAsJsonObject().has("parent")) {
+            // A wrapper's inline Render may itself inherit through a
+            // parent reference; other inline forms keep the direct
+            // route below exactly as before.
+            return element(image, nested, seen, lastRef, false, new HashSet<>(parentSeen));
+        }
+        return new Element(object(wrapper, "image"), nested, assets, fonts);
     }
 
-    private static String reference(ClsAssets assets, String folder, String name) throws IOException {
+    /**
+     * Merges a {@code parent} reference: a RenderingPart's parent
+     * names another RenderingPart (resolved under {@code imagemeta})
+     * and a Render's parent references another Render (under
+     * {@code image}), whose fields are inherited. Parent fields come
+     * first and the child overrides same names, nested objects such
+     * as {@code position} merging field by field, so a child that
+     * only moves {@code position.y} keeps the parent's x and size.
+     * The parent may itself declare a parent, or its file may hold
+     * another reference string; the chain keeps the reference cap
+     * and cycles are refused by the source file actually read. A
+     * missing or invalid parent throws naming the reference, and the
+     * caller warns and skips just that element.
+     */
+    private JsonObject inheritParent(JsonObject child, Set<String> parentSeen)
+            throws IOException {
+        String ref = child.get("parent").getAsString();
+        if (parentSeen.size() >= MAX_CONFIG_PARENTS) {
+            throw invalid("parent reference cycle or chain too deep: " + ref);
+        }
+        Resolved resolved;
+        try {
+            resolved = resolvePartReference(ref);
+        } catch (IOException | RuntimeException error) {
+            throw new IOException("parent reference " + ref + " ignored: "
+                    + error.getMessage(), error);
+        }
+        if (resolved == null) throw new IOException("missing parent " + ref);
+        if (!parentSeen.add(resolved.identity())) {
+            throw invalid("parent reference cycle or chain too deep: " + ref);
+        }
+        JsonElement parentData;
+        try {
+            parentData = readJson(resolved.text());
+        } catch (IOException | RuntimeException error) {
+            throw new IOException("parent reference " + ref + " ignored: "
+                    + error.getMessage(), error);
+        }
+        checkIsReloading(parentData);
+        JsonObject parent;
+        if (parentData.isJsonPrimitive() && parentData.getAsJsonPrimitive().isString()) {
+            String aliasRef = parentData.getAsString();
+            if (aliasRef.equals("builtin/panorama")) {
+                throw new IOException("parent reference " + ref
+                        + " ignored: unsupported render parent: " + aliasRef);
+            }
+            JsonObject alias = new JsonObject();
+            alias.add("parent", parentData);
+            // An alias naming a builtin type is the type itself,
+            // with the child's fields supplying the rest; only a
+            // reference to another file recurses.
+            parent = aliasRef.equals("builtin/text") || aliasRef.equals("builtin/image")
+                            || aliasRef.equals("builtin/slideshow") ? alias
+                    : inheritParent(alias, parentSeen);
+        } else if (parentData.isJsonObject()) {
+            parent = parentData.getAsJsonObject();
+            JsonElement grandparent = parent.get("parent");
+            if (grandparent != null) {
+                // Validate here, while the referenced file's name is
+                // still in scope: copying an invalid grandparent into
+                // the merged object would warn generically later,
+                // without naming the file the child referenced.
+                if (!grandparent.isJsonPrimitive()
+                        || !grandparent.getAsJsonPrimitive().isString()) {
+                    throw new IOException("parent reference " + ref
+                            + " ignored: invalid parent field");
+                }
+                String grandparentRef = grandparent.getAsString();
+                if (grandparentRef.equals("builtin/panorama")) {
+                    throw new IOException("parent reference " + ref
+                            + " ignored: unsupported render parent: "
+                            + grandparentRef);
+                }
+                if (!grandparentRef.startsWith("builtin/")) {
+                    parent = inheritParent(parent, parentSeen);
+                }
+            }
+        } else {
+            throw new IOException("parent reference " + ref + " ignored: not an element");
+        }
+        JsonObject merged = new JsonObject();
+        for (var entry : parent.entrySet()) merged.add(entry.getKey(), entry.getValue());
+        for (var entry : child.entrySet()) {
+            if (entry.getKey().equals("parent")) continue;
+            merged.add(entry.getKey(),
+                    mergeInherited(merged.get(entry.getKey()), entry.getValue()));
+        }
+        return merged;
+    }
+
+    /** Objects merge field by field at every depth; anything else, the child wins. */
+    private static JsonElement mergeInherited(JsonElement parentValue, JsonElement childValue) {
+        if (parentValue == null || !parentValue.isJsonObject() || !childValue.isJsonObject()) {
+            return childValue;
+        }
+        JsonObject merged = new JsonObject();
+        for (var entry : parentValue.getAsJsonObject().entrySet()) {
+            merged.add(entry.getKey(), entry.getValue());
+        }
+        for (var entry : childValue.getAsJsonObject().entrySet()) {
+            merged.add(entry.getKey(),
+                    mergeInherited(merged.get(entry.getKey()), entry.getValue()));
+        }
+        return merged;
+    }
+
+    /**
+     * Reads one {@code factories} entry: an inline Factory object, or a
+     * reference string resolved under the {@code factory} folder (bare,
+     * namespaced and namespace/slash forms, the same route as render
+     * references) whose file holds the Factory. A referenced file may
+     * itself hold a reference string; the chain is capped and cycles
+     * are refused by the source file actually read, so alias spellings
+     * of one file cannot loop. A missing or invalid reference throws,
+     * naming the reference, and the caller warns and skips just that
+     * entry, leaving the rest of the config to load.
+     */
+    private JsonObject factoryObject(JsonElement item) throws IOException {
+        Set<String> seen = new HashSet<>();
+        String lastRef = null;
+        while (item.isJsonPrimitive() && item.getAsJsonPrimitive().isString()) {
+            String ref = item.getAsString();
+            lastRef = ref;
+            if (seen.size() >= MAX_CONFIG_PARENTS) {
+                throw invalid("factory reference cycle or chain too deep: " + ref);
+            }
+            Resolved resolved;
+            try {
+                resolved = resolveReference(assets, "factory", ref);
+            } catch (IOException | RuntimeException error) {
+                throw new IOException("factory reference " + ref + " ignored: " + error.getMessage(), error);
+            }
+            if (resolved == null) throw new IOException("missing factory " + ref);
+            if (!seen.add(resolved.identity())) {
+                throw invalid("factory reference cycle or chain too deep: " + ref);
+            }
+            try {
+                item = readJson(resolved.text());
+            } catch (IOException | RuntimeException error) {
+                throw new IOException("factory reference " + ref + " ignored: " + error.getMessage(), error);
+            }
+            checkIsReloading(item);
+        }
+        try {
+            return item.getAsJsonObject();
+        } catch (RuntimeException error) {
+            if (lastRef == null) throw error;
+            throw new IOException("factory reference " + lastRef + " ignored: " + error.getMessage(), error);
+        }
+    }
+
+    /**
+     * Reads a factory {@code to_create}: one RenderingPart, or an array
+     * of them drawn in array order for each history item. Array entries
+     * take the same element route as the single form, so a reference
+     * string or a wrapper {@code should_render} works per entry. An
+     * invalid entry is named in a warning and skipped instead of
+     * losing the whole factory; an array with no valid entry, like a
+     * missing or invalid single form, still refuses the factory. The
+     * array keeps the render list's {@link #MAX_ELEMENTS} cap.
+     */
+    private List<Element> factoryElements(JsonElement value) throws IOException {
+        if (value == null || !value.isJsonArray()) return List.of(element(value));
+        List<Element> result = new ArrayList<>();
+        int count = 0;
+        for (JsonElement entry : value.getAsJsonArray()) {
+            if (++count > MAX_ELEMENTS) {
+                warn("to_create list exceeds cap of " + MAX_ELEMENTS + "; extra entries ignored");
+                break;
+            }
+            try {
+                result.add(element(entry));
+            } catch (IOException | IllegalArgumentException | IllegalStateException
+                     | UnsupportedOperationException error) {
+                warn(error);
+            }
+        }
+        if (result.isEmpty()) throw invalid("no valid to_create elements");
+        return List.copyOf(result);
+    }
+
+    /**
+     * Merges a config {@code parent} reference: the parent Config's
+     * fields are added before the child's, so parent renders/factories
+     * come first and a child constant/variable/function overrides a
+     * same-named parent entry. Parents may themselves declare a parent.
+     * A missing, invalid, cyclic or over-deep parent is named in a
+     * warning and skipped, leaving the child config to load on its own
+     * instead of the parent being silently ignored. Cycles are keyed
+     * by the source file actually read, seeded with the root config,
+     * so alias spellings of a config already in the chain
+     * ({@code example}, {@code config/example},
+     * {@code customloadingscreen:example},
+     * {@code customloadingscreen:config/example} through the
+     * config-dir strip fallback) are refused before merging instead
+     * of duplicating its renders and factories.
+     */
+    private JsonObject mergeConfigParent(JsonObject data, Set<String> seen, int depth) {
+        JsonElement parent = data.get("parent");
+        if (parent == null) return data;
+        if (!parent.isJsonPrimitive() || !parent.getAsJsonPrimitive().isString()) {
+            warn("invalid config parent: " + parent);
+            return withoutParent(data);
+        }
+        String ref = parent.getAsString();
+        if (depth >= MAX_CONFIG_PARENTS) {
+            warn("config parent cycle or chain too deep: " + ref);
+            return withoutParent(data);
+        }
+        JsonObject parentData;
+        try {
+            Resolved resolved = configReference(ref);
+            if (resolved == null) {
+                warn("missing config parent: " + ref);
+                return withoutParent(data);
+            }
+            if (!seen.add(resolved.identity())) {
+                warn("config parent cycle or chain too deep: " + ref);
+                return withoutParent(data);
+            }
+            parentData = readJson(resolved.text()).getAsJsonObject();
+        } catch (IOException | RuntimeException error) {
+            warn("config parent " + ref + " ignored: " + error.getMessage());
+            return withoutParent(data);
+        }
+        checkIsReloading(parentData);
+        JsonObject merged = mergeConfigParent(parentData, seen, depth + 1);
+        for (var entry : data.entrySet()) {
+            if (entry.getKey().equals("parent")) continue;
+            merged.add(entry.getKey(), mergeField(merged.get(entry.getKey()), entry.getValue()));
+        }
+        return merged;
+    }
+
+    /** Parent array entries first; parent object entries first, child overriding. */
+    private static JsonElement mergeField(JsonElement parentValue, JsonElement childValue) {
+        if (parentValue != null && parentValue.isJsonArray() && childValue.isJsonArray()) {
+            JsonArray merged = new JsonArray();
+            merged.addAll(parentValue.getAsJsonArray());
+            merged.addAll(childValue.getAsJsonArray());
+            return merged;
+        }
+        if (parentValue != null && parentValue.isJsonObject() && childValue.isJsonObject()) {
+            JsonObject merged = new JsonObject();
+            for (var entry : parentValue.getAsJsonObject().entrySet()) {
+                merged.add(entry.getKey(), entry.getValue());
+            }
+            for (var entry : childValue.getAsJsonObject().entrySet()) {
+                merged.add(entry.getKey(), entry.getValue());
+            }
+            return merged;
+        }
+        return childValue;
+    }
+
+    private static JsonObject withoutParent(JsonObject data) {
+        JsonObject copy = new JsonObject();
+        for (var entry : data.entrySet()) {
+            if (!entry.getKey().equals("parent")) copy.add(entry.getKey(), entry.getValue());
+        }
+        return copy;
+    }
+
+    /** A Config reference: {@code config/} and {@code sample/} prefixes, else the config folder. */
+    private Resolved configReference(String ref) throws IOException {
+        if (ref.startsWith("config/")) {
+            return resolved(assets, ClsAssets.NAMESPACE,
+                    "config/" + ref.substring("config/".length()) + ".json");
+        }
+        if (ref.startsWith("sample/")) {
+            return resolved(assets, ClsAssets.NAMESPACE,
+                    "sample/config/" + ref.substring("sample/".length()) + ".json");
+        }
+        return resolveReference(assets, "config", ref);
+    }
+
+    /** A resolved reference: the source file read, beside its text. */
+    private record Resolved(String identity, String text) {}
+
+    private static Resolved resolved(ClsAssets assets, String namespace, String path) throws IOException {
+        // Identity is the source ClsAssets actually read, not the
+        // lookup spelling: the config-dir strip fallback lets
+        // customloadingscreen:config/example and example reach one
+        // file under different lookup paths.
+        ClsAssets.LocatedText found = assets.textLocated(namespace, path);
+        return found == null ? null : new Resolved(found.source(), found.text());
+    }
+
+    private static Resolved resolveReference(ClsAssets assets, String folder, String name) throws IOException {
         String namespace = ClsAssets.NAMESPACE;
         int colon = name.indexOf(':');
         if (colon >= 0) {
             namespace = name.substring(0, colon);
             name = name.substring(colon + 1);
         }
-        String result = assets.text(namespace, folder + "/" + name + ".json");
+        Resolved result = resolved(assets, namespace, folder + "/" + name + ".json");
         if (result == null && colon < 0 && name.indexOf('/') >= 0) {
             int slash = name.indexOf('/');
-            result = assets.text(name.substring(0, slash), folder + "/" + name.substring(slash + 1) + ".json");
+            result = resolved(assets, name.substring(0, slash),
+                    folder + "/" + name.substring(slash + 1) + ".json");
         }
         return result;
+    }
+
+    /** A RenderingPart reference: {@code imagemeta} first, direct Render under {@code image} as fallback. */
+    private Resolved resolvePartReference(String ref) throws IOException {
+        Resolved resolved = resolveReference(assets, "imagemeta", ref);
+        return resolved != null ? resolved : resolveReference(assets, "image", ref);
     }
 
     boolean draw(BufferedImage frame, int width, int height, int scale, ClsSplash.Progress progress) {
@@ -572,13 +1000,35 @@ final class ClsScreen {
                 factory.previous = change;
             }
             boolean valid = false;
-            for (History item : factory.entries) {
+            for (Iterator<History> entries = factory.entries.iterator(); entries.hasNext();) {
+                History item = entries.next();
                 Map<String, Object> context = new HashMap<>(env);
                 context.putAll(item.saved);
                 context.put("factory_index", item.index);
                 context.put("factory_count", factory.count);
                 evaluate(factory.locals, context);
-                valid |= drawElement(g, factory.element, context, width, height);
+                // should_destroy is evaluated per element per frame in
+                // the same context the element draws with; a destroyed
+                // element leaves both the factory and the shared
+                // history before it draws, and a failing expression
+                // warns (capped) and keeps the element.
+                boolean destroy;
+                try {
+                    destroy = truth(value(factory.destroy, context));
+                } catch (IllegalArgumentException error) {
+                    warn(error);
+                    destroy = false;
+                }
+                if (destroy) {
+                    entries.remove();
+                    history.remove(item);
+                    valid = true;
+                    continue;
+                }
+                for (Element element : factory.elements) {
+                    boolean drawn = drawElement(g, element, context, width, height);
+                    valid |= drawn;
+                }
             }
             return valid || factory.entries.isEmpty();
         } catch (IllegalArgumentException error) {
@@ -589,7 +1039,10 @@ final class ClsScreen {
 
     private boolean drawElement(Graphics2D g, Element item, Map<String, Object> env, int screenW, int screenH) {
         try {
-            if (!truth(value(item.wrapperCondition, env)) || !truth(value(item.condition, env))) return true;
+            for (ClsExpression wrapperCondition : item.wrapperConditions) {
+                if (!truth(value(wrapperCondition, env))) return true;
+            }
+            if (!truth(value(item.condition, env))) return true;
             long argb = number(value(item.colour, env)).longValue();
             int color = (int) argb;
             if (!item.explicitAlpha && argb >= 0 && argb <= 0xffffff) color |= 0xff000000;
@@ -597,16 +1050,57 @@ final class ClsScreen {
             int y = coordinate(item.positionAnchor.y * screenH + dimension(item.position.y, env));
             if (item.text != null) {
                 String text = ClsExpression.string(value(item.text, env));
-                x -= coordinate(item.offsetAnchor.x * item.font.width(g, text));
-                y -= coordinate(item.offsetAnchor.y * ClsFont.HEIGHT);
-                item.font.draw(g, text, x, y, color, truth(value(item.shadow, env)));
+                double textScale = dimension(item.textScale, env);
+                // A non-positive scale cannot draw the documented
+                // glyphs (dimension already refuses non-finite
+                // values); refuse before touching the transform so
+                // later elements are unaffected.
+                if (textScale <= 0) {
+                    throw invalid("text scale must be a positive number");
+                }
+                x -= coordinate(item.offsetAnchor.x * item.font.width(g, text) * textScale);
+                y -= coordinate(item.offsetAnchor.y * ClsFont.HEIGHT * textScale);
+                if (textScale == 1) {
+                    item.font.draw(g, text, x, y, color, truth(value(item.shadow, env)));
+                } else {
+                    AffineTransform saved = g.getTransform();
+                    try {
+                        g.translate(x, y);
+                        g.scale(textScale, textScale);
+                        item.font.draw(g, text, 0, 0, color, truth(value(item.shadow, env)));
+                    } finally {
+                        g.setTransform(saved);
+                    }
+                }
             } else {
+                BufferedImage drawn = item.image;
+                if (item.slides != null) {
+                    // frame is the slide index, evaluated in a child
+                    // context where frame_count is the loaded slide
+                    // count (the shipped CLS sample passes it to
+                    // slideshow_frame); it shadows any user variable
+                    // of that name inside frame only and does not
+                    // leak to other expressions. dimension refuses a
+                    // non-finite value; a positive index past the end
+                    // wraps (the default frame is monotonic time, so
+                    // clamping would freeze after one pass) and a
+                    // negative index is the first slide.
+                    Map<String, Object> frameEnv = new HashMap<>(env);
+                    frameEnv.put("frame_count", (long) item.slides.size());
+                    // Remainder before narrowing: (int) Math.floor(...)
+                    // saturates at Integer.MAX_VALUE for a finite frame
+                    // >= 2^31, so 2147483648 over 3 slides picked
+                    // 2147483647 % 3 instead of 2^31 % 3.
+                    double frame = Math.floor(dimension(item.frame, frameEnv));
+                    drawn = item.slides.get(frame < 0 ? 0
+                            : (int) (frame % item.slides.size()));
+                }
                 int w = coordinate(dimension(item.position.width, env));
                 int h = coordinate(dimension(item.position.height, env));
                 double u = dimension(item.uv.x, env);
                 double v = dimension(item.uv.y, env);
-                int iw = item.image.getWidth();
-                int ih = item.image.getHeight();
+                int iw = drawn.getWidth();
+                int ih = drawn.getHeight();
                 int u1 = coordinate(u * iw);
                 int v1 = coordinate(v * ih);
                 int u2 = coordinate((u + dimension(item.uv.width, env)) * iw);
@@ -614,7 +1108,7 @@ final class ClsScreen {
                 x -= coordinate(item.offsetAnchor.x * w);
                 y -= coordinate(item.offsetAnchor.y * h);
                 if (w > 0 && h > 0 && u1 != u2 && v1 != v2 && color >>> 24 != 0) {
-                    g.drawImage(tintedImage(item.image, color), x, y, x + w, y + h, u1, v1, u2, v2, null);
+                    g.drawImage(tintedImage(drawn, color), x, y, x + w, y + h, u1, v1, u2, v2, null);
                 }
             }
             return true;

@@ -3,6 +3,7 @@ package org.soutalab.facet.glcompat;
 import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.vulkan.BackendCallCounters;
+import org.soutalab.facet.vulkan.lane2.Lane2StateMirror;
 import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 
 /**
@@ -67,7 +68,12 @@ public final class DirectGlDispatcher {
         BackendCallCounters.noteLane3Excursion();
         LightStateRegister current = register;
         if (current != null) {
-            if (RenderStateTable.SINGLE_TABLE) {
+            // The single table belongs to Lane 2's own register (syncToRegister gates its
+            // household write-back the same way). Adopting the table against a foreign
+            // register would publish the mirror's stale household into the table around an
+            // excursion that is actually exchanging with `current`.
+            final boolean household = current == Lane2StateMirror.current().register();
+            if (RenderStateTable.SINGLE_TABLE && household) {
                 // The converter seeds its tracker from the household, which the
                 // GlStateManager route no longer writes in single-table mode: publish the
                 // table into the household first, so the excursion starts from the state
@@ -101,7 +107,7 @@ public final class DirectGlDispatcher {
         if (current != null) {
             DirectGlExecutor.EXECUTOR.syncToRegister(current);
             current.markLane3Returned();
-            if (RenderStateTable.SINGLE_TABLE) {
+            if (RenderStateTable.SINGLE_TABLE && current == Lane2StateMirror.current().register()) {
                 // syncToRegister has just published the excursion's outcome into the household
                 // (register, raster ledger, immediate state); the table adopts that outcome, so
                 // a Lane 3 write reaches the same table the GlStateManager route writes.

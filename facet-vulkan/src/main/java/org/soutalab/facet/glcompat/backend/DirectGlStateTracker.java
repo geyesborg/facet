@@ -33,6 +33,7 @@ import org.soutalab.facet.glcompat.stacks.BooleanStateStack;
 import org.soutalab.facet.glcompat.stacks.FogStateStack;
 import org.soutalab.facet.glcompat.stacks.TextureBindingStack;
 import org.soutalab.facet.glcompat.states.FogState;
+import org.soutalab.facet.glcompat.states.PixelStoreState;
 import org.soutalab.facet.glcompat.states.TexEnvState;
 import org.soutalab.facet.glcompat.states.TextureUnitArray;
 import org.soutalab.facet.vulkan.FramebufferBindings;
@@ -141,6 +142,9 @@ public final class DirectGlStateTracker {
     private final int[] blendEquationScratch = new int[2];
     // Same record for the per-buffer colour masks (glColorMaski, q-1224): the RGBA
     // write bits per draw buffer beyond 0, folded into the sink form's colorWriteMask.
+    // The absent answer is -1, set as the map's default return value below:
+    // every recorded mask is the 4 RGBA write bits (0..15), so -1 can only
+    // mean "nothing recorded", and a recorded 0 stays a real record.
     final Int2IntOpenHashMap colorMaskPerBuffer = new Int2IntOpenHashMap();
     // The draw-buffer slots the per-attachment form resolves (the renderer's attachment
     // ceiling). An indexed buffer-0 write pins the unrecorded slots in this range.
@@ -161,21 +165,32 @@ public final class DirectGlStateTracker {
     float pointSize = 1.0f;
     int logicOp = 0x1503; // GL_COPY
     // Default return value Integer.MIN_VALUE (set in the constructor): the
-    // sentinel pixelStoreAnswer tells absence by, with a containsKey check
-    // on that one answer so a recorded MIN_VALUE still answers as recorded.
+    // sentinel pixelStoreAnswer tells absence by. No valid family value is
+    // negative (alignments 1/2/4/8, lengths and skips non-negative, booleans
+    // normalized to 0/1, illegal values refused in pixelStorei), so the
+    // sentinel can only mean "nothing recorded"; the containsKey check on
+    // that one answer keeps it exact even if a future writer records it.
     final Int2IntOpenHashMap pixelStore = new Int2IntOpenHashMap();
     private DirectGlVulkanSink.ExtendedFixedState lastPushedExtendedState;
 
     DirectGlStateTracker(DirectGlRuntime shell) {
         this.shell = shell;
-        // See pixelStoreAnswer: fastutil 7.1 has no primitive getOrDefault
-        // override, so that seat's getOrDefault was Map's boxed default
-        // method and measured slower than the containsKey + get it replaced
-        // (all-seats audit, seat 69: 0.523x). The sentinel default makes the
-        // recorded-hit path one primitive get. The upload readers of this
-        // ledger (unpackRows / unpackVolume) ask getOrDefault, whose boxed
-        // containsKey + get never reads the default return value, so their
-        // answers do not move.
+        // fastutil 7.1 has no primitive getOrDefault override, so the merged
+        // seat's getOrDefault(buf, -1) was Map's boxed default method
+        // (containsKey + get, both boxed) - slower than the containsKey + get
+        // it replaced (all-seats audit, seat 61: 0.554x). The default return
+        // value carries the same -1 absent answer in one primitive get.
+        // clear() keeps the default, and no other reader asks this map for a
+        // default-valued get, so nothing else moves.
+        this.colorMaskPerBuffer.defaultReturnValue(-1);
+        // Same shape for pixelStoreAnswer: fastutil 7.1 has no primitive
+        // getOrDefault override, so that seat's getOrDefault was Map's boxed
+        // default method and measured slower than the containsKey + get it
+        // replaced (all-seats audit, seat 69: 0.523x). The sentinel default
+        // makes the recorded-hit path one primitive get. The upload readers
+        // of this ledger (unpackRows / unpackVolume) ask getOrDefault, whose
+        // boxed containsKey + get never reads the default return value, so
+        // their answers do not move.
         this.pixelStore.defaultReturnValue(Integer.MIN_VALUE);
     }
 
@@ -1016,6 +1031,10 @@ public final class DirectGlStateTracker {
             case 0x8002 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR;
             case 0x8003 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_CONSTANT_ALPHA;
             case 0x8004 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+            case 0x88F9 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC1_COLOR;
+            case 0x88FA -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR;
+            case 0x8589 -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC1_ALPHA;
+            case 0x88FB -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
             default -> org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE;
         };
     }
@@ -1162,7 +1181,7 @@ public final class DirectGlStateTracker {
         setBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha);
     }
 
-    private static boolean isBlendFactor(int factor) {
+    public static boolean isBlendFactor(int factor) {
         // The fifteen classic factors plus the four SRC1 dual-source
         // factors only; anything else is GL_INVALID_ENUM and leaves
         // every recorded factor unchanged.
@@ -1255,7 +1274,7 @@ public final class DirectGlStateTracker {
         setBlendEquationSeparate(modeRGB, modeAlpha);
     }
 
-    private static boolean isBlendEquation(int mode) {
+    public static boolean isBlendEquation(int mode) {
         // GL_FUNC_ADD/GL_FUNC_SUBTRACT/GL_FUNC_REVERSE_SUBTRACT/
         // GL_MIN/GL_MAX only; anything else is GL_INVALID_ENUM and
         // leaves every recorded equation unchanged.
@@ -1382,12 +1401,12 @@ public final class DirectGlStateTracker {
      * recorded per-buffer mask, or buffer 0's where none was recorded. */
     int colorMaskForBuffer(int buf) {
         if (buf > 0) {
-            // One probe instead of containsKey plus get: every recorded mask is
-            // the 4 RGBA write bits (both writers build it from the channel
-            // booleans, directly or via the pinned buffer-0 mask), so it lies in
-            // 0..15 and -1 can only mean "nothing recorded". A recorded 0 (all
-            // channels off) stays a real record, distinct from absence.
-            int recorded = this.colorMaskPerBuffer.getOrDefault(buf, -1);
+            // One primitive probe: the map's default return value is -1 and
+            // every recorded mask lies in 0..15 (both writers build it from
+            // the channel booleans, directly or via the pinned buffer-0
+            // mask), so a negative answer is exactly "nothing recorded" and
+            // a recorded 0 (all channels off) stays a real record.
+            int recorded = this.colorMaskPerBuffer.get(buf);
             if (recorded >= 0) {
                 return recorded;
             }
@@ -1670,6 +1689,35 @@ public final class DirectGlStateTracker {
             case 0x8CA5 -> this.stencilBackWriteMask; // GL_STENCIL_BACK_WRITEMASK
             case 0x0BF0 -> this.logicOp; // GL_LOGIC_OP_MODE
             case 0x0B91 -> this.clearStencil; // GL_STENCIL_CLEAR_VALUE
+            case 0x0B72 -> this.depthMask ? 1 : 0; // GL_DEPTH_WRITEMASK
+            case 0x0BC2 -> (int) (GLStateManager.ctx().alphaState.getReference() * (double) Integer.MAX_VALUE); // GL_ALPHA_TEST_REF, fixed point
+            case 0x0C01 -> this.shell.framebufferController.drawBuffer(); // GL_DRAW_BUFFER
+            case 0x0C02 -> this.shell.framebufferController.readBuffer(); // GL_READ_BUFFER
+            case 0x8919 -> this.shell.resourceStore.boundSampler(this.shell.resourceStore.activeTextureUnit); // GL_SAMPLER_BINDING
+            case 0x84E0 -> 0x84C0 + this.shell.resourceStore.activeTextureUnit; // GL_ACTIVE_TEXTURE
+            case 0x85B5 -> { // GL_VERTEX_ARRAY_BINDING: the default VAO reports GL name 0
+                int bound = this.shell.drawAssembler.boundVertexArray;
+                yield bound == GLStateManager.ctx().defaultVAO ? 0 : bound;
+            }
+            case 0x8CA6 -> this.shell.framebufferController.boundFramebufferId(0x8D40); // GL_FRAMEBUFFER_BINDING / GL_DRAW_FRAMEBUFFER_BINDING
+            case 0x8CAA -> this.shell.framebufferController.boundFramebufferId(0x8CA8); // GL_READ_FRAMEBUFFER_BINDING
+            case 0x8CA7 -> this.shell.framebufferController.boundRenderbuffer; // GL_RENDERBUFFER_BINDING
+            case 0x8894 -> org.soutalab.facet.vulkan.NativeGeometryBuffer.boundId(); // GL_ARRAY_BUFFER_BINDING
+            case 0x8895 -> this.shell.resourceStore.boundBuffers.getOrDefault(0x8893, 0); // GL_ELEMENT_ARRAY_BUFFER_BINDING
+            case 0x88ED -> this.shell.resourceStore.boundBuffers.getOrDefault(0x88EB, 0); // GL_PIXEL_PACK_BUFFER_BINDING
+            case 0x88EF -> this.shell.resourceStore.boundBuffers.getOrDefault(0x88EC, 0); // GL_PIXEL_UNPACK_BUFFER_BINDING
+            case 0x8F36 -> this.shell.resourceStore.boundBuffers.getOrDefault(0x8F36, 0); // GL_COPY_READ_BUFFER_BINDING
+            case 0x8F37 -> this.shell.resourceStore.boundBuffers.getOrDefault(0x8F37, 0); // GL_COPY_WRITE_BUFFER_BINDING
+            case 0x8A28 -> this.shell.resourceStore.boundBuffers.getOrDefault(0x8A11, 0); // GL_UNIFORM_BUFFER_BINDING
+            case 0x90D6 -> this.shell.resourceStore.boundBuffers.getOrDefault(0x90D2, 0); // GL_SHADER_STORAGE_BUFFER_BINDING
+            case 0x0BA2 -> this.viewport[0]; // GL_VIEWPORT
+            case 0x0C10 -> this.scissor[0]; // GL_SCISSOR_BOX
+            case 0x0C23 -> this.colorMask[0] ? 1 : 0; // GL_COLOR_WRITEMASK
+            case 0x0B22, 0x846E -> roundToInt(org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMin()); // GL_LINE_WIDTH_RANGE
+            case 0x0B12, 0x846D -> roundToInt(org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin()); // GL_POINT_SIZE_RANGE
+            case 0x0B70 -> roundToInt((float) this.depthRange[0]); // GL_DEPTH_RANGE
+            case 0x8005 -> colorToInt(this.blendColor[0]); // GL_BLEND_COLOR
+            case 0x0C22 -> colorToInt(this.clearColor[0]); // GL_COLOR_CLEAR_VALUE
             // The texture binding family answers from the resource store's per-(unit, target)
             // binding record: a texture bound to a non-2D target stays bound to that target
             // while the unit's other targets are rebound, so each pname reads its own target's
@@ -1701,12 +1749,13 @@ public final class DirectGlStateTracker {
             case 0x0CF0, 0x0CF1, 0x0CF2, 0x0CF3, 0x0CF4, 0x0CF5, 0x806D, 0x806E,
                  0x0D00, 0x0D01, 0x0D02, 0x0D03, 0x0D04, 0x0D05, 0x806B, 0x806C:
                 // One primitive probe on a recorded hit: the ledger's
-                // default return value is Integer.MIN_VALUE, so only that
-                // one answer needs containsKey to tell a recorded
-                // MIN_VALUE (pixelStorei records whatever it is handed, so
-                // the sentinel is a real recordable value) from absent,
-                // which answers GL's initial - 4 for the alignments, 0
-                // otherwise. A recorded 0 still shadows the initial 4.
+                // default return value is Integer.MIN_VALUE, which no valid
+                // family value can be (see the field), so only that one
+                // answer needs containsKey to tell absence - which answers
+                // GL's initial, 4 for the alignments, 0 otherwise - from a
+                // recorded sentinel if a future writer ever stores one. A
+                // recorded value equal to the initial answers the same
+                // either way.
                 int recorded = this.pixelStore.get(pname);
                 if (recorded != Integer.MIN_VALUE || this.pixelStore.containsKey(pname)) {
                     return Integer.valueOf(recorded);
@@ -1724,24 +1773,57 @@ public final class DirectGlStateTracker {
     }
 
     public void getInteger(int pname, IntBuffer params) {
-        if (pname == GL_VIEWPORT) {
-            for (int i = 0; i < 4 && params.hasRemaining(); i++) {
-                params.put(params.position() + i, this.viewport[i]);
-            }
-            return;
+        final int pos = params.position();
+        final int remaining = params.remaining();
+        switch (pname) {
+            case GL_VIEWPORT:
+                for (int i = 0; i < 4 && i < remaining; i++) params.put(pos + i, this.viewport[i]);
+                return;
+            case 0x0C10: // GL_SCISSOR_BOX
+                for (int i = 0; i < 4 && i < remaining; i++) params.put(pos + i, this.scissor[i]);
+                return;
+            case 0x0C23: // GL_COLOR_WRITEMASK
+                for (int i = 0; i < 4 && i < remaining; i++) params.put(pos + i, this.colorMask[i] ? 1 : 0);
+                return;
+            case 0x0B40: // GL_POLYGON_MODE: both faces
+                if (remaining >= 1) params.put(pos, this.polygonMode);
+                if (remaining >= 2) params.put(pos + 1, this.polygonModeBack);
+                return;
+            case 0x0D3A: // GL_MAX_VIEWPORT_DIMS
+                if (remaining >= 1) params.put(pos, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
+                if (remaining >= 2) params.put(pos + 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight());
+                return;
+            case 0x0B12, 0x846D: // GL_POINT_SIZE_RANGE / GL_ALIASED_POINT_SIZE_RANGE
+                if (remaining >= 1) params.put(pos, roundToInt(org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin()));
+                if (remaining >= 2) params.put(pos + 1, roundToInt(org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMax()));
+                return;
+            case 0x0B22, 0x846E: // GL_LINE_WIDTH_RANGE / GL_ALIASED_LINE_WIDTH_RANGE
+                if (remaining >= 1) params.put(pos, roundToInt(org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMin()));
+                if (remaining >= 2) params.put(pos + 1, roundToInt(org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMax()));
+                return;
+            case 0x0B70: // GL_DEPTH_RANGE
+                if (remaining >= 1) params.put(pos, roundToInt((float) this.depthRange[0]));
+                if (remaining >= 2) params.put(pos + 1, roundToInt((float) this.depthRange[1]));
+                return;
+            case 0x8005: // GL_BLEND_COLOR
+                for (int i = 0; i < 4 && i < remaining; i++) params.put(pos + i, colorToInt(this.blendColor[i]));
+                return;
+            case 0x0C22: // GL_COLOR_CLEAR_VALUE
+                for (int i = 0; i < 4 && i < remaining; i++) params.put(pos + i, colorToInt(this.clearColor[i]));
+                return;
+            default:
+                if (remaining >= 1) params.put(pos, getInteger(pname));
         }
-        if (pname == 0x0D3A) { // GL_MAX_VIEWPORT_DIMS: a two-component answer.
-            if (params.remaining() >= 1) {
-                params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
-            }
-            if (params.remaining() >= 2) {
-                params.put(params.position() + 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight());
-            }
-            return;
-        }
-        if (params.hasRemaining()) {
-            params.put(params.position(), getInteger(pname));
-        }
+    }
+
+    private static int roundToInt(float value) {
+        if (Float.isNaN(value)) return 0;
+        final int magnitude = (int) Math.floor(Math.abs(value) + 0.5f);
+        return value < 0.0f ? -magnitude : magnitude;
+    }
+
+    private static int colorToInt(float value) {
+        return (int) (value * (double) Integer.MAX_VALUE);
     }
 
     public int getIntegerIndexed(int pname, int index) {
@@ -1749,6 +1831,12 @@ public final class DirectGlStateTracker {
         if (compute != Integer.MIN_VALUE) return compute;
         if (pname == GL_BLEND || pname == GL_SCISSOR_TEST) {
             return isEnabledIndexed(pname, index) ? 1 : 0;
+        }
+        if (pname == 0x8A28) { // GL_UNIFORM_BUFFER_BINDING
+            return this.shell.resourceStore.getIndexedBufferBinding(0x8A11, index);
+        }
+        if (pname == 0x90D6) { // GL_SHADER_STORAGE_BUFFER_BINDING
+            return this.shell.resourceStore.getIndexedBufferBinding(0x90D2, index);
         }
         return getInteger(pname);
     }
@@ -1758,15 +1846,24 @@ public final class DirectGlStateTracker {
     }
 
     public float getFloat(int pname) {
-        // The state-backed scalar answers read the tracked values; the point-size range
-        // family answers from the published device limits (GlDeviceLimits), the same supply
-        // the capture router reads - the scalar form of a range answers its first component.
-        // A pname this tracker does not hold still answers 0.0f rather than inventing a value.
+        // The state-backed scalar answers read the tracked values; the point-size and
+        // line-width range families answer from the published device limits (GlDeviceLimits),
+        // the same supply the capture router reads - the scalar form of a range answers its
+        // first component. A pname this tracker does not hold still answers 0.0f rather than
+        // inventing a value.
+        Integer pixelStore = pixelStoreAnswer(pname);
+        if (pixelStore != null) {
+            return pixelStore.floatValue();
+        }
         return switch (pname) {
             case 0x0B21 -> this.lineWidth; // GL_LINE_WIDTH
             case 0x0B11 -> this.pointSize; // GL_POINT_SIZE
             case 0x0B12, 0x846D -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin();
             case 0x0B13 -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeGranularity();
+            case 0x0B22, 0x846E -> org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMin();
+            case 0x0B72 -> this.depthMask ? 1.0f : 0.0f; // GL_DEPTH_WRITEMASK
+            case 0x0B91 -> (float) this.clearStencil; // GL_STENCIL_CLEAR_VALUE
+            case 0x0BC2 -> GLStateManager.ctx().alphaState.getReference(); // GL_ALPHA_TEST_REF
             case 0x8038 -> this.polygonOffsetFactor; // GL_POLYGON_OFFSET_FACTOR
             case 0x2A00 -> this.polygonOffsetUnits; // GL_POLYGON_OFFSET_UNITS
             case 0x0B73 -> (float) this.clearDepth; // GL_DEPTH_CLEAR_VALUE
@@ -1775,12 +1872,30 @@ public final class DirectGlStateTracker {
     }
 
     public void getFloat(int pname, FloatBuffer params) {
+        if (pname == 0x0D3A) { // GL_MAX_VIEWPORT_DIMS: a two-component answer.
+            if (params.remaining() >= 1) {
+                params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportWidth());
+            }
+            if (params.remaining() >= 2) {
+                params.put(params.position() + 1, org.soutalab.facet.vulkan.GlDeviceLimits.maxViewportHeight());
+            }
+            return;
+        }
         if (pname == 0x0B12 || pname == 0x846D) { // GL_POINT_SIZE_RANGE / GL_ALIASED_POINT_SIZE_RANGE: a two-component answer.
             if (params.remaining() >= 1) {
                 params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin());
             }
             if (params.remaining() >= 2) {
                 params.put(params.position() + 1, org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMax());
+            }
+            return;
+        }
+        if (pname == 0x0B22 || pname == 0x846E) { // GL_LINE_WIDTH_RANGE / GL_ALIASED_LINE_WIDTH_RANGE: a two-component answer.
+            if (params.remaining() >= 1) {
+                params.put(params.position(), org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMin());
+            }
+            if (params.remaining() >= 2) {
+                params.put(params.position() + 1, org.soutalab.facet.vulkan.GlDeviceLimits.lineWidthMax());
             }
             return;
         }
@@ -1812,8 +1927,13 @@ public final class DirectGlStateTracker {
 
     public boolean getBoolean(int pname) {
         // Capability pnames answer from the tracked enables; the one boolean state
-        // value this tracker holds answers from its field. Everything else keeps the
-        // capability answer rather than inventing one.
+        // value this tracker holds answers from its field. Pixel-store pnames answer
+        // from their ledger. Everything else keeps the capability answer rather than
+        // inventing one.
+        Integer pixelStore = pixelStoreAnswer(pname);
+        if (pixelStore != null) {
+            return pixelStore != 0;
+        }
         if (pname == 0x0B72) { // GL_DEPTH_WRITEMASK
             return this.depthMask;
         }
@@ -2065,6 +2185,11 @@ public final class DirectGlStateTracker {
     }
 
     public void pixelStorei(int pname, int param) {
-        this.pixelStore.put(pname, param);
+        if (PixelStoreState.isKnownPname(pname) && !PixelStoreState.isValidParam(pname, param)) {
+            // GL_INVALID_VALUE: an illegal pixel-store value leaves the recorded state unchanged.
+            recordError(0x0501);
+            return;
+        }
+        this.pixelStore.put(pname, PixelStoreState.isBooleanPname(pname) ? (param != 0 ? 1 : 0) : param);
     }
 }

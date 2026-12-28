@@ -589,6 +589,12 @@ public final class TerrainSectionStore {
      * their final memory directly) and the payload to carry worker-prepared face
      * counts - the face-bucketing fallback permutes slab bytes, which a chunk
      * cannot do after the fact, so it is refused up front rather than mid-upload.
+     * <p>
+     * The descriptor's three retained columns are adopted by the resident rather
+     * than cloned: the production producer ({@code ZeroCopyStaging}) builds them
+     * fresh per descriptor and the frontend consumes the descriptor once, so no
+     * other reference observes the resident's arrays. A caller constructing a
+     * descriptor itself transfers the columns' ownership on a successful upload.
      *
      * @throws IllegalStateException when the spaces are not device-local, the face
      *                               counts are missing, or a region cannot fit the
@@ -612,10 +618,13 @@ public final class TerrainSectionStore {
         DeviceLocalSlabSpace auxDevice = (DeviceLocalSlabSpace) auxSpace;
         stagedUploadIO.configure(axisDevice.context(), staged, axisDevice, generalDevice, auxDevice);
         try {
+            // columnsAdopted=true: the staged descriptor's three columns are built
+            // fresh per section in production and the descriptor is consumed once,
+            // so the resident adopts them, not cloned.
             return doUpload(sectionX, sectionY, sectionZ, staged.sectionFlags(),
                     staged.axisCounts(), staged.generalCounts(),
                     staged.mcEntityIds(), staged.midTexCoords(), staged.midBlock(),
-                    staged.faceCounts(), stagedUploadIO, timelineValue);
+                    staged.faceCounts(), stagedUploadIO, timelineValue, true);
         } finally {
             stagedUploadIO.clear();
         }
@@ -1212,13 +1221,15 @@ public final class TerrainSectionStore {
     }
 
     /**
-     * @param columnsAdopted true only when the three column arrays were built fresh by the
-     *                       caller for this one call and no other reference to them exists
-     *                       (the raw path: {@code uploadRaw}'s concatenations are created
-     *                       inside that call from the carrier's per-layer arrays and never
-     *                       escape it), so the resident may take ownership of them instead
-     *                       of cloning. Every other caller hands in arrays it owns and
-     *                       keeps reading, and must pass false.
+     * @param columnsAdopted true only when the three column arrays were built fresh for this
+     *                       one upload and no other reference to them exists: the raw path
+     *                       ({@code uploadRaw}'s concatenations are created inside that call
+     *                       from the carrier's per-layer arrays and never escape it) and the
+     *                       staged path ({@code ZeroCopyStaging} builds each descriptor's
+     *                       columns fresh and the descriptor is consumed once), so the
+     *                       resident may take ownership of them instead of cloning. Every
+     *                       other caller hands in arrays it owns and keeps reading, and must
+     *                       pass false.
      */
     private SectionDesc doUpload(int sectionX, int sectionY, int sectionZ, int sectionFlags,
                                  int[] axisCounts, int[] generalCounts, short[] mcEntityIds,
@@ -1346,13 +1357,17 @@ public final class TerrainSectionStore {
         // on exactly this evidence: ownership of the handed arrays does not
         // transfer, they are the upload's working storage. An empty column has
         // nothing to permute or own, so it is retained as the shared empty array.
-        // The one exception is the raw path (columnsAdopted): its three columns
-        // are concatenations built fresh inside uploadRaw for this call alone -
-        // the parity contract re-reads the geometry's and the carrier's own
-        // arrays, never these concatenations, and a repeat uploadRaw of the same
-        // carrier builds new ones - so the resident adopts them without cloning
-        // (#1822 next41). The in-place permutation then lands on an array no
-        // other code can observe, exactly as it did on the clone.
+        // The exceptions are the paths that pass columnsAdopted. The raw path's
+        // three columns are concatenations built fresh inside uploadRaw for this
+        // call alone - the parity contract re-reads the geometry's and the
+        // carrier's own arrays, never these concatenations, and a repeat
+        // uploadRaw of the same carrier builds new ones - so the resident adopts
+        // them (#1822 next41). The staged path's columns are built fresh per
+        // descriptor by ZeroCopyStaging and consumed once by the frontend; the
+        // staged entry point requires worker-prepared face counts, so the
+        // in-place permutation is skipped on that path and the adopted arrays
+        // stay exactly as staged. In both cases the resident observes arrays no
+        // other code can mutate, exactly as it did on the clone.
         resident.mcEntityIds = mcEntityIds == null ? null
                 : mcEntityIds.length == 0 ? EmptyColumns.SHORTS
                 : columnsAdopted ? mcEntityIds : mcEntityIds.clone();

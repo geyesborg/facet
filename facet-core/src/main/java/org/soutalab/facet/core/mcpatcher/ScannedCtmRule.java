@@ -30,6 +30,7 @@ public final class ScannedCtmRule {
     // Parsed once at construction: blockPropertiesMatch then walks flat arrays
     // and never builds maps, sets or per-call property-name substrings.
     private final ParsedBlockEntry[] explicitMatchBlocks;
+    private final ParsedBlockEntry[] connectBlockEntries;
     private final ParsedBlockEntry[] inferredMatchBlockEntries;
     private final int[] metadataValues;
 
@@ -89,6 +90,7 @@ public final class ScannedCtmRule {
         this.verticalFirst = verticalFirst;
         this.explicitMatchBlocks = rule.matchBlocks() == null ? null
                 : parseMatchBlocks(rule.matchBlocks());
+        this.connectBlockEntries = parseMatchBlocks(rule.connectBlocks());
         this.inferredMatchBlockEntries =
                 parseMatchBlocks(frozenInferred == null ? List.of() : frozenInferred);
         this.metadataValues = toIntArray(frozenMetadata);
@@ -302,6 +304,60 @@ public final class ScannedCtmRule {
             }
         }
         return !restricted;
+    }
+
+    /**
+     * Whether the neighbour block is named by {@code connectBlocks}:
+     * the same entry grammar as {@code matchBlocks} (namespaced name
+     * plus optional state-property restrictions, a malformed entry
+     * matching nothing), tested against the neighbour instead of the
+     * face's own block.
+     */
+    public boolean connectBlockMatches(String blockName,
+                                       java.util.function.Function<String, String> propertyValue) {
+        if (blockName == null) {
+            return false;
+        }
+        for (ParsedBlockEntry entry : connectBlockEntries) {
+            if (entry.malformed || !namespacedEquals(entry.entry, entry.nameEnd, blockName)) {
+                continue;
+            }
+            boolean all = true;
+            for (ParsedProperty property : entry.properties) {
+                String value = propertyValue.apply(property.name);
+                if (value == null || !contains(property.values, value)) {
+                    all = false;
+                    break;
+                }
+            }
+            if (all) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether the neighbour face's sprite is named by
+     * {@code connectTiles}, canonicalised exactly as a
+     * {@code matchTiles} entry is (bare name, namespace, optional
+     * {@code textures/}/{@code blocks/} segment and {@code .png}).
+     */
+    public boolean connectTileMatches(String tileName) {
+        if (tileName == null) {
+            return false;
+        }
+        String spritePrefix = canonicalPrefix(tileName, tileName.length());
+        int spriteLength = spritePrefix.length() + tileName.length();
+        for (String entry : rule.connectTiles()) {
+            int entryEnd = entry.length() >= 4
+                    && entry.regionMatches(true, entry.length() - 4, ".png", 0, 4)
+                    ? entry.length() - 4 : entry.length();
+            if (tileEntryMatches(entry, entryEnd, tileName, spritePrefix, spriteLength)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ParsedBlockEntry[] matchingEntries() {

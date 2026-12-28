@@ -68,6 +68,7 @@ import org.soutalab.facet.vulkan.shader.ModGlslTranslator;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
@@ -2903,35 +2904,116 @@ public final class FacetPackCompiler {
         return org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.shadowOpaqueEarlyZ", true);
     }
 
-    private static final java.util.regex.Pattern ENTITY_ID_DECLARATION =
-            java.util.regex.Pattern.compile(
-                    "uniform\\s+(?:(?:highp|mediump|lowp)\\s+)?int\\s+entityId(?:\\s*=\\s*[^;,]+)?\\s*;");
-
-    private static final java.util.regex.Pattern CURRENT_RENDERED_ITEM_ID_DECLARATION =
-            java.util.regex.Pattern.compile(
-                    "uniform\\s+(?:(?:highp|mediump|lowp)\\s+)?int\\s+currentRenderedItemId(?:\\s*=\\s*[^;,]+)?\\s*;");
-
     /**
      * Replaces {@code entityId} and {@code currentRenderedItemId} uniform declarations
      * with compile-time {@code const int ... = -1;} constants for opaque terrain shadow
      * variants ({@code SHADOW_SOLID} and {@code SHADOW_CUTOUT}).
+     *
+     * <p>The old patterns were
+     * {@code uniform\s+(?:(?:highp|mediump|lowp)\s+)?int\s+<name>(?:\s*=\s*[^;,]+)?\s*;}
+     * run as a full-source regex {@code replaceAll} per name on every stage
+     * mentioning it. The splice below checks exactly those parts at each
+     * {@code uniform} anchor instead, in the same per-name order: regex
+     * whitespace only (a non-breaking space does not qualify), an optional
+     * precision qualifier, a glued anchor still matches, a longer name such
+     * as {@code entityIdExtra} never does, and an initializer runs to the
+     * first {@code ;} (a {@code ,} before it, as in a second declarator,
+     * refuses the match), so the rulings are the patterns' exactly.
      */
     static String bakeShadowTerrainIds(String source) {
         if (source == null) {
             return null;
         }
-        // Each declaration pattern requires its literal name, so a stage
-        // that never mentions it cannot match and skips the full-source scan.
+        // Each declaration requires its literal name, so a stage that never
+        // mentions it cannot match and skips the anchor scan.
         String baked = source;
         if (baked.contains("entityId")) {
-            baked = ENTITY_ID_DECLARATION.matcher(baked)
-                    .replaceAll("const int entityId = -1;");
+            baked = spliceShadowTerrainIdDeclaration(
+                    baked, "entityId", "const int entityId = -1;");
         }
         if (baked.contains("currentRenderedItemId")) {
-            baked = CURRENT_RENDERED_ITEM_ID_DECLARATION.matcher(baked)
-                    .replaceAll("const int currentRenderedItemId = -1;");
+            baked = spliceShadowTerrainIdDeclaration(
+                    baked, "currentRenderedItemId",
+                    "const int currentRenderedItemId = -1;");
         }
         return baked;
+    }
+
+    /**
+     * Splices {@code replacement} over every shadow-id declaration match for
+     * {@code name}, leftmost and non-overlapping exactly as
+     * {@code Matcher.replaceAll} did. A failed candidate resumes one
+     * character later, so an anchor glued inside a failed candidate is
+     * still found; no match returns the source itself.
+     */
+    private static String spliceShadowTerrainIdDeclaration(
+            String source, String name, String replacement) {
+        StringBuilder out = null;
+        int copied = 0;
+        int search = 0;
+        int anchor;
+        while ((anchor = source.indexOf("uniform", search)) >= 0) {
+            int end = shadowTerrainIdDeclarationEnd(source, anchor, name);
+            if (end < 0) {
+                search = anchor + 1;
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(source.length());
+            }
+            out.append(source, copied, anchor).append(replacement);
+            copied = end;
+            search = end;
+        }
+        return out == null ? source
+                : out.append(source, copied, source.length()).toString();
+    }
+
+    /** End index of the shadow-id declaration match at {@code anchor}, or -1. */
+    private static int shadowTerrainIdDeclarationEnd(
+            String source, int anchor, String name) {
+        int i = skipRegexWhitespace(source, anchor + "uniform".length());
+        if (i == anchor + "uniform".length()) {
+            return -1;
+        }
+        int precision = source.startsWith("highp", i) ? "highp".length()
+                : source.startsWith("mediump", i) ? "mediump".length()
+                : source.startsWith("lowp", i) ? "lowp".length() : 0;
+        if (precision > 0) {
+            int j = skipRegexWhitespace(source, i + precision);
+            if (j == i + precision) {
+                return -1;
+            }
+            i = j;
+        }
+        if (!source.startsWith("int", i)) {
+            return -1;
+        }
+        i += "int".length();
+        int j = skipRegexWhitespace(source, i);
+        if (j == i || !source.startsWith(name, j)) {
+            return -1;
+        }
+        i = j + name.length();
+        j = skipRegexWhitespace(source, i);
+        if (j < source.length() && source.charAt(j) == ';') {
+            return j + 1;
+        }
+        if (j < source.length() && source.charAt(j) == '=') {
+            // The initializer is [^;,]+ up to the closing semicolon: it
+            // needs at least one character (whitespace counts, as the
+            // pattern's \s* backtracks to give it one), and a comma first
+            // refuses the match.
+            int k = j + 1;
+            while (k < source.length()
+                    && source.charAt(k) != ',' && source.charAt(k) != ';') {
+                k++;
+            }
+            if (k < source.length() && source.charAt(k) == ';' && k > j + 1) {
+                return k + 1;
+            }
+        }
+        return -1;
     }
 
     /** The MC_RENDER_STAGE_* ordinal a terrain pass kind draws under, main and shadow alike. */
@@ -2943,13 +3025,18 @@ public final class FacetPackCompiler {
         };
     }
 
-    private static final java.util.regex.Pattern RENDER_STAGE_DECLARATION =
-            java.util.regex.Pattern.compile("uniform\\s+int\\s+renderStage\\s*;");
-
     /**
      * Replaces a stage's {@code renderStage} uniform declaration with the
      * compile-time constant of the same value, in whichever stage declares
      * it. A stage that does not declare it is returned unchanged.
+     *
+     * <p>The old pattern was {@code uniform\s+int\s+renderStage\s*;} run as
+     * a full-source regex {@code replaceAll} on every stage that mentions
+     * the name. The splice below checks exactly those parts at each
+     * {@code uniform} anchor instead: regex whitespace only (a non-breaking
+     * space does not qualify), a glued anchor still matches, and a longer
+     * name such as {@code renderStageExtra} never does, so the rulings are
+     * the pattern's exactly.
      */
     private static String bakeRenderStage(String source, int stageOrdinal) {
         if (source == null) {
@@ -2958,8 +3045,66 @@ public final class FacetPackCompiler {
         if (!source.contains("renderStage")) {
             return source;
         }
-        return RENDER_STAGE_DECLARATION.matcher(source)
-                .replaceAll("const int renderStage = " + stageOrdinal + ";");
+        return spliceUniformDeclaration(source, "int", "renderStage",
+                "const int renderStage = " + stageOrdinal + ";");
+    }
+
+    /**
+     * Splices {@code replacement} over every
+     * {@code uniform\s+<type>\s+<name>\s*;} match, leftmost and
+     * non-overlapping exactly as {@code Matcher.replaceAll} did. A failed
+     * candidate resumes one character later, so an anchor glued inside a
+     * failed candidate is still found; no match returns the source itself.
+     */
+    private static String spliceUniformDeclaration(
+            String source, String type, String name, String replacement) {
+        StringBuilder out = null;
+        int copied = 0;
+        int search = 0;
+        int anchor;
+        while ((anchor = source.indexOf("uniform", search)) >= 0) {
+            int end = uniformDeclarationEnd(source, anchor, type, name);
+            if (end < 0) {
+                search = anchor + 1;
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(source.length() + replacement.length());
+            }
+            out.append(source, copied, anchor).append(replacement);
+            copied = end;
+            search = end;
+        }
+        return out == null ? source
+                : out.append(source, copied, source.length()).toString();
+    }
+
+    /** End index of the declaration match at {@code anchor}, or -1. */
+    private static int uniformDeclarationEnd(
+            String source, int anchor, String type, String name) {
+        int i = skipRegexWhitespace(source, anchor + "uniform".length());
+        if (i == anchor + "uniform".length() || !source.startsWith(type, i)) {
+            return -1;
+        }
+        i += type.length();
+        int j = skipRegexWhitespace(source, i);
+        if (j == i || !source.startsWith(name, j)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, j + name.length());
+        return i < source.length() && source.charAt(i) == ';' ? i + 1 : -1;
+    }
+
+    /** Skips exactly the Java regex {@code \s} set: space, tab, LF, VT, FF, CR. */
+    private static int skipRegexWhitespace(String source, int i) {
+        while (i < source.length()) {
+            char c = source.charAt(i);
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\u000B' && c != '\f' && c != '\r') {
+                break;
+            }
+            i++;
+        }
+        return i;
     }
 
     /**
@@ -2974,13 +3119,6 @@ public final class FacetPackCompiler {
      * unconditional. The declaration stays as a constant in every form so a
      * stray reference to the injected name still compiles.
      */
-    private static final java.util.regex.Pattern ALPHA_TEST_DECLARATION =
-            java.util.regex.Pattern.compile("uniform\\s+float\\s+iris_currentAlphaTest\\s*;");
-
-    private static final java.util.regex.Pattern ALPHA_TEST_DISCARD =
-            java.util.regex.Pattern.compile(
-                    "if\\s*\\(\\s*iris_FragData0\\.a\\s*<=\\s*iris_currentAlphaTest\\s*\\)\\s*discard\\s*;");
-
     static String bakeAlphaTest(String fragment, AlphaTest alphaTest) {
         if (fragment == null) {
             return null;
@@ -2990,24 +3128,173 @@ public final class FacetPackCompiler {
         if (!fragment.contains("iris_currentAlphaTest")) {
             return fragment;
         }
-        String baked = ALPHA_TEST_DECLARATION.matcher(fragment).replaceAll(
+        // The old declaration pattern was
+        // uniform\s+float\s+iris_currentAlphaTest\s*; and the discard
+        // pattern if\s*\(\s*iris_FragData0\.a\s*<=\s*iris_currentAlphaTest
+        // \s*\)\s*discard\s*;, each a full-source regex replaceAll. The
+        // splices check exactly those literal parts and regex-whitespace
+        // runs at each anchor, so glued anchors still match and longer
+        // names, a bare < comparison, or a non-breaking space never do.
+        String baked = spliceUniformDeclaration(fragment, "float", "iris_currentAlphaTest",
                 "const float iris_currentAlphaTest = " + floatLiteral(alphaTest.getReference()) + ";");
         return switch (alphaTest.getFunction()) {
-            case ALWAYS -> ALPHA_TEST_DISCARD.matcher(baked).replaceAll("");
-            case NEVER -> ALPHA_TEST_DISCARD.matcher(baked).replaceAll("discard;");
-            default -> ALPHA_TEST_DISCARD.matcher(baked).replaceAll(
-                    java.util.regex.Matcher.quoteReplacement(
-                            alphaTest.toExpression("iris_FragData0.a", "iris_currentAlphaTest", "")));
+            case ALWAYS -> spliceAlphaTestDiscard(baked, "");
+            case NEVER -> spliceAlphaTestDiscard(baked, "discard;");
+            default -> spliceAlphaTestDiscard(baked,
+                    alphaTest.toExpression("iris_FragData0.a", "iris_currentAlphaTest", ""));
         };
     }
 
-    /** A GLSL float literal for a compile-time constant: plain decimal, always with a point. */
-    private static String floatLiteral(float value) {
+    /**
+     * Splices {@code replacement} over every injected alpha-test discard
+     * match, leftmost and non-overlapping exactly as
+     * {@code Matcher.replaceAll} did; no match returns the source itself.
+     */
+    private static String spliceAlphaTestDiscard(String source, String replacement) {
+        StringBuilder out = null;
+        int copied = 0;
+        int search = 0;
+        int anchor;
+        while ((anchor = source.indexOf("if", search)) >= 0) {
+            int end = alphaTestDiscardEnd(source, anchor);
+            if (end < 0) {
+                search = anchor + 1;
+                continue;
+            }
+            if (out == null) {
+                out = new StringBuilder(source.length() + replacement.length());
+            }
+            out.append(source, copied, anchor).append(replacement);
+            copied = end;
+            search = end;
+        }
+        return out == null ? source
+                : out.append(source, copied, source.length()).toString();
+    }
+
+    /** End index of the discard match at {@code anchor}, or -1. */
+    private static int alphaTestDiscardEnd(String source, int anchor) {
+        int i = skipRegexWhitespace(source, anchor + 2);
+        if (i >= source.length() || source.charAt(i) != '(') {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + 1);
+        if (!source.startsWith("iris_FragData0.a", i)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + "iris_FragData0.a".length());
+        if (!source.startsWith("<=", i)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + 2);
+        if (!source.startsWith("iris_currentAlphaTest", i)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + "iris_currentAlphaTest".length());
+        if (i >= source.length() || source.charAt(i) != ')') {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + 1);
+        if (!source.startsWith("discard", i)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(source, i + "discard".length());
+        return i < source.length() && source.charAt(i) == ';' ? i + 1 : -1;
+    }
+
+    /**
+     * A GLSL float literal for a compile-time constant: plain decimal,
+     * always with a point. The spelling is read off the
+     * {@code Float.toString} token in place instead of building a
+     * {@code BigDecimal} per baked alpha-test reference: a plain token
+     * returns as-is (except -0.0, whose sign BigDecimal dropped), and
+     * an exponent token shifts its point into one exact-sized char
+     * array, keeping the trailing mantissa zeros BigDecimal's scale
+     * kept (1.0E-4 is 0.00010, 1.0E7 is 10000000.0 with the point the
+     * literal needs).
+     */
+    static String floatLiteral(float value) {
         if (!Float.isFinite(value)) {
             value = 0.0f;
         }
-        String plain = new java.math.BigDecimal(Float.toString(value)).toPlainString();
-        return plain.indexOf('.') >= 0 ? plain : plain + ".0";
+        String token = Float.toString(value);
+        int e = token.indexOf('E');
+        if (e < 0) {
+            return token.equals("-0.0") ? "0.0" : token;
+        }
+        int exponent = 0;
+        int i = e + 1;
+        boolean exponentNegative = false;
+        if (token.charAt(i) == '-') {
+            exponentNegative = true;
+            i++;
+        }
+        for (; i < token.length(); i++) {
+            exponent = exponent * 10 + (token.charAt(i) - '0');
+        }
+        if (exponentNegative) {
+            exponent = -exponent;
+        }
+        int dot = token.indexOf('.');
+        boolean negative = token.charAt(0) == '-';
+        int start = negative ? 1 : 0;
+        int intLength = dot - start;
+        int fracLength = e - dot - 1;
+        int digitsLength = intLength + fracLength;
+        int scale = fracLength - exponent;
+        int signLength = negative ? 1 : 0;
+        char[] out;
+        int p = 0;
+        if (scale <= 0) {
+            out = new char[signLength + digitsLength - scale + 2];
+            if (negative) {
+                out[p++] = '-';
+            }
+            token.getChars(start, dot, out, p);
+            p += intLength;
+            token.getChars(dot + 1, e, out, p);
+            p += fracLength;
+            Arrays.fill(out, p, out.length - 2, '0');
+            out[out.length - 2] = '.';
+            out[out.length - 1] = '0';
+        } else {
+            int point = digitsLength - scale;
+            if (point > 0) {
+                out = new char[signLength + digitsLength + 1];
+                if (negative) {
+                    out[p++] = '-';
+                }
+                if (point <= intLength) {
+                    token.getChars(start, start + point, out, p);
+                    p += point;
+                    out[p++] = '.';
+                    token.getChars(start + point, dot, out, p);
+                    p += intLength - point;
+                    token.getChars(dot + 1, e, out, p);
+                } else {
+                    token.getChars(start, dot, out, p);
+                    p += intLength;
+                    int take = point - intLength;
+                    token.getChars(dot + 1, dot + 1 + take, out, p);
+                    p += take;
+                    out[p++] = '.';
+                    token.getChars(dot + 1 + take, e, out, p);
+                }
+            } else {
+                out = new char[signLength + 2 - point + digitsLength];
+                if (negative) {
+                    out[p++] = '-';
+                }
+                out[p++] = '0';
+                out[p++] = '.';
+                Arrays.fill(out, p, p - point, '0');
+                p += -point;
+                token.getChars(start, dot, out, p);
+                p += intLength;
+                token.getChars(dot + 1, e, out, p);
+            }
+        }
+        return new String(out);
     }
 
     private Optional<PatchedSources> patchCatalogSource(
@@ -3979,11 +4266,10 @@ public final class FacetPackCompiler {
     // The location value is a GLSL integer constant, so hex (0x1), octal
     // (010 is 8) and the u suffix spell the same seat a decimal writes -
     // the grammar the layout-qualifier seats already read (#4587/#4589).
-    // Capturing only \d+ left those declarations unmatched here, so the
-    // write kept its program-local location inside the stage union and
-    // landed on a different attachment than the program declared.
-    private static final java.util.regex.Pattern FRAG_OUTPUT_DECLARATION = java.util.regex.Pattern.compile(
-            "layout\\s*\\(\\s*location\\s*=\\s*((?:0[xX][0-9a-fA-F]+|[0-9]+)[uU]?)\\s*\\)\\s*out\\s+(\\w+)\\s+(\\w+)\\s*;");
+    // Capturing only decimal digits left those declarations unmatched
+    // here, so the write kept its program-local location inside the stage
+    // union and landed on a different attachment than the program
+    // declared.
 
     /**
      * Rewrites a patched fragment's output locations from program-local draw-buffer
@@ -4014,66 +4300,198 @@ public final class FacetPackCompiler {
      */
     private static String remapFragOutputs(String fragment, int[] remap, int unionSize,
                                            String programName) {
-        java.util.regex.Matcher matcher = FRAG_OUTPUT_DECLARATION.matcher(fragment);
-        StringBuffer out = new StringBuffer(fragment.length());
+        // One indexOf candidate pass over the "layout" occurrences
+        // instead of a whole-fragment regex scan plus a synchronized
+        // StringBuffer copy of the entire fragment on every stage
+        // compile, matched or not. parseFragOutputDeclaration parses
+        // exactly the declaration grammar above where the literal
+        // already matched; a refused candidate advances by one, so a
+        // declaration starting inside it is still found, and a match
+        // resumes after its ';' exactly as the matcher did. Text is
+        // spliced into one presized builder only when a declaration
+        // actually rewrites - an untouched fragment (no declaration,
+        // an invalid-octal location left for the shader compiler, a
+        // location/index mismatch) comes back as the same instance.
+        // The discard-slot claim and both loud failures run in match
+        // order, unchanged.
+        int at = fragment.indexOf("layout");
         boolean[] claimed = new boolean[unionSize];
         for (int slot : remap) {
             claimed[slot] = true;
         }
         int nextFree = 0;
-        while (matcher.find()) {
-            int declared = fragOutputLocation(matcher.group(1));
-            if (declared < 0) {
-                // Not a GLSL integer constant (08/09 are invalid octal):
-                // leave the declaration for the shader compiler to reject
-                // instead of remapping it as a decimal seat it never named.
-                matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(matcher.group()));
+        StringBuilder out = null;
+        int copied = 0;
+        int[] bounds = new int[6];
+        while (at >= 0) {
+            int matchEnd = parseFragOutputDeclaration(fragment, at, bounds);
+            if (matchEnd < 0) {
+                at = fragment.indexOf("layout", at + 1);
                 continue;
             }
-            String type = matcher.group(2);
-            String name = matcher.group(3);
-            Integer fragDataIndex = irisFragDataIndex(name);
-            if (fragDataIndex != null) {
-                if (declared != fragDataIndex) {
-                    matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(matcher.group()));
-                    continue;
-                }
-                int slot;
-                if (fragDataIndex < remap.length) {
-                    slot = remap[fragDataIndex];
+            int declared = fragOutputLocation(fragment.substring(bounds[0], bounds[1]));
+            String name = null;
+            int slot = -1;
+            boolean rewrite = false;
+            if (declared >= 0) {
+                name = fragment.substring(bounds[4], bounds[5]);
+                Integer fragDataIndex = irisFragDataIndex(name);
+                if (fragDataIndex != null) {
+                    if (declared == fragDataIndex) {
+                        if (fragDataIndex < remap.length) {
+                            slot = remap[fragDataIndex];
+                        } else {
+                            // A write past the declared list is discarded, as GL
+                            // discards it (BH10-2): routed to a union slot outside
+                            // this program's remap, whose blend entry for the program
+                            // is noWrite by the scatter's construction, so the value
+                            // is never stored. Only a stage with no free slot left
+                            // fails loudly, rather than silently targeting a live
+                            // attachment.
+                            while (nextFree < unionSize && claimed[nextFree]) {
+                                nextFree++;
+                            }
+                            if (nextFree >= unionSize) {
+                                throw new IllegalStateException("program '" + programName + "' writes gl_FragData["
+                                        + fragDataIndex + "] but declares only " + remap.length
+                                        + " draw buffers and the stage union has no free slot to discard it into");
+                            }
+                            slot = nextFree;
+                            claimed[slot] = true;
+                        }
+                        rewrite = true;
+                    }
+                    // A location/index mismatch is left untouched.
                 } else {
-                    // A write past the declared list is discarded, as GL
-                    // discards it (BH10-2): routed to a union slot outside
-                    // this program's remap, whose blend entry for the program
-                    // is noWrite by the scatter's construction, so the value
-                    // is never stored. Only a stage with no free slot left
-                    // fails loudly, rather than silently targeting a live
-                    // attachment.
-                    while (nextFree < unionSize && claimed[nextFree]) {
-                        nextFree++;
+                    if (declared >= remap.length) {
+                        throw new IllegalStateException("program '" + programName + "' declares fragment output '"
+                                + name + "' at location " + declared + " but declares only " + remap.length
+                                + " draw buffers; no stage slot exists for that write");
                     }
-                    if (nextFree >= unionSize) {
-                        throw new IllegalStateException("program '" + programName + "' writes gl_FragData["
-                                + fragDataIndex + "] but declares only " + remap.length
-                                + " draw buffers and the stage union has no free slot to discard it into");
-                    }
-                    slot = nextFree;
-                    claimed[slot] = true;
+                    slot = remap[declared];
+                    rewrite = true;
                 }
-                matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(
-                        "layout (location = " + slot + ") out " + type + " " + name + ";"));
-                continue;
             }
-            if (declared >= remap.length) {
-                throw new IllegalStateException("program '" + programName + "' declares fragment output '"
-                        + name + "' at location " + declared + " but declares only " + remap.length
-                        + " draw buffers; no stage slot exists for that write");
+            // A negative declared is not a GLSL integer constant (08/09
+            // are invalid octal): the declaration stays for the shader
+            // compiler to reject instead of being remapped as a decimal
+            // seat it never named.
+            if (rewrite) {
+                if (out == null) {
+                    out = new StringBuilder(fragment.length() + 32);
+                }
+                out.append(fragment, copied, at)
+                        .append("layout (location = ").append(slot).append(") out ")
+                        .append(fragment, bounds[2], bounds[3]).append(' ').append(name).append(';');
+                copied = matchEnd;
             }
-            matcher.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(
-                    "layout (location = " + remap[declared] + ") out " + type + " " + name + ";"));
+            at = fragment.indexOf("layout", matchEnd);
         }
-        matcher.appendTail(out);
-        return out.toString();
+        if (out == null) {
+            return fragment;
+        }
+        return out.append(fragment, copied, fragment.length()).toString();
+    }
+
+    /**
+     * Parses one fragment-output declaration at a {@code layout}
+     * occurrence: {@code layout\s*\(\s*location\s*=\s*TOKEN\s*\)\s*out\s+TYPE\s+NAME\s*;}
+     * where TOKEN is a hex ({@code 0x} plus hex digits) or decimal
+     * integer with an optional {@code u}/{@code U} suffix, and TYPE and
+     * NAME are ASCII word runs. Whitespace is the regex {@code \s} set
+     * (space, tab, newline, VT, FF, CR - a non-breaking-space gap never
+     * matches). Returns the offset just past the {@code ;}, or -1 when
+     * the candidate is not a declaration; on a match {@code bounds}
+     * holds the location, type and name start/end pairs. The grammar's
+     * runs are disjoint from what follows each of them, so this greedy
+     * parse rules exactly as the regex did, including {@code 0x} with
+     * no hex digit (the decimal reading then fails on the {@code x})
+     * and a doubled {@code u} suffix.
+     */
+    private static int parseFragOutputDeclaration(String fragment, int at, int[] bounds) {
+        int length = fragment.length();
+        int i = skipRegexWhitespace(fragment, at + "layout".length());
+        if (i >= length || fragment.charAt(i) != '(') {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i + 1);
+        if (!fragment.startsWith("location", i)) {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i + "location".length());
+        if (i >= length || fragment.charAt(i) != '=') {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i + 1);
+        bounds[0] = i;
+        if (i + 2 < length && fragment.charAt(i) == '0'
+                && (fragment.charAt(i + 1) == 'x' || fragment.charAt(i + 1) == 'X')
+                && isHexDigit(fragment.charAt(i + 2))) {
+            i += 2;
+            while (i < length && isHexDigit(fragment.charAt(i))) {
+                i++;
+            }
+        } else {
+            if (i >= length || fragment.charAt(i) < '0' || fragment.charAt(i) > '9') {
+                return -1;
+            }
+            while (i < length && fragment.charAt(i) >= '0' && fragment.charAt(i) <= '9') {
+                i++;
+            }
+        }
+        if (i < length && (fragment.charAt(i) == 'u' || fragment.charAt(i) == 'U')) {
+            i++;
+        }
+        bounds[1] = i;
+        i = skipRegexWhitespace(fragment, i);
+        if (i >= length || fragment.charAt(i) != ')') {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i + 1);
+        if (!fragment.startsWith("out", i)) {
+            return -1;
+        }
+        i += "out".length();
+        if (i >= length || !isRegexWhitespace(fragment.charAt(i))) {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i);
+        bounds[2] = i;
+        while (i < length && isAsciiWordChar(fragment.charAt(i))) {
+            i++;
+        }
+        bounds[3] = i;
+        if (bounds[3] == bounds[2] || i >= length || !isRegexWhitespace(fragment.charAt(i))) {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i);
+        bounds[4] = i;
+        while (i < length && isAsciiWordChar(fragment.charAt(i))) {
+            i++;
+        }
+        bounds[5] = i;
+        if (bounds[5] == bounds[4]) {
+            return -1;
+        }
+        i = skipRegexWhitespace(fragment, i);
+        if (i >= length || fragment.charAt(i) != ';') {
+            return -1;
+        }
+        return i + 1;
+    }
+
+    /** The regex {@code \s} set: space, tab, newline, VT, FF, CR. */
+    private static boolean isRegexWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == 0x0B || c == '\f' || c == '\r';
+    }
+
+    /** The regex {@code \w} set: ASCII letters, digits and underscore. */
+    private static boolean isAsciiWordChar(char c) {
+        return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    }
+
+    private static boolean isHexDigit(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
     }
 
     /**

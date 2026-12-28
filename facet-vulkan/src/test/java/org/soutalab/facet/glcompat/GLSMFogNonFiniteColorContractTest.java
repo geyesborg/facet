@@ -7,6 +7,7 @@ import java.nio.FloatBuffer;
 
 import org.junit.jupiter.api.Test;
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 
 /**
  * The GLSM fog cache store refuses a non-finite fog colour, the shared
@@ -77,6 +78,8 @@ final class GLSMFogNonFiniteColorContractTest {
             GLStateManager.HAS_MULTIPLE_SET.addFeature(GL11.GL_FOG_COLOR);
             body.run();
         } finally {
+            // Refused fog calls record a GL error; drain it so it cannot leak.
+            DirectGlExecutor.EXECUTOR.getError();
             fog.getFogColor().set(r, g, b);
             fog.setFogAlpha(alpha);
             for (int i = 0; i < 4; i++) {

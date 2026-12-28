@@ -171,7 +171,9 @@ public final class GLSMVertexInput {
      * Bind-side local update, after the executor bind: a same-name rebind
      * still reached the executor but does not re-run the pre-bind hook.
      */
-    private static void noteVertexArrayBound(GLContextState glCtx, int array) {
+    private static void noteVertexArrayBound(GLContextState glCtx, int array, int glName) {
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindVertexArray(glName);
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindAttribs(glName);
         if (glCtx.boundVAO != array) {
             glCtx.boundVAO = array;
             glCtx.vaos.onBindVertexArrayPre(array);
@@ -185,6 +187,8 @@ public final class GLSMVertexInput {
     private static void restoreDefaultVertexArray(GLContextState glCtx) {
         glCtx.boundVAO = glCtx.defaultVAO;
         glCtx.vaos.onBindVertexArrayPre(glCtx.defaultVAO);
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindVertexArray(0);
+        org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindAttribs(0);
         EXECUTOR.bindVertexArray(glCtx.defaultVAO);
     }
 
@@ -245,9 +249,10 @@ public final class GLSMVertexInput {
             // This is technically wrong, but I'm not sure if there's a better solution here.
         }
         final GLContextState glCtx = ctx();
+        final int glName = array;
         array = resolveVertexArrayName(glCtx, array);
         EXECUTOR.bindVertexArray(array);
-        noteVertexArrayBound(glCtx, array);
+        noteVertexArrayBound(glCtx, array, glName);
     }
 
     public static void glDeleteVertexArrays(int array) {
@@ -289,12 +294,33 @@ public final class GLSMVertexInput {
         }
 
     public static void glInterleavedArrays(int format, int stride, long pointer) {
+            // Validate before the shader-active gate and before any array
+            // state moves: an undefined format is GL_INVALID_ENUM and a
+            // negative stride is GL_INVALID_VALUE, with every client array
+            // left standing. Returning silently (or, for a negative stride,
+            // installing the pointers anyway) made glGetError report
+            // GL_NO_ERROR for a refused call. Client-array state is not
+            // compiled into a display list, so both refusals answer at call
+            // time in every record mode and neither rejects the exit
+            // capture. Format is checked first, so a call that is wrong in
+            // both ways records GL_INVALID_ENUM.
+            final InterleavedLayout layout = layoutFor(format);
+            if (layout == null) {
+                warnOnce("interleaved-format-" + format,
+                    "glInterleavedArrays format 0x{} is not a defined interleaved format; ignoring",
+                    Integer.toHexString(format));
+                EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+                return;
+            }
+            if (stride < 0) {
+                warnOnce("interleaved-stride-" + stride,
+                    "glInterleavedArrays stride {} is negative; ignoring", stride);
+                EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+                return;
+            }
             if (!ShaderManager.getInstance().isActive()) {
                 return;
             }
-
-            final InterleavedLayout layout = layoutFor(format);
-            if (layout == null) return; // Invalid format
 
             if (stride == 0) stride = layout.defstride();
 

@@ -933,7 +933,7 @@ public class GLStateManager {
      * backend rejects them; legacy mods (e.g. OreLib OpenGlState, issue #41) query caps this
      * way, so the glGet* variants answer from tracked state instead of forwarding.
      */
-    static boolean isEnableCap(int pname) {
+    public static boolean isEnableCap(int pname) {
         if (ClipPlaneBooleanState.isClipPlane(pname)) return true;
         return switch (pname) {
             case GL11.GL_ALPHA_TEST, GL11.GL_AUTO_NORMAL, GL11.GL_BLEND, GL11.GL_COLOR_MATERIAL,
@@ -1553,6 +1553,8 @@ public class GLStateManager {
 
     static void onDeleteTexture(int id) {
         TextureInfoCache.INSTANCE.onDeleteTexture(id);
+        org.soutalab.facet.vulkan.NativeTextureBindings.current().delete(id);
+        org.soutalab.facet.vulkan.NativeTextureBindings.current().forgetBoundTexture(id);
 
         for (int i = 0; i <= ctx().maxBoundTextureUnit; i++) {
             if (ctx().textures.getTextureUnitBindings(i).getBinding() == id) {
@@ -3314,11 +3316,16 @@ public class GLStateManager {
     // ---- delegations to EXECUTOR ----
     public static void glBeginQuery(int target, int id) { EXECUTOR.beginQuery(target, id); }
     public static void glBindFragDataLocation(int program, int colorNumber, CharSequence name) { EXECUTOR.bindFragDataLocation(program, colorNumber, name); }
-    public static void glBindRenderbuffer(int target, int renderbuffer) { EXECUTOR.bindRenderbuffer(target, renderbuffer); }
+    public static void glBindRenderbuffer(int target, int renderbuffer) { GLSMFramebuffer.glBindRenderbuffer(target, renderbuffer); }
     public static void glBindVertexBuffer(int bindingindex, int buffer, long offset, int stride) { EXECUTOR.bindVertexBuffer(bindingindex, buffer, offset, stride); }
     public static int glClientWaitSync(long sync, int flags, long timeout) { return EXECUTOR.clientWaitSync(sync, flags, timeout); }
     public static void glDeleteQueries(int id) { EXECUTOR.deleteQueries(id); }
-    public static void glDeleteRenderbuffers(int renderbuffer) { EXECUTOR.deleteRenderbuffers(renderbuffer); }
+    public static void glDeleteRenderbuffers(int renderbuffer) {
+        if (org.soutalab.facet.vulkan.GlsmClientArrayState.current().boundRenderbuffer() == renderbuffer) {
+            org.soutalab.facet.vulkan.GlsmClientArrayState.current().bindRenderbuffer(0);
+        }
+        EXECUTOR.deleteRenderbuffers(renderbuffer);
+    }
     public static void glEndQuery(int target) { EXECUTOR.endQuery(target); }
     public static long glFenceSync(int condition, int flags) { return EXECUTOR.fenceSync(condition, flags); }
     public static String glGetObjectLabel(int identifier, int name, int bufSize) { return EXECUTOR.getObjectLabel(identifier, name); }
@@ -3739,6 +3746,8 @@ public class GLStateManager {
     public static int glGetRenderbufferParameteri(int target, int pname) { return GLSMFramebuffer.glGetRenderbufferParameteri(target, pname); }
     public static void glGetRenderbufferParameteriv(int target, int pname, IntBuffer params) { GLSMFramebuffer.glGetRenderbufferParameteriv(target, pname, params); }
     public static void glGetRenderbufferParameteriv(int target, int pname, int[] params) { GLSMFramebuffer.glGetRenderbufferParameteriv(target, pname, params); }
+    public static void glNamedFramebufferDrawBuffer(int framebuffer, int mode) { GLSMFramebuffer.glNamedFramebufferDrawBuffer(framebuffer, mode); }
+    public static void glNamedFramebufferDrawBuffers(int framebuffer, IntBuffer bufs) { GLSMFramebuffer.glNamedFramebufferDrawBuffers(framebuffer, bufs); }
     public static void glNamedFramebufferRenderbuffer(int framebuffer, int attachment, int renderbuffertarget, int renderbuffer) { GLSMFramebuffer.glNamedFramebufferRenderbuffer(framebuffer, attachment, renderbuffertarget, renderbuffer); }
     public static void glNamedFramebufferTexture(int framebuffer, int attachment, int texture, int level) { GLSMFramebuffer.glNamedFramebufferTexture(framebuffer, attachment, texture, level); }
     public static void glNamedFramebufferTexture1DEXT(int framebuffer, int attachment, int textarget, int texture, int level) { GLSMFramebuffer.glNamedFramebufferTexture1DEXT(framebuffer, attachment, textarget, texture, level); }

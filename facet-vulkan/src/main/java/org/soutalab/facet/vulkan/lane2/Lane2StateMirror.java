@@ -219,8 +219,11 @@ public final class Lane2StateMirror {
     }
 
     public void setAlphaFunc(int glFunc, float reference) {
+        if (Float.isNaN(reference)) {
+            return;
+        }
         this.alphaFunc = glFunc;
-        this.alphaRef = reference;
+        this.alphaRef = Math.max(0.0f, Math.min(1.0f, reference));
     }
 
     public int alphaFunc() {

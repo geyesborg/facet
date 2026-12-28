@@ -1359,11 +1359,16 @@ class FacetGllessSurfaceNoopTest {
                 {"glTexGeni", "(III)V", "glTexGeni", "GLSMTexEnvGen.glTexGeni(coord, pname, param)"},
                 {"glTexGend", "(IID)V", "glTexGend", "GLSMTexEnvGen.glTexGend(coord, pname, param)"},
                 {"glTexGenfv", "(IILjava/nio/FloatBuffer;)V", "glTexGenfv",
-                        "GLSMTexEnvGen.glTexGen(coord, pname, params)"},
+                        "GLSMTexEnvGen.glTexGen(coord, pname,\n"
+                        + "                params != null ? params : java.nio.FloatBuffer.allocate(0))"},
                 {"glTexGeniv", "(IILjava/nio/IntBuffer;)V", "glTexGeniv",
-                        "GLSMTexEnvGen.glTexGen(coord, pname, params)"},
+                        "GLSMTexEnvGen.glTexGen(coord, pname,\n"
+                        + "                params != null ? params : java.nio.IntBuffer.allocate(0))"},
                 {"glTexGendv", "(IILjava/nio/DoubleBuffer;)V", "glTexGendv",
-                        "GLSMTexEnvGen.glTexGen(coord, pname, params)"},
+                        "GLSMTexEnvGen.glTexGen(coord, pname,\n"
+                        + "                params != null ? params : java.nio.DoubleBuffer.allocate(0))"},
+                {"nglTexEnviv", "(IIJ)V", "glTexEnvPtrI", "memIntBuffer(values, components)"},
+                {"nglTexEnvfv", "(IIJ)V", "glTexEnvPtr", "memFloatBuffer(values, components)"},
                 {"nglTexGenfv", "(IIJ)V", "glTexGenPtrF", "memFloatBuffer(values, 4)"},
                 {"nglTexGeniv", "(IIJ)V", "glTexGenPtrI", "memGetInt(values)"},
                 {"nglTexGendv", "(IIJ)V", "glTexGenPtrD", "memDoubleBuffer(values, 4)"},

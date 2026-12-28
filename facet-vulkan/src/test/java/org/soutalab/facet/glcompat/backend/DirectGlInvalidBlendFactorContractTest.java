@@ -30,6 +30,14 @@ class DirectGlInvalidBlendFactorContractTest {
         return new DirectGlRuntime().stateTracker;
     }
 
+    @Test
+    void dualSourceFactorsMapToTheirVulkanSource1Factors() {
+        assertEquals(org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC1_COLOR, DirectGlStateTracker.blendFactor(0x88F9));
+        assertEquals(org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR, DirectGlStateTracker.blendFactor(0x88FA));
+        assertEquals(org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_SRC1_ALPHA, DirectGlStateTracker.blendFactor(0x8589));
+        assertEquals(org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA, DirectGlStateTracker.blendFactor(0x88FB));
+    }
+
     private static void assertDefaults(DirectGlStateTracker tracker) {
         assertEquals(GL_ONE, tracker.getInteger(GL_BLEND_SRC_RGB));
         assertEquals(GL_ZERO, tracker.getInteger(GL_BLEND_DST_RGB));

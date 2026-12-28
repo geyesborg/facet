@@ -37,6 +37,8 @@ import static org.soutalab.facet.glcompat.GLStateManager.postVanillaBlendChangeI
 import static org.soutalab.facet.glcompat.GLStateManager.snapshotVanillaBlendFunc;
 import static org.soutalab.facet.glcompat.GLStateManager.tryBlendFuncSeparate;
 import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
+import static org.soutalab.facet.glcompat.backend.DirectGlStateTracker.isBlendEquation;
+import static org.soutalab.facet.glcompat.backend.DirectGlStateTracker.isBlendFactor;
 import static org.soutalab.facet.glcompat.GLStateManager.postVanillaBlendChange;
 
 public final class GLSMBlend {
@@ -58,28 +60,58 @@ public final class GLSMBlend {
         return BYPASS_CACHE || !caching;
     }
 
+    // GL clamps every glBlendColor / glClearColor component to [0, 1] before
+    // recording it, as it does the clear depth and alpha reference. The setters
+    // recorded the raw value, so GL_BLEND_COLOR / GL_COLOR_CLEAR_VALUE (and the
+    // Lane 2 ledgers) answered a colour no blend or clear ever used, and a NaN
+    // component -- which no clamp orders -- poisoned the recorded colour
+    // outright. Clamp once here so cache, executor/tracker and ledgers agree;
+    // a NaN in any component refuses the whole call with state standing (the
+    // glClearDepth/glAlphaFunc shape). Recording stays first with the raw
+    // values, so GL_COMPILE is silent and replay clamps/refuses again.
+    private static float clamp01(float value) {
+        return Math.max(0.0f, Math.min(1.0f, value));
+    }
+
+    private static boolean anyNaN(float red, float green, float blue, float alpha) {
+        return Float.isNaN(red) || Float.isNaN(green) || Float.isNaN(blue) || Float.isNaN(alpha);
+    }
+
     public static void glBlendColor(float red, float green, float blue, float alpha) {
         rejectExitCapture();
         if (compileOnly(() -> DisplayListManager.recordBlendColor(red, green, blue, alpha))) {
             return;
         }
+        if (anyNaN(red, green, blue, alpha)) {
+            return;
+        }
+        // Final locals, not the parameters: the record lambda above captures
+        // the raw parameters, so they must stay effectively final.
+        final float clampedRed = clamp01(red);
+        final float clampedGreen = clamp01(green);
+        final float clampedBlue = clamp01(blue);
+        final float clampedAlpha = clamp01(alpha);
         final boolean caching = isCachingEnabled();
-        if (bypassCache(caching) || red != ctx().blendState.getBlendColorR() || green != ctx().blendState.getBlendColorG() || blue != ctx().blendState.getBlendColorB() || alpha != ctx().blendState.getBlendColorA()) {
+        if (bypassCache(caching) || clampedRed != ctx().blendState.getBlendColorR() || clampedGreen != ctx().blendState.getBlendColorG() || clampedBlue != ctx().blendState.getBlendColorB() || clampedAlpha != ctx().blendState.getBlendColorA()) {
             beforeUncapturedStateChange();
             if (caching) {
                 mod(ctx().blendState);
-                ctx().blendState.setBlendColorR(red);
-                ctx().blendState.setBlendColorG(green);
-                ctx().blendState.setBlendColorB(blue);
-                ctx().blendState.setBlendColorA(alpha);
+                ctx().blendState.setBlendColorR(clampedRed);
+                ctx().blendState.setBlendColorG(clampedGreen);
+                ctx().blendState.setBlendColorB(clampedBlue);
+                ctx().blendState.setBlendColorA(clampedAlpha);
             }
-            EXECUTOR.blendColor(red, green, blue, alpha);
+            EXECUTOR.blendColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
         }
     }
 
     public static void glBlendFunc(int srcFactor, int dstFactor) {
         ctx().exitCapture.writeBlend();
         if (compileOnly(() -> DisplayListManager.recordBlendFunc(srcFactor, dstFactor, srcFactor, dstFactor))) {
+            return;
+        }
+        if (!isBlendFactor(srcFactor) || !isBlendFactor(dstFactor)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
             return;
         }
         final boolean snapshotted = snapshotVanillaBlendFunc();
@@ -126,6 +158,10 @@ public final class GLSMBlend {
                 return;
             }
         }
+        if (!isBlendEquation(modeRGB) || !isBlendEquation(modeAlpha)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         final boolean caching = isCachingEnabled();
         // A buffer-0-only write does not broadcast, so it neither needs nor consumes the
         // invalidation an indexed write above 0 left (as in glColorMaski(0, ...)).
@@ -162,7 +198,8 @@ public final class GLSMBlend {
     private static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha,
                                     boolean bufferZeroOnly) {
         ctx().exitCapture.writeDepthColor(ExitStateCapture.COLOR_MASK);
-        if (compileOnly(() -> DisplayListManager.recordColorMask(red, green, blue, alpha))) {
+        // The indexed caller records COLOR_MASK_I itself; only the unindexed form owns this record.
+        if (!bufferZeroOnly && compileOnly(() -> DisplayListManager.recordColorMask(red, green, blue, alpha))) {
             return;
         }
         final DeferredDepthColorHandler dch = GLSMHooks.depthColorHandler;
@@ -194,6 +231,9 @@ public final class GLSMBlend {
     /** Indexed colour mask: index 0 takes the unindexed path for the cache/deferred
      * seats but must not broadcast over the other buffers' recorded masks (q-1224). */
     public static void glColorMaski(int index, boolean red, boolean green, boolean blue, boolean alpha) {
+        if (compileOnly(() -> DisplayListManager.recordColorMaski(index, red, green, blue, alpha))) {
+            return;
+        }
         if (index == 0) {
             glColorMask(red, green, blue, alpha, true);
         } else {
@@ -208,23 +248,48 @@ public final class GLSMBlend {
         if (compileOnly(() -> DisplayListManager.recordClearColor(red, green, blue, alpha))) {
             return;
         }
-        org.soutalab.facet.vulkan.FramebufferClearState.current().clearColor(red, green, blue, alpha);
+        if (anyNaN(red, green, blue, alpha)) {
+            return;
+        }
+        final float clampedRed = clamp01(red);
+        final float clampedGreen = clamp01(green);
+        final float clampedBlue = clamp01(blue);
+        final float clampedAlpha = clamp01(alpha);
+        org.soutalab.facet.vulkan.FramebufferClearState.current().clearColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
         final boolean caching = isCachingEnabled();
-        if (bypassCache(caching) || red != ctx().clearColor.getRed() || green != ctx().clearColor.getGreen() || blue != ctx().clearColor.getBlue() || alpha != ctx().clearColor.getAlpha()) {
+        if (bypassCache(caching) || clampedRed != ctx().clearColor.getRed() || clampedGreen != ctx().clearColor.getGreen() || clampedBlue != ctx().clearColor.getBlue() || clampedAlpha != ctx().clearColor.getAlpha()) {
             if (caching) {
                 mod(ctx().clearColor);
-                ctx().clearColor.setRed(red);
-                ctx().clearColor.setGreen(green);
-                ctx().clearColor.setBlue(blue);
-                ctx().clearColor.setAlpha(alpha);
+                ctx().clearColor.setRed(clampedRed);
+                ctx().clearColor.setGreen(clampedGreen);
+                ctx().clearColor.setBlue(clampedBlue);
+                ctx().clearColor.setAlpha(clampedAlpha);
             }
-            EXECUTOR.clearColor(red, green, blue, alpha);
+            EXECUTOR.clearColor(clampedRed, clampedGreen, clampedBlue, clampedAlpha);
         }
     }
 
     public static void glLogicOp(int opcode) {
         rejectExitCapture();
+        // Record first, then validate: a GL_COMPILE-only call records
+        // silently with no error at compile time, replay re-enters here
+        // and records the refusal error there, and
+        // GL_COMPILE_AND_EXECUTE errors at once and again on replay.
+        // Dropping a refused call before recording (the old shape) made
+        // replay silent, where every other recordable refusal in this
+        // front errors on replay.
         if (compileOnly(() -> DisplayListManager.recordLogicOp(opcode))) {
+            return;
+        }
+        // GL defines only the sixteen logic ops GL_CLEAR..GL_SET; any other
+        // opcode is GL_INVALID_ENUM with state unchanged. Installing it
+        // left the GL_LOGIC_OP_MODE query answering a refused opcode back
+        // and handed it to the executor, whose Vulkan mapping silently
+        // fell back to COPY. The guard sits before the cache and the
+        // executor, so no state moves in either cache mode and replay
+        // cannot install the opcode.
+        if (opcode < GL11.GL_CLEAR || opcode > GL11.GL_SET) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
             return;
         }
         final boolean caching = isCachingEnabled();
@@ -239,6 +304,31 @@ public final class GLSMBlend {
 
     public static void disableBlend() {
         setBlendEnabled(false);
+    }
+
+    /**
+     * Applies one raw capability toggle without display-list recording or the mirror
+     * broadcast (the raw capability door mirrors it itself), keeping the deferred handler,
+     * HUD cache flag, and vanilla blend-change side effects aligned with the GLSM wrapper.
+     */
+    public static void applyRawCapabilityState(boolean enabled) {
+        final boolean wasEnabled = ctx().blendMode.isEffectivelyEnabled();
+        final DeferredBlendHandler bh = GLSMHooks.blendHandler;
+        if (bh != null && bh.isBlendLocked()) {
+            ctx().exitCapture.capability(GL11.GL_BLEND, -1);
+            ctx().blendMode.beforeModify();
+            bh.deferBlendModeToggle(enabled);
+        } else if (enabled) {
+            ctx().blendMode.enable();
+        } else {
+            ctx().blendMode.disable();
+        }
+        if (GLSMConfig.hudCacheOverride) {
+            GLSMConfig.hudCacheBlendEnabled = enabled;
+        }
+        if (wasEnabled != enabled && ctx().blendMode.isEffectivelyEnabled() == enabled) {
+            postVanillaBlendChange();
+        }
     }
 
     private static void setBlendEnabled(boolean enabled) {
@@ -262,6 +352,7 @@ public final class GLSMBlend {
         } else {
             ctx().blendMode.disable();
         }
+        org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.mirrorCapability(GL11.GL_BLEND, enabled);
         if (GLSMConfig.hudCacheOverride) {
             GLSMConfig.hudCacheBlendEnabled = enabled;
         }
@@ -285,11 +376,20 @@ public final class GLSMBlend {
 
     public static void glBlendFuncSeparatei(int buf, int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
         rejectExitCapture();
+        if (compileOnly(() -> DisplayListManager.recordBlendFuncSeparatei(buf, srcRGB, dstRGB, srcAlpha, dstAlpha))) {
+            return;
+        }
+        if (!isBlendFactor(srcRGB) || !isBlendFactor(dstRGB)
+                || !isBlendFactor(srcAlpha) || !isBlendFactor(dstAlpha)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         // Buffer 0 takes the unindexed path for the cache/deferred seats but must not
         // broadcast over the other buffers' recorded factors (as glColorMaski(0, ...) does):
         // the cache and glGet answer for buffer 0, and the unknown marking stays so the
-        // next unindexed set still broadcasts over buffers above 0. While recording, keep
-        // the direct executor write the indexed form has always taken.
+        // next unindexed set still broadcasts over buffers above 0. While still recording
+        // (COMPILE_AND_EXECUTE), keep the direct executor write the indexed form has always
+        // taken.
         if (buf == 0 && !DisplayListManager.isRecording()) {
             tryBlendFuncSeparate(srcRGB, dstRGB, srcAlpha, dstAlpha, true);
             return;
@@ -306,6 +406,10 @@ public final class GLSMBlend {
     public static void glBlendEquationSeparatei(int buf, int modeRGB, int modeAlpha) {
         rejectExitCapture();
         if (compileOnly(() -> DisplayListManager.recordBlendEquationSeparatei(buf, modeRGB, modeAlpha))) {
+            return;
+        }
+        if (!isBlendEquation(modeRGB) || !isBlendEquation(modeAlpha)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
             return;
         }
         // The batch does not record the equation per draw (see applyBlendEquation); draining
@@ -393,6 +497,11 @@ public final class GLSMBlend {
         final GLContextState glCtx = ctx();
         glCtx.exitCapture.writeBlend();
         if (compileOnly(() -> DisplayListManager.recordBlendFunc(srcRgb, dstRgb, srcAlpha, dstAlpha))) {
+            return;
+        }
+        if (!isBlendFactor(srcRgb) || !isBlendFactor(dstRgb)
+                || !isBlendFactor(srcAlpha) || !isBlendFactor(dstAlpha)) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
             return;
         }
         final boolean snapshotted = snapshotVanillaBlendFunc();

@@ -187,41 +187,29 @@ public enum FeatureFlags {
         // canonicalising to a usable flag. Matching the names directly
         // needs neither the upper-case copy nor a valueOf throw/catch
         // for every lower/mixed-case, alias or unknown spelling.
-        if (asciiEqualsIgnoreCase(value, "SEPARATE_HARDWARE_SAMPLERS")) {
-            return SEPARATE_HARDWARE_SAMPLERS;
-        }
-        if (asciiEqualsIgnoreCase(value, "PER_BUFFER_BLENDING")) {
-            return PER_BUFFER_BLENDING;
-        }
-        if (asciiEqualsIgnoreCase(value, "COMPUTE_SHADERS")) {
-            return COMPUTE_SHADERS;
-        }
-        if (asciiEqualsIgnoreCase(value, "ENTITY_TRANSLUCENT")) {
-            return ENTITY_TRANSLUCENT;
-        }
-        if (asciiEqualsIgnoreCase(value, "BLOCK_EMISSION_ATTRIBUTE")) {
-            return BLOCK_EMISSION_ATTRIBUTE;
-        }
-        if (asciiEqualsIgnoreCase(value, "CUSTOM_IMAGES")) {
-            return CUSTOM_IMAGES;
-        }
-        if (asciiEqualsIgnoreCase(value, "SSBO")) {
-            return SSBO;
-        }
-        if (asciiEqualsIgnoreCase(value, "HIGHER_SHADOWCOLOR")) {
-            return HIGHER_SHADOWCOLOR;
-        }
-        if (asciiEqualsIgnoreCase(value, "TESSELLATION_SHADERS")
-                || asciiEqualsIgnoreCase(value, "TESSELATION_SHADERS")) {
-            return TESSELLATION_SHADERS;
-        }
-        if (asciiEqualsIgnoreCase(value, "REVERSED_CULLING")) {
-            return REVERSED_CULLING;
-        }
-        if (asciiEqualsIgnoreCase(value, "CAN_DISABLE_WEATHER")) {
-            return CAN_DISABLE_WEATHER;
-        }
-        return UNKNOWN;
+        // Dispatch on the name length so only the names of that
+        // length are compared, instead of scanning the whole list
+        // (late-list names paid up to eleven comparisons).
+        return switch (value.length()) {
+            case 4 -> asciiEqualsIgnoreCase(value, "SSBO") ? SSBO : UNKNOWN;
+            case 13 -> asciiEqualsIgnoreCase(value, "CUSTOM_IMAGES") ? CUSTOM_IMAGES : UNKNOWN;
+            case 15 -> asciiEqualsIgnoreCase(value, "COMPUTE_SHADERS") ? COMPUTE_SHADERS : UNKNOWN;
+            case 16 -> asciiEqualsIgnoreCase(value, "REVERSED_CULLING") ? REVERSED_CULLING : UNKNOWN;
+            case 18 -> asciiEqualsIgnoreCase(value, "ENTITY_TRANSLUCENT") ? ENTITY_TRANSLUCENT
+                    : asciiEqualsIgnoreCase(value, "HIGHER_SHADOWCOLOR") ? HIGHER_SHADOWCOLOR
+                    : UNKNOWN;
+            case 19 -> asciiEqualsIgnoreCase(value, "TESSELATION_SHADERS") ? TESSELLATION_SHADERS
+                    : asciiEqualsIgnoreCase(value, "PER_BUFFER_BLENDING") ? PER_BUFFER_BLENDING
+                    : asciiEqualsIgnoreCase(value, "CAN_DISABLE_WEATHER") ? CAN_DISABLE_WEATHER
+                    : UNKNOWN;
+            case 20 -> asciiEqualsIgnoreCase(value, "TESSELLATION_SHADERS")
+                    ? TESSELLATION_SHADERS : UNKNOWN;
+            case 24 -> asciiEqualsIgnoreCase(value, "BLOCK_EMISSION_ATTRIBUTE")
+                    ? BLOCK_EMISSION_ATTRIBUTE : UNKNOWN;
+            case 26 -> asciiEqualsIgnoreCase(value, "SEPARATE_HARDWARE_SAMPLERS")
+                    ? SEPARATE_HARDWARE_SAMPLERS : UNKNOWN;
+            default -> UNKNOWN;
+        };
     }
 
     private static boolean asciiEqualsIgnoreCase(String value, String ascii) {

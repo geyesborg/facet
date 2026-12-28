@@ -6,9 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.glcompat.GLSMQueries;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.vulkan.NativeRasterState;
 
 /**
@@ -26,6 +28,14 @@ final class ProvokingClampSeatContractTest {
     private static final int GL_FIXED_ONLY = 0x891D;
     private static final int GL_TRUE = 1;
     private static final int GL_FALSE = 0;
+    private static final int GL_INVALID_ENUM = 0x0500;
+
+    @AfterEach
+    void drainRecordedRefusalErrors() {
+        // A refused mode records GL_INVALID_ENUM on the shared executor;
+        // drain it so no pending error leaks into a later test class.
+        DirectGlExecutor.EXECUTOR.getError();
+    }
 
     @Test
     void captureRoutesRecordProvokingAndClamp() throws Exception {
@@ -35,9 +45,12 @@ final class ProvokingClampSeatContractTest {
             assertEquals(GL_FIRST_VERTEX_CONVENTION, GLStateManager.ctx().provokingVertexMode);
             assertEquals(GL_FIRST_VERTEX_CONVENTION, GLSMQueries.glGetInteger(0x8E4F));
 
-            // Invalid mode must not overwrite the recorded convention.
+            // Invalid mode must not overwrite the recorded convention, and
+            // the refusal records GL_INVALID_ENUM instead of dropping silently.
             call("glProvokingVertex", 0x1234);
             assertEquals(GL_FIRST_VERTEX_CONVENTION, GLStateManager.ctx().provokingVertexMode);
+            assertEquals(GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "a refused mode records GL_INVALID_ENUM");
 
             call("glClampColor", GL_CLAMP_READ_COLOR, GL_FALSE);
             assertEquals(GL_FALSE, GLStateManager.ctx().clampReadColor);
