@@ -7,7 +7,9 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.glcompat.GLSMTextures;
 import org.soutalab.facet.glcompat.GLStateManager;
+import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.vulkan.NativeRasterState;
 import org.soutalab.facet.vulkan.PixelUnpackState;
 
@@ -24,6 +26,7 @@ final class CaptureFloatStateRouteContractTest {
     @Test
     void captureRoutesRecordFloatState() throws Exception {
         installEntry();
+        DirectGlExecutor.EXECUTOR.getError();
         int alignmentBefore = PixelUnpackState.current().pixelStoreValue(GL_UNPACK_ALIGNMENT);
         try {
             call("glPointSize", bits(3.5f));
@@ -41,7 +44,8 @@ final class CaptureFloatStateRouteContractTest {
             assertTrue(DirectGlCaptureEntry.isImplemented("glPixelStoref"));
         } finally {
             NativeRasterState.glSampleCoverage(1.0f, false);
-            PixelUnpackState.current().pixelStore(GL_UNPACK_ALIGNMENT, alignmentBefore);
+            GLSMTextures.glPixelStorei(GL_UNPACK_ALIGNMENT, alignmentBefore);
+            DirectGlExecutor.EXECUTOR.getError();
             uninstallEntry();
         }
     }

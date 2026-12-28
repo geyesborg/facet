@@ -1385,6 +1385,8 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             // route was missing, so a mod setting them straight through GL11/GL31 kept whichever
             // value the last mirrored call left (q-1187 census).
             {"glDrawBuffer", "(I)V", "glDrawBuffer"},
+            {"glNamedFramebufferDrawBuffer", "(II)V", "glNamedFramebufferDrawBuffer"},
+            {"nglNamedFramebufferDrawBuffer", "(II)V", "glNamedFramebufferDrawBuffer"},
             {"glReadBuffer", "(I)V", "glReadBuffer"},
             {"glLogicOp", "(I)V", "glLogicOp"},
             {"glHint", "(II)V", "glHint"},

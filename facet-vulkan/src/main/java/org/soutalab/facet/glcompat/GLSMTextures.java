@@ -38,6 +38,7 @@ import org.soutalab.facet.glcompat.recording.commands.TexSubImage3DCmd;
 import org.soutalab.facet.glcompat.recording.commands.TexSubImage2DCmd;
 import org.soutalab.facet.glcompat.stacks.TextureBindingStack;
 import org.soutalab.facet.glcompat.states.PixelStoreState;
+import org.soutalab.facet.vulkan.GlsmBufferState;
 import org.soutalab.facet.glcompat.states.TextureBinding;
 import org.soutalab.facet.glcompat.texture.TextureInfo;
 import org.soutalab.facet.glcompat.texture.TextureInfoCache;
@@ -913,6 +914,12 @@ public final class GLSMTextures {
         rejectExitCapture();
         final RecordMode mode = recordUnlessNone(() -> DisplayListManager.recordPixelStorei(pname, param));
         if (mode == RecordMode.COMPILE) return;
+        if (PixelStoreState.isKnownPname(pname) && !PixelStoreState.isValidParam(pname, param)) {
+            // GL refuses an illegal pixel-store value with GL_INVALID_VALUE and leaves the
+            // tracked state everywhere untouched (the previously stored value still answers).
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         if (isCachingEnabled()) {
             if (PixelStoreState.isPack(pname)) {
                 ctx().pixelPackState = ctx().pixelPackState.with(pname, param);
@@ -920,6 +927,7 @@ public final class GLSMTextures {
                 ctx().pixelUnpackState = ctx().pixelUnpackState.with(pname, param);
             }
         }
+        GlsmBufferState.current().pixelStore(pname, param);
         EXECUTOR.pixelStorei(pname, param);
     }
 

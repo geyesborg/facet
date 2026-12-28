@@ -59,7 +59,7 @@ public record PixelStoreState(int alignment, int rowLength, int skipRows, int sk
     private static final Logger LOGGER = LogManager.getLogger("GLSM");
 
     /**
-     * Pnames whose rejection has already been warned about. Only the twelve integer
+     * Pnames whose rejection has already been warned about. Only the known pixel-store
      * pnames in {@link #with} can reach a rejection, so this set is bounded; a caller
      * repeating an invalid {@code glPixelStorei} per upload warns once per pname (first
      * example logged) instead of spamming the log, while every call still leaves the
@@ -67,6 +67,51 @@ public record PixelStoreState(int alignment, int rowLength, int skipRows, int sk
      */
     private static final java.util.Set<Integer> REJECTION_WARNED =
         java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * Whether {@code pname} is one of the sixteen pixel-store parameters this state tracks.
+     * Unknown pnames are ignored without a value refusal.
+     */
+    public static boolean isKnownPname(int pname) {
+        return switch (pname) {
+            case GL11.GL_UNPACK_SWAP_BYTES, GL11.GL_UNPACK_LSB_FIRST,
+                 GL11.GL_UNPACK_ROW_LENGTH, GL11.GL_UNPACK_SKIP_ROWS,
+                 GL11.GL_UNPACK_SKIP_PIXELS, GL11.GL_UNPACK_ALIGNMENT,
+                 GL11.GL_PACK_SWAP_BYTES, GL11.GL_PACK_LSB_FIRST,
+                 GL11.GL_PACK_ROW_LENGTH, GL11.GL_PACK_SKIP_ROWS,
+                 GL11.GL_PACK_SKIP_PIXELS, GL11.GL_PACK_ALIGNMENT,
+                 GL12.GL_UNPACK_SKIP_IMAGES, GL12.GL_UNPACK_IMAGE_HEIGHT,
+                 GL12.GL_PACK_SKIP_IMAGES, GL12.GL_PACK_IMAGE_HEIGHT -> true;
+            default -> false;
+        };
+    }
+
+    /**
+     * Whether {@code param} is a legal value for the pixel-store pname: alignments are
+     * 1, 2, 4 or 8; lengths and skips are non-negative; boolean pnames accept any integer
+     * and normalize nonzero to true (GL spec). Unknown pnames accept any value.
+     */
+    public static boolean isValidParam(int pname, int param) {
+        return switch (pname) {
+            case GL11.GL_UNPACK_ALIGNMENT, GL11.GL_PACK_ALIGNMENT ->
+                param == 1 || param == 2 || param == 4 || param == 8;
+            case GL11.GL_UNPACK_ROW_LENGTH, GL11.GL_PACK_ROW_LENGTH,
+                 GL11.GL_UNPACK_SKIP_ROWS, GL11.GL_PACK_SKIP_ROWS,
+                 GL11.GL_UNPACK_SKIP_PIXELS, GL11.GL_PACK_SKIP_PIXELS,
+                 GL12.GL_UNPACK_IMAGE_HEIGHT, GL12.GL_PACK_IMAGE_HEIGHT,
+                 GL12.GL_UNPACK_SKIP_IMAGES, GL12.GL_PACK_SKIP_IMAGES -> param >= 0;
+            default -> true;
+        };
+    }
+
+    /** Whether {@code pname} is one of the four boolean pixel-store parameters. */
+    public static boolean isBooleanPname(int pname) {
+        return switch (pname) {
+            case GL11.GL_UNPACK_SWAP_BYTES, GL11.GL_PACK_SWAP_BYTES,
+                 GL11.GL_UNPACK_LSB_FIRST, GL11.GL_PACK_LSB_FIRST -> true;
+            default -> false;
+        };
+    }
 
     public boolean isDefault() {
         return DEFAULT.equals(this);
@@ -96,9 +141,10 @@ public record PixelStoreState(int alignment, int rowLength, int skipRows, int sk
      * source and target of {@link #applyDiff}.
      *
      * <p>Returns {@code this} when the value is already in effect or rejected: alignment must be 1, 2,
-     * 4 or 8, and every remaining integer parameter must be non-negative. A rejected value is logged
-     * once per pname and leaves the tracked state untouched; the {@code glPixelStorei} call still reaches the driver,
-     * which reports the matching error. Unknown pnames are ignored.
+     * 4 or 8, every remaining integer parameter must be non-negative, and the boolean parameters must
+     * be 0 or 1. A rejected value is logged once per pname and leaves the tracked state untouched; the
+     * {@code glPixelStorei} call still reaches the driver, which reports the matching error. Unknown
+     * pnames are ignored.
      */
     public PixelStoreState with(int pname, int param) {
         return switch (pname) {
@@ -183,13 +229,18 @@ public record PixelStoreState(int alignment, int rowLength, int skipRows, int sk
 
     private static void diffInt(int from, int to, boolean pack, int packPname, int unpackPname) {
         if (from != to) {
-            EXECUTOR.pixelStorei(pack ? packPname : unpackPname, to);
+            final int pname = pack ? packPname : unpackPname;
+            EXECUTOR.pixelStorei(pname, to);
+            org.soutalab.facet.vulkan.GlsmBufferState.current().pixelStore(pname, to);
         }
     }
 
     private static void diffBool(boolean from, boolean to, boolean pack, int packPname, int unpackPname) {
         if (from != to) {
-            EXECUTOR.pixelStorei(pack ? packPname : unpackPname, to ? 1 : 0);
+            final int pname = pack ? packPname : unpackPname;
+            final int value = to ? 1 : 0;
+            EXECUTOR.pixelStorei(pname, value);
+            org.soutalab.facet.vulkan.GlsmBufferState.current().pixelStore(pname, value);
         }
     }
 }

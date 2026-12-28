@@ -69,9 +69,13 @@ public final class GlsmBufferState {
     private int unpackAlignment = 4;
     private int unpackRowLength;
     private int unpackSkipPixels, unpackSkipRows;
+    private int unpackImageHeight, unpackSkipImages;
+    private boolean unpackSwapBytes, unpackLsbFirst;
     private int packAlignment = 4;
     private int packRowLength;
     private int packSkipPixels, packSkipRows;
+    private int packImageHeight, packSkipImages;
+    private boolean packSwapBytes, packLsbFirst;
 
     private long version;
 
@@ -176,25 +180,42 @@ public final class GlsmBufferState {
     public long[] readableRange(int name) { return this.readableRanges.get(name); }
 
     /**
-     * Records a pixel-store value with the stub record's exact semantics: unpack alignment is
-     * sanitised to a legal GL value (1, 2 or 8, else 4), lengths and skips clamp at zero, and
-     * GL_UNPACK_ROW_LENGTH is 0x0CF2 (the landed owner keyed it at 0x0CF7, which is
-     * GL_UNPACK_IMAGE_HEIGHT - corrected here at the rewiring, before any route read it).
-     * PACK_* pnames keep their own fields, as landed.
+     * Records a pixel-store value. The sixteen GL pixel-store pnames are all tracked; an
+     * alignment outside 1/2/4/8, a negative length/skip, or a boolean outside 0/1 is refused
+     * with GL_INVALID_VALUE and leaves the previously stored value untouched. Unknown pnames
+     * are ignored.
+     *
+     * @return whether the value was accepted
      */
-    public void pixelStore(int pname, int value) {
+    public boolean pixelStore(int pname, int value) {
+        if (!org.soutalab.facet.glcompat.states.PixelStoreState.isKnownPname(pname)) {
+            return true;
+        }
+        if (!org.soutalab.facet.glcompat.states.PixelStoreState.isValidParam(pname, value)) {
+            org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR.recordError(0x0501); // GL_INVALID_VALUE
+            return false;
+        }
         switch (pname) {
-            case 0x0CF5: this.unpackAlignment = value == 1 || value == 2 || value == 8 ? value : 4; break;
-            case 0x0CF2: this.unpackRowLength = Math.max(0, value); break;
-            case 0x0CF4: this.unpackSkipPixels = Math.max(0, value); break;
-            case 0x0CF3: this.unpackSkipRows = Math.max(0, value); break;
-            case 0x0D05: this.packAlignment = value; break;     // GL_PACK_ALIGNMENT
-            case 0x0D02: this.packRowLength = value; break;     // GL_PACK_ROW_LENGTH
-            case 0x0D04: this.packSkipPixels = value; break;    // GL_PACK_SKIP_PIXELS
-            case 0x0D03: this.packSkipRows = value; break;      // GL_PACK_SKIP_ROWS
-            default: break;
+            case 0x0CF0: this.unpackSwapBytes = value != 0; break; // GL_UNPACK_SWAP_BYTES
+            case 0x0CF1: this.unpackLsbFirst = value != 0; break; // GL_UNPACK_LSB_FIRST
+            case 0x0CF2: this.unpackRowLength = value; break; // GL_UNPACK_ROW_LENGTH
+            case 0x0CF3: this.unpackSkipRows = value; break; // GL_UNPACK_SKIP_ROWS
+            case 0x0CF4: this.unpackSkipPixels = value; break; // GL_UNPACK_SKIP_PIXELS
+            case 0x0CF5: this.unpackAlignment = value; break; // GL_UNPACK_ALIGNMENT
+            case 0x806D: this.unpackSkipImages = value; break; // GL_UNPACK_SKIP_IMAGES
+            case 0x806E: this.unpackImageHeight = value; break; // GL_UNPACK_IMAGE_HEIGHT
+            case 0x0D00: this.packSwapBytes = value != 0; break; // GL_PACK_SWAP_BYTES
+            case 0x0D01: this.packLsbFirst = value != 0; break; // GL_PACK_LSB_FIRST
+            case 0x0D02: this.packRowLength = value; break; // GL_PACK_ROW_LENGTH
+            case 0x0D03: this.packSkipRows = value; break; // GL_PACK_SKIP_ROWS
+            case 0x0D04: this.packSkipPixels = value; break; // GL_PACK_SKIP_PIXELS
+            case 0x0D05: this.packAlignment = value; break; // GL_PACK_ALIGNMENT
+            case 0x806B: this.packSkipImages = value; break; // GL_PACK_SKIP_IMAGES
+            case 0x806C: this.packImageHeight = value; break; // GL_PACK_IMAGE_HEIGHT
+            default: return true;
         }
         this.version++;
+        return true;
     }
 
     public int unpackAlignment() { return this.unpackAlignment; }
@@ -214,14 +235,22 @@ public final class GlsmBufferState {
 
     public int pixelStore(int pname) {
         switch (pname) {
-            case 0x0CF5: return this.unpackAlignment;
+            case 0x0CF0: return this.unpackSwapBytes ? 1 : 0;
+            case 0x0CF1: return this.unpackLsbFirst ? 1 : 0;
             case 0x0CF2: return this.unpackRowLength;
-            case 0x0CF4: return this.unpackSkipPixels;
             case 0x0CF3: return this.unpackSkipRows;
-            case 0x0D05: return this.packAlignment;
+            case 0x0CF4: return this.unpackSkipPixels;
+            case 0x0CF5: return this.unpackAlignment;
+            case 0x806D: return this.unpackSkipImages;
+            case 0x806E: return this.unpackImageHeight;
+            case 0x0D00: return this.packSwapBytes ? 1 : 0;
+            case 0x0D01: return this.packLsbFirst ? 1 : 0;
             case 0x0D02: return this.packRowLength;
-            case 0x0D04: return this.packSkipPixels;
             case 0x0D03: return this.packSkipRows;
+            case 0x0D04: return this.packSkipPixels;
+            case 0x0D05: return this.packAlignment;
+            case 0x806B: return this.packSkipImages;
+            case 0x806C: return this.packImageHeight;
             default: return 0;
         }
     }

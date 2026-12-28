@@ -33,6 +33,7 @@ import org.soutalab.facet.glcompat.stacks.BooleanStateStack;
 import org.soutalab.facet.glcompat.stacks.FogStateStack;
 import org.soutalab.facet.glcompat.stacks.TextureBindingStack;
 import org.soutalab.facet.glcompat.states.FogState;
+import org.soutalab.facet.glcompat.states.PixelStoreState;
 import org.soutalab.facet.glcompat.states.TexEnvState;
 import org.soutalab.facet.glcompat.states.TextureUnitArray;
 import org.soutalab.facet.vulkan.FramebufferBindings;
@@ -1675,6 +1676,7 @@ public final class DirectGlStateTracker {
             case 0x0B91 -> this.clearStencil; // GL_STENCIL_CLEAR_VALUE
             case 0x0B72 -> this.depthMask ? 1 : 0; // GL_DEPTH_WRITEMASK
             case 0x0BC2 -> (int) (GLStateManager.ctx().alphaState.getReference() * (double) Integer.MAX_VALUE); // GL_ALPHA_TEST_REF, fixed point
+            case 0x0C01 -> this.shell.framebufferController.drawBuffer(); // GL_DRAW_BUFFER
             case 0x0C02 -> this.shell.framebufferController.readBuffer(); // GL_READ_BUFFER
             case 0x8919 -> this.shell.resourceStore.boundSampler(this.shell.resourceStore.activeTextureUnit); // GL_SAMPLER_BINDING
             // The texture binding family answers from the resource store's per-(unit, target)
@@ -1766,6 +1768,10 @@ public final class DirectGlStateTracker {
         // the same supply the capture router reads - the scalar form of a range answers its
         // first component. A pname this tracker does not hold still answers 0.0f rather than
         // inventing a value.
+        Integer pixelStore = pixelStoreAnswer(pname);
+        if (pixelStore != null) {
+            return pixelStore.floatValue();
+        }
         return switch (pname) {
             case 0x0B21 -> this.lineWidth; // GL_LINE_WIDTH
             case 0x0B11 -> this.pointSize; // GL_POINT_SIZE
@@ -1829,8 +1835,13 @@ public final class DirectGlStateTracker {
 
     public boolean getBoolean(int pname) {
         // Capability pnames answer from the tracked enables; the one boolean state
-        // value this tracker holds answers from its field. Everything else keeps the
-        // capability answer rather than inventing one.
+        // value this tracker holds answers from its field. Pixel-store pnames answer
+        // from their ledger. Everything else keeps the capability answer rather than
+        // inventing one.
+        Integer pixelStore = pixelStoreAnswer(pname);
+        if (pixelStore != null) {
+            return pixelStore != 0;
+        }
         if (pname == 0x0B72) { // GL_DEPTH_WRITEMASK
             return this.depthMask;
         }
@@ -2082,6 +2093,11 @@ public final class DirectGlStateTracker {
     }
 
     public void pixelStorei(int pname, int param) {
-        this.pixelStore.put(pname, param);
+        if (PixelStoreState.isKnownPname(pname) && !PixelStoreState.isValidParam(pname, param)) {
+            // GL_INVALID_VALUE: an illegal pixel-store value leaves the recorded state unchanged.
+            recordError(0x0501);
+            return;
+        }
+        this.pixelStore.put(pname, PixelStoreState.isBooleanPname(pname) ? (param != 0 ? 1 : 0) : param);
     }
 }

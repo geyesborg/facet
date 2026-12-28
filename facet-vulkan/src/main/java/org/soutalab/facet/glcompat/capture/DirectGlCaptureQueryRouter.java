@@ -5,6 +5,7 @@ import org.lwjgl.system.MemoryUtil;
 import org.soutalab.facet.glcompat.DisplayListManager;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
+import org.soutalab.facet.glcompat.states.PixelStoreState;
 import org.soutalab.facet.glcompat.ffp.ShaderManager;
 import org.soutalab.facet.vulkan.BufferStorageRecord;
 import org.soutalab.facet.vulkan.FramebufferAttachmentTable;
@@ -402,8 +403,8 @@ final class DirectGlCaptureQueryRouter {
                 return 0x1D01;
             case 0x0B52: // GL_LIGHT_MODEL_TWO_SIDE - the shader lights one side of every face
                 return 0;
-            case 0x0C01: // GL_DRAW_BUFFER - the window's back buffer, or the colour attachment when a framebuffer is bound
-                return FramebufferBindings.current().drawFramebuffer() == 0 ? 0x0405 : 0x8CE0;
+            case 0x0C01: // GL_DRAW_BUFFER - the draw target's current selection
+                return DirectGlExecutor.EXECUTOR.getInteger(0x0C01);
             case 0x0C02: // GL_READ_BUFFER - the read target's current selection
                 return DirectGlExecutor.EXECUTOR.getInteger(0x0C02);
             case 0x0BA0: // GL_MATRIX_MODE - the stack glMatrixMode selected, as GL reports it
@@ -415,20 +416,12 @@ final class DirectGlCaptureQueryRouter {
                 Lane2ImmediateRecorder vulkan = DirectGlCaptureEntry.vulkanBackend();
                 return vulkan != null ? vulkan.facet$depthFuncGl() : entry.attribDepthFunc;
             }
-            case 0x0D05: // GL_PACK_ALIGNMENT - the recorded value, read the same way as its unpack twin below
-                return GlsmBufferState.current().pixelStore(0x0D05);
-            case 0x0CF5: // GL_UNPACK_ALIGNMENT - the recorded value the upload conversion reads rows with
-                return GlsmBufferState.current().unpackAlignment();
-            case 0x0CF2: // GL_UNPACK_ROW_LENGTH
-                return GlsmBufferState.current().unpackRowLength();
-            case 0x0CF3: // GL_UNPACK_SKIP_ROWS - the same pnames the pixelStore setter uses
-                return GlsmBufferState.current().unpackSkipRows();
-            case 0x0CF4: // GL_UNPACK_SKIP_PIXELS
-                return GlsmBufferState.current().unpackSkipPixels();
-            case 0x0D02: // GL_PACK_ROW_LENGTH - the readback paths write tightly packed rows
-            case 0x0D03: // GL_PACK_SKIP_ROWS
-            case 0x0D04: // GL_PACK_SKIP_PIXELS
-                return 0;
+            case 0x0CF0, 0x0CF1, 0x0CF2, 0x0CF3, 0x0CF4, 0x0CF5,
+                 0x806B, 0x806C, 0x806D, 0x806E,
+                 0x0D00, 0x0D01, 0x0D02, 0x0D03, 0x0D04, 0x0D05:
+                // The full PACK_* / UNPACK_* family answered from the one pixel-store record
+                // the GLSM, capture and raw hint routes all write.
+                return GlsmBufferState.current().pixelStore(pname);
             case 0x0B65: // GL_FOG_MODE
                 return ImmediateFogState.current().glMode();
             case 0x0D3B: // GL_MAX_CLIENT_ATTRIB_STACK_DEPTH - the bounded stack the push/pop routes use
@@ -608,6 +601,10 @@ final class DirectGlCaptureQueryRouter {
         }
 
         if (out == 0L) {
+            return;
+        }
+        if (PixelStoreState.isKnownPname(pname)) {
+            putFloatOrDouble(out, 0, GlsmBufferState.current().pixelStore(pname), asDouble);
             return;
         }
         NativeRasterState raster = NativeRasterState.current();
@@ -910,6 +907,10 @@ final class DirectGlCaptureQueryRouter {
 
     static void routeBooleans(DirectGlCaptureEntry entry, int pname, long out) {
         if (out == 0L) {
+            return;
+        }
+        if (PixelStoreState.isKnownPname(pname)) {
+            MemoryUtil.memPutByte(out, (byte) (GlsmBufferState.current().pixelStore(pname) != 0 ? 1 : 0));
             return;
         }
         // The query used to write a single false byte and nothing else, whatever was asked. Callers that save and restore

@@ -3739,6 +3739,7 @@ public class GLStateManager {
     public static int glGetRenderbufferParameteri(int target, int pname) { return GLSMFramebuffer.glGetRenderbufferParameteri(target, pname); }
     public static void glGetRenderbufferParameteriv(int target, int pname, IntBuffer params) { GLSMFramebuffer.glGetRenderbufferParameteriv(target, pname, params); }
     public static void glGetRenderbufferParameteriv(int target, int pname, int[] params) { GLSMFramebuffer.glGetRenderbufferParameteriv(target, pname, params); }
+    public static void glNamedFramebufferDrawBuffer(int framebuffer, int mode) { GLSMFramebuffer.glNamedFramebufferDrawBuffer(framebuffer, mode); }
     public static void glNamedFramebufferRenderbuffer(int framebuffer, int attachment, int renderbuffertarget, int renderbuffer) { GLSMFramebuffer.glNamedFramebufferRenderbuffer(framebuffer, attachment, renderbuffertarget, renderbuffer); }
     public static void glNamedFramebufferTexture(int framebuffer, int attachment, int texture, int level) { GLSMFramebuffer.glNamedFramebufferTexture(framebuffer, attachment, texture, level); }
     public static void glNamedFramebufferTexture1DEXT(int framebuffer, int attachment, int textarget, int texture, int level) { GLSMFramebuffer.glNamedFramebufferTexture1DEXT(framebuffer, attachment, textarget, texture, level); }

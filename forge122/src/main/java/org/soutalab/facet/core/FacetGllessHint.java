@@ -1055,13 +1055,13 @@ public final class FacetGllessHint {
         return sync != 0L && org.soutalab.facet.vulkan.GlsmNameLedger.current().isLiveSync(sync);
     }
 
-    /** Raw {@code glPixelStorei/glPixelStoref}: the unpack state the texture capture reads rows with. */
+    /** Raw {@code glPixelStorei/glPixelStoref}: the pixel-store state the texture capture reads rows with. */
     public static void glPixelStorei(int pname, int value) {
-        org.soutalab.facet.vulkan.PixelUnpackState.current().pixelStore(pname, value);
+        org.soutalab.facet.glcompat.GLSMTextures.glPixelStorei(pname, value);
     }
 
     public static void glPixelStoref(int pname, float value) {
-        glPixelStorei(pname, (int) value);
+        org.soutalab.facet.glcompat.GLSMTextures.glPixelStoref(pname, value);
     }
 
     /**
@@ -5175,6 +5175,11 @@ public final class FacetGllessHint {
     /** A raw {@code GL11.glDrawBuffer}: selects the colour attachment later clears and draws land in. */
     public static void glDrawBuffer(int mode) {
         org.soutalab.facet.glcompat.GLSMFramebuffer.glDrawBuffer(mode);
+    }
+
+    /** A raw {@code glNamedFramebufferDrawBuffer}: the DSA spelling of the same draw-buffer selection. */
+    public static void glNamedFramebufferDrawBuffer(int framebuffer, int mode) {
+        org.soutalab.facet.glcompat.GLSMFramebuffer.glNamedFramebufferDrawBuffer(framebuffer, mode);
     }
 
     /** A raw {@code GL11.glReadBuffer}: selects the attachment later pixel reads take from. */

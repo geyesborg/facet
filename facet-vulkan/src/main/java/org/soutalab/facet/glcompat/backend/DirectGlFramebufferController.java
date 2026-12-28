@@ -61,13 +61,15 @@ final class DirectGlFramebufferController {
     private int boundDrawFramebuffer;
     private int boundReadFramebuffer;
     int boundRenderbuffer;
-    int drawBufferMode = 0x8CE0;
+    int drawBufferMode = 0x0405; // GL_BACK: the default framebuffer's initial draw buffer
     int readBufferMode = 0x0405; // GL_BACK: the default framebuffer's initial read buffer
-    // Read-buffer modes for raw/external framebuffer names that have no internal record.
+    // Draw/read-buffer modes for raw/external framebuffer names that have no internal record.
+    private final Int2IntOpenHashMap externalDrawBuffers = new Int2IntOpenHashMap();
     private final Int2IntOpenHashMap externalReadBuffers = new Int2IntOpenHashMap();
 
     DirectGlFramebufferController(DirectGlRuntime shell) {
         this.shell = shell;
+        this.externalDrawBuffers.defaultReturnValue(0x8CE0); // GL_COLOR_ATTACHMENT0
         this.externalReadBuffers.defaultReturnValue(0x8CE0); // GL_COLOR_ATTACHMENT0
     }
 
@@ -164,12 +166,18 @@ final class DirectGlFramebufferController {
     }
 
     public void drawBuffer(int mode) {
-        this.drawBufferMode = mode;
-        DirectGlRecords.Framebuffer fbo = currentFramebuffer(GL_FRAMEBUFFER);
-        if (fbo != null) {
-            fbo.drawBuffers.clear();
-            fbo.drawBuffers.add(mode);
-            pushDrawRouting(fbo);
+        if (this.boundDrawFramebuffer == 0) {
+            this.drawBufferMode = mode;
+            return;
+        }
+        DirectGlRecords.Framebuffer rec = this.framebuffers.get(this.boundDrawFramebuffer);
+        if (rec != null) {
+            rec.drawBuffer = mode;
+            rec.drawBuffers.clear();
+            rec.drawBuffers.add(mode);
+            pushDrawRouting(rec);
+        } else {
+            this.externalDrawBuffers.put(this.boundDrawFramebuffer, mode);
         }
     }
 
@@ -178,32 +186,59 @@ final class DirectGlFramebufferController {
     }
 
     public void drawBuffers(IntBuffer bufs) {
-        DirectGlRecords.Framebuffer fbo = currentFramebuffer(GL_FRAMEBUFFER);
-        if (fbo != null) {
-            fbo.drawBuffers.clear();
+        int first = bufs.hasRemaining() ? bufs.get(bufs.position()) : Integer.MIN_VALUE;
+        if (this.boundDrawFramebuffer == 0) {
+            if (first != Integer.MIN_VALUE) {
+                this.drawBufferMode = first;
+            }
+            return;
+        }
+        DirectGlRecords.Framebuffer rec = this.framebuffers.get(this.boundDrawFramebuffer);
+        if (rec != null) {
+            rec.drawBuffers.clear();
             IntBuffer view = bufs.duplicate();
             while (view.hasRemaining()) {
-                fbo.drawBuffers.add(view.get());
+                rec.drawBuffers.add(view.get());
             }
-            pushDrawRouting(fbo);
-        }
-        if (bufs.hasRemaining()) {
-            this.drawBufferMode = bufs.get(bufs.position());
+            if (first != Integer.MIN_VALUE) {
+                rec.drawBuffer = first;
+            }
+            pushDrawRouting(rec);
+        } else if (first != Integer.MIN_VALUE) {
+            this.externalDrawBuffers.put(this.boundDrawFramebuffer, first);
         }
     }
 
     public void drawBuffers(int[] bufs) {
-        DirectGlRecords.Framebuffer fbo = currentFramebuffer(GL_FRAMEBUFFER);
-        if (fbo != null) {
-            fbo.drawBuffers.clear();
-            for (int buf : bufs) {
-                fbo.drawBuffers.add(buf);
+        int first = bufs.length > 0 ? bufs[0] : Integer.MIN_VALUE;
+        if (this.boundDrawFramebuffer == 0) {
+            if (first != Integer.MIN_VALUE) {
+                this.drawBufferMode = first;
             }
-            pushDrawRouting(fbo);
+            return;
         }
-        if (bufs.length > 0) {
-            this.drawBufferMode = bufs[0];
+        DirectGlRecords.Framebuffer rec = this.framebuffers.get(this.boundDrawFramebuffer);
+        if (rec != null) {
+            rec.drawBuffers.clear();
+            for (int buf : bufs) {
+                rec.drawBuffers.add(buf);
+            }
+            if (first != Integer.MIN_VALUE) {
+                rec.drawBuffer = first;
+            }
+            pushDrawRouting(rec);
+        } else if (first != Integer.MIN_VALUE) {
+            this.externalDrawBuffers.put(this.boundDrawFramebuffer, first);
         }
+    }
+
+    /** {@return the mode of the current draw framebuffer}: GL_BACK for the default framebuffer, GL_COLOR_ATTACHMENT0 before an FBO selects one. */
+    int drawBuffer() {
+        if (this.boundDrawFramebuffer == 0) {
+            return this.drawBufferMode;
+        }
+        DirectGlRecords.Framebuffer rec = this.framebuffers.get(this.boundDrawFramebuffer);
+        return rec != null ? rec.drawBuffer : this.externalDrawBuffers.get(this.boundDrawFramebuffer);
     }
 
     public void readBuffer(int mode) {
@@ -273,6 +308,7 @@ final class DirectGlFramebufferController {
     }
 
     public void deleteFramebuffers(int framebuffer) {
+        this.externalDrawBuffers.remove(framebuffer);
         this.externalReadBuffers.remove(framebuffer);
         DirectGlRecords.Framebuffer rec = this.framebuffers.remove(framebuffer);
         if (rec != null && rec.sinkCreated && this.shell.sink() != null) {
@@ -602,6 +638,22 @@ final class DirectGlFramebufferController {
         }
     }
 
+    public void namedFramebufferDrawBuffer(int framebuffer, int mode) {
+        if (framebuffer == 0) {
+            this.drawBufferMode = mode;
+            return;
+        }
+        DirectGlRecords.Framebuffer rec = this.framebuffers.get(framebuffer);
+        if (rec != null) {
+            rec.drawBuffer = mode;
+            rec.drawBuffers.clear();
+            rec.drawBuffers.add(mode);
+            pushDrawRouting(rec);
+        } else {
+            this.externalDrawBuffers.put(framebuffer, mode);
+        }
+    }
+
     public void namedFramebufferReadBuffer(int framebuffer, int mode) {
         if (framebuffer == 0) {
             this.readBufferMode = mode;
@@ -616,6 +668,13 @@ final class DirectGlFramebufferController {
     }
 
     public void namedFramebufferDrawBuffers(int framebuffer, IntBuffer bufs) {
+        int first = bufs.hasRemaining() ? bufs.get(bufs.position()) : Integer.MIN_VALUE;
+        if (framebuffer == 0) {
+            if (first != Integer.MIN_VALUE) {
+                this.drawBufferMode = first;
+            }
+            return;
+        }
         DirectGlRecords.Framebuffer rec = this.framebuffers.get(framebuffer);
         if (rec != null) {
             rec.drawBuffers.clear();
@@ -623,7 +682,12 @@ final class DirectGlFramebufferController {
             while (view.hasRemaining()) {
                 rec.drawBuffers.add(view.get());
             }
+            if (first != Integer.MIN_VALUE) {
+                rec.drawBuffer = first;
+            }
             pushDrawRouting(rec);
+        } else if (first != Integer.MIN_VALUE) {
+            this.externalDrawBuffers.put(framebuffer, first);
         }
     }
 
