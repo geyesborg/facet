@@ -1540,19 +1540,46 @@ public class ShaderProperties {
 	// forms (3, 03, -1) and overflow refusal are unchanged, and the
 	// column-count range check below still judges the value.
 	private static int parsePlainInt(String text) {
-		// Scan past an optional minus in place instead of copying
-		// the token with substring(1) only to walk its digits.
+		// Accumulate in the validation scan instead of rescanning
+		// the same digits with Integer.parseInt. Overflow is
+		// remembered, not thrown at once: a non-digit later in the
+		// token still refuses as not plain, exactly as the
+		// scan-first form ruled, and only an all-digit overflow
+		// keeps parseInt's "For input string" message.
+		// Accumulating negatively keeps Integer.MIN_VALUE
+		// reachable, as parseInt ruled.
 		int start = text.startsWith("-") ? 1 : 0;
 		if (start == text.length()) {
 			throw new NumberFormatException("not a plain integer: " + text);
 		}
+		boolean negative = start == 1;
+		int limit = negative ? Integer.MIN_VALUE : -Integer.MAX_VALUE;
+		int multmin = limit / 10;
+		int result = 0;
+		boolean overflow = false;
 		for (int i = start; i < text.length(); i++) {
 			char c = text.charAt(i);
 			if (c < '0' || c > '9') {
 				throw new NumberFormatException("not a plain integer: " + text);
 			}
+			if (!overflow) {
+				int digit = c - '0';
+				if (result < multmin) {
+					overflow = true;
+				} else {
+					result *= 10;
+					if (result < limit + digit) {
+						overflow = true;
+					} else {
+						result -= digit;
+					}
+				}
+			}
 		}
-		return Integer.parseInt(text);
+		if (overflow) {
+			throw new NumberFormatException("For input string: \"" + text + "\"");
+		}
+		return negative ? result : -result;
 	}
 
 	// One screen column count, or null (with the sibling integer warning)
