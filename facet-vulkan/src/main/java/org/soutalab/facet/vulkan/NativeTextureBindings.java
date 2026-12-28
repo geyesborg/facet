@@ -85,10 +85,15 @@ public final class NativeTextureBindings {
 
     public boolean enabled2d(int unit) { return this.enabled2d[unitIndex(unit)]; }
     public void enabled2d(boolean enabled) {
-        int unit = this.activeUnit;
-        if (this.enabled2d[unit] == enabled) return;
+        enabled2d(this.activeUnit, enabled);
+    }
+    /** Per-unit twin of {@link #enabled2d(boolean)}: a capability toggle names the unit it landed on. */
+    public void enabled2d(int unit, boolean enabled) {
+        if (unit < 0 || unit >= this.enabled2d.length) return;
+        int index = unit;
+        if (this.enabled2d[index] == enabled) return;
         this.boundaries.flushBeforeChange();
-        this.enabled2d[unit] = enabled;
+        this.enabled2d[index] = enabled;
     }
     /** Deletion changes future bindings; already accepted groups keep their own texture generation and lease. */
     public void delete(int texture) {
