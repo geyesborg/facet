@@ -9,7 +9,8 @@ and the feature silently never applied; CI could not catch it because dev
 names resolve there (#6284).
 
 This checker scans production Java (`forge122`, `facet-vulkan`, `facet-core`
-`src/main`) for every route by which a name lookup can reach a member:
+`src/main`, plus `facet-core/src/harness`, which ships inside the
+distribution jar) for every route by which a name lookup can reach a member:
 
 - literal lookups: `getDeclaredField` / `getField` / `getDeclaredMethod` /
   `getMethod` with a string-literal name, and `MethodHandles` finders
@@ -18,16 +19,24 @@ This checker scans production Java (`forge122`, `facet-vulkan`, `facet-core`
 - variable lookups: the same calls with a non-literal name expression
   (including concatenated literals, which are never guessed at);
 - iteration in disguise: `.getName()` comparisons (`equals`, `startsWith`,
-  ...) against a literal or a variable, which is how a
-  `getDeclaredFields()` / `getMethods()` scan matches a member by name;
+  ...) against a literal or a variable, in every spelling - direct
+  (`f.getName().equals("colorValue")`), reversed
+  (`"colorValue".equals(f.getName())`), through a local assigned from
+  `getName()` (`String n = f.getName(); n.equals("colorValue")`), and
+  `Objects.equals(f.getName(), "colorValue")` either way round - which is
+  how a `getDeclaredFields()` / `getMethods()` scan matches a member by
+  name;
 - name-agnostic iteration itself (`getDeclaredFields()`, `getMethods()`,
   constructor lookups) carries no name and is allowed, only counted.
 
 Every site found must match the classified census below exactly (file +
 call + name/expression, with multiplicity). A new or changed site fails
-until a person classifies it here with a reason: `vanilla-paired` (the SRG
-sibling spelling is verified present, either as a paired literal lookup or
-against the pinned SRG-literal census of a table-driven resolver),
+until a person classifies it here with a reason: `vanilla-paired` (SRG proof is required:
+either paired literal lookups, or the pinned tied-literal census of a
+table-driven resolver - the SRG and MCP spellings that appear together in
+a pairing unit, meaning one resolver/table call or array row carrying
+both; an SRG spelling in an unrelated string, such as a log message,
+proves nothing and does not count),
 `srg-only` (resolves in the shipped jar; the dev miss is deliberate),
 `mod` / `jdk` / `facet` (names the remapper never touches), or
 `not-reflection` (a `getName()` comparison that is not member matching).
@@ -38,7 +47,8 @@ Named limits, not silent skips: ASM transformer member names and mixin
 `@Accessor`/`@Shadow`/`@Inject` names are remapped by their own toolchains
 and are not scanned; test code (`src/test`) is dev-only and not scanned;
 a helper wrapper in a new file is still caught, because the wrapper body
-contains the variable lookup site. Pairing proves an SRG spelling is
+contains the variable lookup site; a `switch` on `getName()` is not
+scanned. Pairing proves an SRG spelling is
 present, not that it is the right one - that remains review/live proof.
 Exit status is 0 when clean and 1 when a problem is reported, like
 `scripts/check_patch_groups.py`.
@@ -53,14 +63,26 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 MODULES = ("forge122", "facet-vulkan", "facet-core")
-SRG_NAME = re.compile(r"^(?:field|func)_\d+_[a-z]+$")
+# Extra shipped trees beyond <module>/src/main: the facet-core harness is
+# embedded in the distribution jar, so reflection there ships too.
+EXTRA_TREES = ("facet-core/src/harness",)
+SRG_NAME = re.compile(r"^(?:field|func)_\d+_[A-Za-z0-9_]+$")
 STRING_LITERAL = re.compile(r'^\s*"((?:[^"\\]|\\.)*)"\s*$', re.S)
 STRING = re.compile(r'"((?:[^"\\]|\\.)*)"')
 LOOKUP = re.compile(r"\.(getDeclaredField|getField|getDeclaredMethod|getMethod)\s*\(")
 HANDLE = re.compile(
     r"\.(findVirtual|findStatic|findSpecial|findGetter|findSetter|"
     r"findStaticGetter|findStaticSetter|findVarHandle|findStaticVarHandle)\s*\(")
-GETNAME = re.compile(r"\.getName\(\)\s*\.\s*(equals|equalsIgnoreCase|startsWith|endsWith|contains)\s*\(")
+GETNAME = re.compile(r"\.getName\(\)\s*\.\s*(equals|equalsIgnoreCase|startsWith|endsWith|contains|matches)\s*\(")
+GETNAME_REVERSED = re.compile(
+    r'"\x01(\d+)\x01"\s*\.\s*(equals|equalsIgnoreCase)\s*\(')
+OBJECTS_EQUALS = re.compile(r"\bObjects\s*\.\s*equals\s*\(")
+# A call that can carry an MCP/SRG pairing: a resolver wrapper
+# (findField/resolveField/lookup...) or a table row (Map.entry).
+PAIRING_CALL = re.compile(
+    r"\b(?:Map\s*\.\s*entry|entry|(?:find|resolve|lookup|getDeclared|get)"
+    r"(?:Field|Method|Member|Name)?\w*)\s*\(")
+PLACEHOLDER = re.compile(r'"\x01(\d+)\x01"')
 ITERATION = re.compile(
     r"\.(getDeclaredFields|getFields|getDeclaredMethods|getMethods|"
     r"getDeclaredConstructors|getConstructors|getDeclaredConstructor|getConstructor)\s*\(")
@@ -75,6 +97,7 @@ KINDS = ("literal", "variable", "getname_literal", "getname_variable")
 CLASSIFIED = {
     'facet-core/src/main/java/org/soutalab/facet/core/mcpatcher/PackResourceSource.java': {
         'category': 'not-reflection', 'reason': 'ZipEntry.getName comparison, not a reflection lookup',
+        'getname_literal': [('endsWith', '/')],
         'getname_variable': [('equals', 'listed')],
     },
     'facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLDebug.java': {
@@ -89,6 +112,14 @@ CLASSIFIED = {
         'category': 'jdk', 'reason': 'LWJGL FFM and java.lang.foreign names',
         'literal': [('getMethod', 'address'), ('getMethod', 'allocate'), ('getMethod', 'build'), ('getMethod',
             'ffmConfig'), ('getMethod', 'ffmConfigBuilder'), ('getMethod', 'ffmUpcall'), ('getMethod', 'ofAuto')],
+    },
+    'facet-vulkan/src/main/java/org/soutalab/facet/shader/shaderpack/ShaderPack.java': {
+        'category': 'not-reflection', 'reason': 'texture path from RawDefinition.getName, not a reflection lookup',
+        'getname_literal': [('startsWith', '/')],
+    },
+    'facet-vulkan/src/main/java/org/soutalab/facet/shader/shaderpack/materialmap/VanillaBlockTags.java': {
+        'category': 'not-reflection', 'reason': 'NamespacedId.getName tag comparison, reversed equals form',
+        'getname_literal': [('equals', 'leaves')],
     },
     'facet-vulkan/src/main/java/org/soutalab/facet/vulkan/AsyncPresentSubmitter.java': {
         'category': 'facet', 'reason': 'diagnostic read of Facet submitter long fields by caller-supplied name',
@@ -134,6 +165,8 @@ CLASSIFIED = {
         'literal': [('getField', 'OPENGL_COMPAT_PROFILE'), ('getField', 'OPENGL_VERSION_MAJOR'), ('getField',
             'OPENGL_VERSION_MINOR'), ('getField', 'fboTextureID'), ('getMethod', 'glfwWindowHint')],
         'variable': [('getField', 'field'), ('getField', 'field'), ('getField', 'field'), ('getMethod', 'getter')],
+        'getname_literal': [('startsWith', 'java.'), ('startsWith', 'jdk.'),
+            ('startsWith', 'org.lwjgl.'), ('startsWith', 'org.lwjglx.')],
     },
     'forge122/src/main/java/org/soutalab/facet/forge/FacetCommand.java': {
         'category': 'facet', 'reason': 'Facet VulkanBootstrap entry point',
@@ -164,18 +197,29 @@ CLASSIFIED = {
             'field_78203_f', 'field_78204_g', 'field_78205_d', 'field_78206_e', 'field_78207_b', 'field_78208_c',
             'field_78209_a', 'field_78210_j', 'field_78211_k', 'field_78212_h', 'field_78213_i', 'field_82898_f',
             'field_82902_i'],
-    },
+
+        'paired_literals': ['bill', 'bipedBody', 'bipedHead', 'bipedLeftArm', 'bipedLeftLeg',
+            'bipedRightArm', 'bipedRightLeg', 'blazeHead', 'blazeSticks', 'body', 'chin', 'core',
+            'head', 'leftLeg', 'leftVillagerLeg', 'leftWing', 'leg1', 'leg2', 'leg3', 'leg4',
+            'rightLeg', 'rightVillagerLeg', 'rightWing', 'segments', 'slimeBodies', 'slimeLeftEye',
+            'slimeMouth', 'slimeRightEye', 'spiderBody', 'spiderHead', 'spiderLeg1', 'spiderLeg2',
+            'spiderLeg3', 'spiderLeg4', 'spiderLeg5', 'spiderLeg6', 'spiderLeg7', 'spiderLeg8',
+            'spiderNeck', 'tentacles', 'villagerArms', 'villagerBody', 'villagerHead',
+            'villagerNose', 'witchHat', 'wolfBody', 'wolfHeadMain', 'wolfLeg1', 'wolfLeg2',
+            'wolfLeg3', 'wolfLeg4'],    },
     'forge122/src/main/java/org/soutalab/facet/forge/mcpatcher/CemAdditiveGeometry.java': {
         'category': 'vanilla-paired', 'reason': 'ModelBox/ModelRenderer fields resolved MCP+SRG pairs; SRG census pinned below',
         'variable': [('getDeclaredField', 'name')],
         'srg_literals': ['field_78246_f', 'field_78248_d', 'field_78249_e', 'field_78250_b', 'field_78251_c',
             'field_78252_a', 'field_78254_i'],
-    },
+
+        'paired_literals': ['posX1', 'posX2', 'posY1', 'posY2', 'posZ1', 'posZ2', 'quadList'],    },
     'forge122/src/main/java/org/soutalab/facet/forge/mcpatcher/CustomColorTableSwap.java': {
         'category': 'vanilla-paired', 'reason': 'MapColor/EnumDyeColor/cache fields resolved SRG+MCP pairs; SRG census pinned below',
         'variable': [('getDeclaredField', 'name')],
         'srg_literals': ['field_187479_a', 'field_187484_b', 'field_193351_w', 'field_193352_x', 'field_76291_p'],
-    },
+
+        'paired_literals': ['cacheMap', 'colorComponentValues', 'colorValue', 'textureLocation'],    },
     'forge122/src/main/java/org/soutalab/facet/forge/mixin/compat/LittleTilesRenderingThreadMixin.java': {
         'category': 'vanilla-paired', 'reason': 'ViewFrustum.getRenderChunk with func_178161_a sibling',
         'literal': [('getDeclaredMethod', 'func_178161_a'), ('getDeclaredMethod', 'getRenderChunk')],
@@ -200,7 +244,13 @@ CLASSIFIED = {
     'forge122/src/main/java/org/soutalab/facet/forge/nativecomp/PanoramaNativeWiring.java': {
         'category': 'vanilla-paired', 'reason': 'GuiMainMenu panorama fields/method resolved MCP+SRG pairs; SRG census pinned below',
         'variable': [('getDeclaredField', 'name'), ('getDeclaredField', 'name'), ('getDeclaredMethod', 'name')],
+        'getname_variable': [('equals', 'lastLoggedFailure')],
         'srg_literals': ['field_73978_o', 'field_73979_m', 'func_73971_c'],
+
+        'paired_literals': ['TITLE_PANORAMA_PATHS', 'panoramaTimer', 'renderSkybox'],    },
+    'forge122/src/main/java/org/soutalab/facet/forge/TerrainBackendStatus.java': {
+        'category': 'facet', 'reason': 'Facet backend class-name comparison, reversed equals form',
+        'getname_literal': [('equals', 'org.soutalab.facet.vulkan.VulkanBackendAdapter')],
     },
     'forge122/src/main/java/org/soutalab/facet/forge/terrain/CtmAtlas.java': {
         'category': 'mod', 'reason': 'Chisel CTM and Forge model classes; class-name comparisons name mod classes',
@@ -228,15 +278,18 @@ CLASSIFIED = {
         'category': 'vanilla-paired', 'reason': 'IBlockState.getActualState resolved func_176221_a+MCP pair (SRG census pinned); canHandle/renderBlock are CodeChickenLib, getName comparisons name CTM classes and block properties',
         'literal': [('getDeclaredMethod', 'renderBlock'), ('getMethod', 'canHandle')],
         'variable': [('getMethod', 'name')],
-        'getname_literal': [('startsWith', 'team.chisel.ctm.')],
+        'getname_literal': [('startsWith', 'net.minecraft.client.renderer.block.model.'),
+            ('startsWith', 'net.minecraftforge.client.model.'), ('startsWith', 'team.chisel.ctm.')],
         'getname_variable': [('equals', 'property'), ('startsWith', 'BlockColors.class.getName() + "$"')],
         'srg_literals': ['func_176221_a'],
-    },
+
+        'paired_literals': ['getActualState'],    },
     'forge122/src/main/java/org/soutalab/facet/forge/terrain/StaticBeModelHarvest.java': {
         'category': 'vanilla-paired', 'reason': 'ModelBox.quadList with field_78254_i sibling; SRG census pinned below',
         'variable': [('getDeclaredField', 'name')],
         'srg_literals': ['field_78254_i'],
-    },
+
+        'paired_literals': ['quadList'],    },
     'forge122/src/main/java/org/soutalab/facet/forge/ui/CleanroomFullscreen.java': {
         'category': 'mod', 'reason': 'ForgeEarlyConfig field and Cleanroom ConfigManager method',
         'literal': [('getField', 'WINDOW_BORDERLESS_REPLACES_FULLSCREEN'), ('getMethod', 'sync')],
@@ -322,6 +375,33 @@ def split_arguments(text, open_index):
     return None
 
 
+def _brace_body(text, open_index):
+    """Return the text inside the brace group opening at `open_index`, or None."""
+    depth = 0
+    for index in range(open_index, len(text)):
+        if text[index] == "{":
+            depth += 1
+        elif text[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_index + 1:index]
+    return None
+
+
+def _scope_end(text, at):
+    """End of the brace block enclosing offset `at` (len(text) if none)."""
+    stack = []
+    for index, char in enumerate(text):
+        if char == "{":
+            stack.append(index)
+        elif char == "}":
+            if stack:
+                opening = stack.pop()
+                if opening < at < index:
+                    return index
+    return len(text)
+
+
 def scan_file(path, text, problems):
     """Return the reflection name-lookup sites in one Java file, by kind."""
     code = strip_comments(text, path, problems)
@@ -339,12 +419,16 @@ def scan_file(path, text, problems):
             literals.append(STRING.match(token).group(1))
         else:
             literals.append(None)
-        return '"\x01%d\x01"' % (len(literals) - 1)
+        # A text block spans lines; keep its newlines after the
+        # placeholder so later file:line diagnostics stay true.
+        return '"\x01%d\x01"' % (len(literals) - 1) + "\n" * token.count("\n")
 
     code = TOKEN.sub(placeholder, code)
     sites = {kind: [] for kind in KINDS}
     sites["iteration"] = len(ITERATION.findall(code))
-    sites["srg_literals"] = sorted({s for s in literals if s is not None and SRG_NAME.match(s)})
+    sites["srg_literals"] = []
+    sites["paired_literals"] = []
+    sites["unpaired_units"] = []
     newlines = [index for index, char in enumerate(code) if char == "\n"]
 
     def line(at):
@@ -387,6 +471,102 @@ def scan_file(path, text, problems):
                             "cannot parse getName comparison")
             continue
         record("getname", match.group(1), arguments[0], match.start())
+
+    # Locals assigned from getName(), scoped to their enclosing block:
+    # `String n = f.getName(); n.equals("colorValue")` is the same
+    # member-matching route as the direct chain.
+    tracked = []  # (name, assignment end, scope end)
+    for match in re.finditer(
+            r"\b(?:String|var)\s+(\w+)\s*=\s*[^;]*\.getName\(\)[^;]*;", code):
+        tracked.append((match.group(1), match.end(),
+                        _scope_end(code, match.start())))
+    for match in re.finditer(
+            r"(?<![\w.!=<>])(\w+)\s*=(?!=)\s*[^;]*\.getName\(\)[^;]*;", code):
+        # A declaration matched above is not a second assignment.
+        if match.group(1) in ("String", "var") or re.search(
+                r"\b(?:String|var)\s+$", code[:match.start()]):
+            continue
+        tracked.append((match.group(1), match.end(),
+                        _scope_end(code, match.start())))
+    tracked = sorted(set(tracked))
+
+    def is_getname_expression(expression, at):
+        if ".getName()" in expression:
+            return True
+        name = expression.strip()
+        return any(name == var and start <= at < end
+                   for var, start, end in tracked)
+
+    # Reversed: "colorValue".equals(f.getName()) / .equals(trackedVar)
+    for match in GETNAME_REVERSED.finditer(code):
+        arguments = split_arguments(code, match.end() - 1)
+        if not arguments or not is_getname_expression(arguments[0], match.start()):
+            continue
+        value = literals[int(match.group(1))]
+        if value is not None:
+            sites["getname_literal"].append((match.group(2), value, line(match.start())))
+    # Tracked local as receiver: n.equals("colorValue")
+    for var, start, end in tracked:
+        receiver = re.compile(
+            r"\b" + re.escape(var) +
+            r"\s*\.\s*(equals|equalsIgnoreCase|startsWith|endsWith|contains|matches)\s*\(")
+        for match in receiver.finditer(code, start, end):
+            arguments = split_arguments(code, match.end() - 1)
+            if arguments:
+                record("getname", match.group(1), arguments[0], match.start())
+    # Objects.equals(f.getName(), "colorValue") either way round.
+    for match in OBJECTS_EQUALS.finditer(code):
+        arguments = split_arguments(code, match.end() - 1)
+        if not arguments or len(arguments) != 2:
+            continue
+        first, second = arguments
+        if is_getname_expression(first, match.start()):
+            record("getname", "equals", second, match.start())
+        elif is_getname_expression(second, match.start()):
+            record("getname", "equals", first, match.start())
+
+    # Pairing units: one resolver/table call or string-array row
+    # carrying the spellings together. Only literals inside a unit
+    # that also carries an SRG spelling are tied proof; an SRG
+    # spelling in an unrelated string (a log message) counts for
+    # nothing, and a unit with MCP spellings but no SRG sibling is
+    # reported for vanilla-paired files in analyze().
+    units = []
+    for match in PAIRING_CALL.finditer(code):
+        arguments = split_arguments(code, match.end() - 1)
+        if not arguments:
+            continue
+        values = [literals[int(marker.group(1))]
+                  for argument in arguments
+                  for marker in PLACEHOLDER.finditer(argument)]
+        values = [value for value in values if value is not None]
+        if len(values) >= 2:
+            units.append((values, match.start()))
+    for match in re.finditer(r"new\s+String\s*\[\]\s*\{", code):
+        body = _brace_body(code, match.end() - 1)
+        if body is None:
+            continue
+        values = [literals[int(marker.group(1))]
+                  for marker in PLACEHOLDER.finditer(body)]
+        values = [value for value in values if value is not None]
+        if len(values) >= 2:
+            units.append((values, match.start()))
+    tied = set()
+    for values, at in units:
+        if any(SRG_NAME.match(value) for value in values):
+            tied.update(values)
+        else:
+            sites["unpaired_units"].append((tuple(values), line(at)))
+    # A sole-literal assignment (a named constant) and a direct SRG
+    # lookup are tied on their own.
+    for match in re.finditer(r"=\s*" + PLACEHOLDER.pattern + r"\s*;", code):
+        value = literals[int(match.group(1))]
+        if value is not None and SRG_NAME.match(value):
+            tied.add(value)
+    tied.update(name for _call, name, _line in sites["literal"]
+                if SRG_NAME.match(name))
+    sites["srg_literals"] = sorted(v for v in tied if SRG_NAME.match(v))
+    sites["paired_literals"] = sorted(v for v in tied if not SRG_NAME.match(v))
     return sites
 
 
@@ -398,11 +578,12 @@ def analyze(root=ROOT, classified=None, require_modules=False):
     found = {}
     scanned = 0
     iteration = 0
-    for module in MODULES:
-        base = root / module / "src" / "main"
+    trees = [root / module / "src" / "main" for module in MODULES]
+    trees += [root / extra for extra in EXTRA_TREES]
+    for base in trees:
         if not base.is_dir():
             if require_modules:
-                problems.append(f"{module}/src/main: missing production tree")
+                problems.append(f"{base.relative_to(root).as_posix()}: missing production tree")
             continue
         for path in sorted(base.rglob("*.java")):
             scanned += 1
@@ -463,7 +644,43 @@ def analyze(root=ROOT, classified=None, require_modules=False):
             extra = sorted(set(sites["srg_literals"]) - set(entry["srg_literals"]))
             problems.append(
                 f"{relative}: SRG spelling census drifted (missing {missing}, extra {extra}); "
-                "a removed pairing breaks the shipped jar, a new one must be classified")
+                "only SRG spellings tied to an MCP sibling in a pairing unit count, so a "
+                "removed pairing breaks the shipped jar and a new one must be classified")
+        if "paired_literals" in entry and sites["paired_literals"] != sorted(entry["paired_literals"]):
+            missing = sorted(set(entry["paired_literals"]) - set(sites["paired_literals"]))
+            extra = sorted(set(sites["paired_literals"]) - set(entry["paired_literals"]))
+            problems.append(
+                f"{relative}: paired MCP spelling census drifted (missing {missing}, "
+                f"extra {extra}); a table/resolver entry without its SRG sibling breaks "
+                "the shipped jar, a new pairing must be classified")
+        if entry["category"] == "vanilla-paired":
+            pairs = entry.get("pairs", {})
+            proof = bool(pairs) or bool(entry.get("srg_literals"))
+            if not proof:
+                problems.append(
+                    f"{relative}: classified vanilla-paired but carries no SRG proof "
+                    "(no pairs and no tied srg_literals census); an MCP-only vanilla "
+                    "lookup misses in the shipped jar")
+            if entry.get("srg_literals") and "paired_literals" not in entry:
+                problems.append(
+                    f"{relative}: vanilla-paired srg_literals census without the "
+                    "paired_literals census; pin the MCP spellings tied to them")
+            for mcp, srg in sorted(pairs.items()):
+                if not SRG_NAME.match(srg):
+                    problems.append(
+                        f"{relative}: paired sibling {srg!r} for {mcp!r} is not an "
+                        "SRG spelling")
+            for values, line in sites["unpaired_units"]:
+                problems.append(
+                    f"{relative}:{line}: resolver/table unit {list(values)!r} carries "
+                    "MCP spellings with no SRG sibling in the same unit; the shipped "
+                    "jar only carries the SRG spelling")
+        if entry["category"] == "srg-only":
+            for _call, name, line in sites["literal"]:
+                if not SRG_NAME.match(name):
+                    problems.append(
+                        f"{relative}:{line}: classified srg-only but looks up "
+                        f"non-SRG name {name!r}")
         for _call, name, line in sites["literal"]:
             if SRG_NAME.match(name) and entry["category"] not in ("vanilla-paired", "srg-only"):
                 problems.append(
