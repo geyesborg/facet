@@ -77,12 +77,12 @@ public final class McPatcherRuntime {
         CitMatcher.clearMemo();
         customColors = null;
         gridFallbackLatch = null;
-        // Pack removal restores the captured vanilla map/dye tables
-        // exactly (#2730); clear() runs at every atlas reload start,
+        // Pack removal restores the captured vanilla map/dye/sheep
+        // tables exactly (#2730/#2743); clear() runs at every atlas reload start,
         // so a failed scan after it also leaves vanilla in place.
         List<String> restoreFailures = CustomColorTableSwap.restore();
         if (!restoreFailures.isEmpty()) {
-            LOGGER.warn("Custom Colors: could not restore vanilla map/dye colours: {}",
+            LOGGER.warn("Custom Colors: could not restore vanilla map/dye/sheep colours: {}",
                     restoreFailures);
         }
         RandomEntitiesRuntime.clear();
@@ -99,13 +99,13 @@ public final class McPatcherRuntime {
         // new colours can already claim against their own latch.
         gridFallbackLatch = new GridFallbackLatch(colors);
         customColors = colors;
-        // Reload-time map.*/dye.* table swap (#2730): validated as a
+        // Reload-time map.*/dye.*/sheep.* table swap (#2730/#2743): validated as a
         // whole before any entry is written; a failed application
         // restores vanilla and names every entry it could not write,
         // once per reload like the unsupported-key warning below.
         List<String> swapFailures = CustomColorTableSwap.apply(colors);
         if (!swapFailures.isEmpty()) {
-            LOGGER.warn("Custom Colors: map/dye colours not applied: {}", swapFailures);
+            LOGGER.warn("Custom Colors: map/dye/sheep colours not applied: {}", swapFailures);
         }
         List<String> ignoredColorKeys = ignoredCustomColorKeys(colors);
         if (!ignoredColorKeys.isEmpty()) {

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import net.minecraft.block.material.MapColor;
+import net.minecraft.entity.passive.EntitySheep;
 import net.minecraft.item.EnumDyeColor;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -20,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Contract tests for the reload-time map/dye table swap (#2730,
+ * Contract tests for the reload-time map/dye/sheep table swap (#2730/#2743,
  * Souta's option-1 ruling): exact restore on pack removal and on a
  * failed application, and capture-once originals that a leaked pack
  * colour can never replace. Executes the production swap against
@@ -104,6 +105,77 @@ class CustomColorTableSwapContractTest {
         assertEquals(0x778899, MapColor.SAND.colorValue);
         assertEquals(List.of(), CustomColorTableSwap.restore());
         assertEquals(vanillaSand, MapColor.SAND.colorValue);
+    }
+
+    @Test
+    void sheepApplyWritesFleeceTableAndRemovalRestoresExactly() {
+        float[][] fleece = CustomColorTableSwap.findFleeceTable(EntitySheep.class);
+        assertNotNull(fleece);
+        float[] vanillaRed = fleece[EnumDyeColor.RED.getMetadata()].clone();
+        float[] vanillaWhite = fleece[EnumDyeColor.WHITE.getMetadata()].clone();
+
+        CustomColors colors = CustomColors.parse(McPatcherProperties.parse(
+                "sheep.red=FF8000\n"));
+        assertEquals(List.of(), CustomColorTableSwap.apply(colors));
+        assertArrayEquals(new float[] {1.0F, 0x80 / 255.0F, 0.0F},
+                fleece[EnumDyeColor.RED.getMetadata()], 0.0F);
+        // Undeclared colours keep their vanilla fleece values.
+        assertArrayEquals(vanillaWhite,
+                fleece[EnumDyeColor.WHITE.getMetadata()], 0.0F);
+
+        assertEquals(List.of(), CustomColorTableSwap.apply((CustomColors) null));
+        assertArrayEquals(vanillaRed,
+                fleece[EnumDyeColor.RED.getMetadata()], 0.0F);
+    }
+
+    @Test
+    void dyeOnlyPackDoesNotMoveSheep() {
+        float[][] fleece = CustomColorTableSwap.findFleeceTable(EntitySheep.class);
+        assertNotNull(fleece);
+        float[] vanillaRed = fleece[EnumDyeColor.RED.getMetadata()].clone();
+
+        // Sheep wool reads the fleece table, not EnumDyeColor, and
+        // the era sheep/dye keys and defaults are separate (#2743).
+        assertEquals(List.of(), CustomColorTableSwap.apply(
+                CustomColors.parse(McPatcherProperties.parse("dye.red=FF8000\n"))));
+        assertEquals(0xFF8000, EnumDyeColor.RED.getColorValue());
+        assertArrayEquals(vanillaRed,
+                fleece[EnumDyeColor.RED.getMetadata()], 0.0F);
+    }
+
+    @Test
+    void failedSheepApplicationRestoresVanillaAndNamesTheEntry() {
+        float[][] fleece = CustomColorTableSwap.findFleeceTable(EntitySheep.class);
+        assertNotNull(fleece);
+        float[] vanillaRed = fleece[EnumDyeColor.RED.getMetadata()].clone();
+        assertEquals(List.of(), CustomColorTableSwap.apply(
+                Map.of(), Map.of(), Map.of(14, 0x112233)));
+        List<String> failures = CustomColorTableSwap.apply(
+                Map.of(), Map.of(), Map.of(14, 0x445566, 99, 0x778899));
+        assertEquals(1, failures.size());
+        assertTrue(failures.get(0).contains("99"), failures.toString());
+        assertArrayEquals(vanillaRed,
+                fleece[EnumDyeColor.RED.getMetadata()], 0.0F);
+    }
+
+    /** One static float[16][3]: the fleece-table shape. */
+    private static final class FleeceShape {
+        private static final float[][] TABLE = new float[16][3];
+        private static final float[][] WRONG_ROWS = new float[16][2];
+        private final float[][] instanceTable = new float[16][3];
+    }
+
+    /** Two static float[16][3] fields: ambiguous, must refuse. */
+    private static final class AmbiguousFleeceShape {
+        private static final float[][] FIRST = new float[16][3];
+        private static final float[][] SECOND = new float[16][3];
+    }
+
+    @Test
+    void fleeceTableResolvesByUniqueShapeOnly() {
+        assertNotNull(CustomColorTableSwap.findFleeceTable(FleeceShape.class));
+        assertNull(CustomColorTableSwap.findFleeceTable(AmbiguousFleeceShape.class));
+        assertNull(CustomColorTableSwap.findFleeceTable(McpTable.class));
     }
 
     /** Shipped-runtime shape: SRG field names only, no MCP names. */
