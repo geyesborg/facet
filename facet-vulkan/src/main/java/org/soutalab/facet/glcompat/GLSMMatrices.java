@@ -297,10 +297,53 @@ public final class GLSMMatrices {
         }
     }
 
+    /**
+     * Whether {@code glOrtho} defines a matrix for these planes, judged on
+     * the float values the stack actually receives (the glRotated
+     * convention): GL makes equal left/right, bottom/top or near/far
+     * planes GL_INVALID_VALUE, and a non-finite plane (or a finite double
+     * that casts to infinity, or two distinct doubles that cast to the
+     * same float) would write Inf/NaN into the tracked stack.
+     */
+    public static boolean validOrtho(double left, double right, double bottom, double top,
+                                     double zNear, double zFar) {
+        final float l = (float) left, r = (float) right, b = (float) bottom, t = (float) top;
+        final float n = (float) zNear, f = (float) zFar;
+        return Float.isFinite(l) && Float.isFinite(r) && Float.isFinite(b) && Float.isFinite(t)
+                && Float.isFinite(n) && Float.isFinite(f)
+                && l != r && b != t && n != f;
+    }
+
+    /**
+     * Whether {@code glFrustum} defines a matrix for these planes, judged
+     * as {@link #validOrtho}: GL additionally makes a non-positive near or
+     * far plane GL_INVALID_VALUE.
+     */
+    public static boolean validFrustum(double left, double right, double bottom, double top,
+                                       double zNear, double zFar) {
+        return validOrtho(left, right, bottom, top, zNear, zFar)
+                && (float) zNear > 0.0f && (float) zFar > 0.0f;
+    }
+
     public static void glOrtho(double left, double right, double bottom, double top, double zNear, double zFar) {
+        final RecordMode mode = DisplayListManager.getRecordMode();
+        if (!validOrtho(left, right, bottom, top, zNear, zFar)) {
+            // Record first, then validate (the #6947 convention): a refused
+            // call compiled into a list is recorded as the raw ORTHO command
+            // so replay re-enters this guard and records GL_INVALID_VALUE,
+            // instead of baking an Inf/NaN matrix into the relative
+            // transform; compile-and-execute errors at once and again on
+            // replay. The guard sits before beforeMatrixChange, so no
+            // stack, generation or exit-capture state moves.
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordOrtho(left, right, bottom, top, zNear, zFar);
+                if (mode == RecordMode.COMPILE) return;
+            }
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
-        final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.updateRelativeTransformOrtho(left, right, bottom, top, zNear, zFar);
             if (mode == RecordMode.COMPILE) return;
@@ -312,9 +355,18 @@ public final class GLSMMatrices {
     }
 
     public static void glFrustum(double left, double right, double bottom, double top, double zNear, double zFar) {
+        final RecordMode mode = DisplayListManager.getRecordMode();
+        if (!validFrustum(left, right, bottom, top, zNear, zFar)) {
+            // Record first, then validate, as with glOrtho above.
+            if (mode != RecordMode.NONE) {
+                DisplayListManager.recordFrustum(left, right, bottom, top, zNear, zFar);
+                if (mode == RecordMode.COMPILE) return;
+            }
+            EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
+            return;
+        }
         final GLContextState glCtx = ctx();
         beforeMatrixChange(glCtx, false);
-        final RecordMode mode = DisplayListManager.getRecordMode();
         if (mode != RecordMode.NONE) {
             DisplayListManager.updateRelativeTransformFrustum(left, right, bottom, top, zNear, zFar);
             if (mode == RecordMode.COMPILE) return;
