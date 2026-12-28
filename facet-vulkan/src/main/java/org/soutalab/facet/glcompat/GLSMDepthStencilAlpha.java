@@ -10,6 +10,7 @@ package org.soutalab.facet.glcompat;
 
 
 import org.soutalab.facet.glcompat.DisplayListManager;
+import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
 import org.soutalab.facet.glcompat.stacks.AlphaStateStack;
 import org.soutalab.facet.glcompat.stacks.BooleanStateStack;
 import org.soutalab.facet.glcompat.stacks.DepthStateStack;
@@ -149,7 +150,9 @@ public final class GLSMDepthStencilAlpha {
         }
         // Publish the requested mask even when the GLSM cache already matches: a raw
         // direct-capture call can arrive inside a Lane 3 excursion whose tracker seeded
-        // an older register value, and the excursion exit publishes that tracker.
+        // an older register value, and the excursion exit publishes that tracker. The
+        // fallback query record must follow replay execution too (COMPILE returned above).
+        DirectGlCaptureEntry.noteDepthMask(mask);
         EXECUTOR.depthMask(mask);
     }
 

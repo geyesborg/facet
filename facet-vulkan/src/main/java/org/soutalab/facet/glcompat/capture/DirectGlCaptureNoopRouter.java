@@ -403,7 +403,6 @@ final class DirectGlCaptureNoopRouter {
                     if (RenderStateTable.SINGLE_TABLE) {
                         RenderStateTable.current().setDepthWriteEnabled(mask);
                     }
-                    DirectGlCaptureEntry.noteDepthMask(mask);
                 }
                 GLSMDepthStencilAlpha.glDepthMask(mask);
                 return 0L;
