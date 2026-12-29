@@ -1,5 +1,7 @@
 package org.soutalab.facet.forge.splash.cls;
 
+import java.awt.AlphaComposite;
+import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -17,7 +19,9 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
+import javax.imageio.metadata.IIOMetadata;
 import javax.imageio.stream.MemoryCacheImageInputStream;
+import org.w3c.dom.Node;
 import com.google.gson.JsonArray;
 
 final class ClsAssets {
@@ -36,7 +40,7 @@ final class ClsAssets {
     private final Path game;
     private final Defaults defaults;
     private final List<Path> packs = new ArrayList<>();
-    private final Map<String, List<BufferedImage>> images = new HashMap<>();
+    private final Map<String, Animation> images = new HashMap<>();
     private long pixels;
 
     ClsAssets(Path game, Defaults defaults) throws IOException {
@@ -150,21 +154,73 @@ final class ClsAssets {
     }
 
     /**
+     * One decoded image: its frames in draw order and, in parallel,
+     * how long each frame stays up. A still image is one frame; a
+     * GIF frame is the whole logical screen after that frame's tile
+     * is composited (below), never the raw tile.
+     */
+    record Animation(List<BufferedImage> frames, List<Long> delayMillis) {}
+
+    /**
      * Every frame of an animated image (a GIF), or a one-frame list
-     * for a still image; null when the id does not resolve. Each
-     * decoded frame counts against the same decoded-pixel budget a
-     * still image always did, and the frame count is capped like
-     * the slideshow's slide count, so a tiny-frame animation cannot
+     * for a still image; null when the id does not resolve.
+     */
+    List<BufferedImage> frames(String id) throws IOException {
+        Animation animation = animation(id);
+        return animation == null ? null : animation.frames();
+    }
+
+    /**
+     * The decoded image with its per-frame delays. Each stored
+     * frame counts against the same decoded-pixel budget a still
+     * image always did, and the frame count is capped like the
+     * slideshow's slide count, so a tiny-frame animation cannot
      * decode unbounded frames inside the pixel budget. A refusal
      * names the budget and caches nothing, so no partial frame set
      * is ever drawn.
+     * <p>
+     * A GIF frame as stored is usually only the changed rectangle
+     * (a tile at an offset, with transparent pixels where the
+     * previous frame shows through), so storing
+     * {@code reader.read(index)} raw drew delta tiles stretched
+     * over the element box. GIF tiles are therefore composited
+     * onto a logical-screen canvas in order: the tile draws at its
+     * ImageDescriptor offset with transparent pixels letting the
+     * canvas show through, the stored frame is a copy of the whole
+     * canvas, and the frame's disposal method then prepares the
+     * canvas for the next tile - {@code none}/{@code doNotDispose}
+     * keep it, {@code restoreToBackgroundColor} clears the tile
+     * rectangle back to transparent (the canvas starts transparent,
+     * so a partial first frame shows the splash background around
+     * it, as a browser composites it; the GIF background colour
+     * index is not painted), and {@code restoreToPrevious} puts
+     * back the canvas as it was before the tile drew. Each stored
+     * frame is logical-screen sized, so the budget counts the
+     * logical screen area per frame, not the tile area: many tiny
+     * tiles on a huge logical screen refuse instead of allocating
+     * a canvas per frame past the budget. A tile larger than the
+     * remaining budget also refuses before it is decoded, so a
+     * tile extending past the logical screen cannot allocate past
+     * the budget either; the canvas and the restore-to-previous
+     * snapshot are the only transient copies, at most two logical
+     * screens beyond the counted frames. A full-frame GIF
+     * composites to exactly its decoded pixels.
+     * <p>
+     * Delays come from each frame's GraphicControlExtension
+     * {@code delayTime} (hundredths of a second). A missing or
+     * zero delay keeps the old fixed one-second step, so a
+     * delay-less GIF plays exactly as it did before delays were
+     * read; a one-hundredth delay is clamped to 100 ms, the
+     * legacy browser floor, instead of flashing at 100 fps. Any
+     * other format (and a GIF whose metadata cannot be read)
+     * keeps its raw frames at the one-second step.
      */
-    List<BufferedImage> frames(String id) throws IOException {
+    Animation animation(String id) throws IOException {
         if (images.containsKey(id)) return images.get(id);
         String namespace = imageNamespace(id);
         String path = imagePath(id);
         byte[] bytes = find(namespace, path, MAX_IMAGE_BYTES);
-        List<BufferedImage> frames = null;
+        Animation animation = null;
         if (bytes != null) {
             try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
                 var readers = ImageIO.getImageReaders(input);
@@ -178,27 +234,187 @@ final class ClsAssets {
                     int count = reader.getNumImages(true);
                     if (count < 1) count = 1;
                     if (count > MAX_FRAMES) throw new IOException("image frame budget");
+                    boolean gif = "gif".equalsIgnoreCase(reader.getFormatName());
+                    List<GifFrame> tiles = gif ? gifFrames(reader, count) : null;
+                    int logicalWidth = 0;
+                    int logicalHeight = 0;
+                    if (tiles != null) {
+                        int[] logical = gifLogicalScreen(reader);
+                        logicalWidth = logical[0];
+                        logicalHeight = logical[1];
+                        if (logicalWidth <= 0 || logicalHeight <= 0) {
+                            // No usable LogicalScreenDescriptor: the
+                            // canvas is the union of the tile extents.
+                            for (GifFrame tile : tiles) {
+                                logicalWidth = Math.max(logicalWidth, tile.left() + tile.width());
+                                logicalHeight = Math.max(logicalHeight, tile.top() + tile.height());
+                            }
+                        }
+                    }
+                    long logicalArea = (long) logicalWidth * logicalHeight;
                     List<BufferedImage> decoded = new ArrayList<>(count);
+                    List<Long> delays = new ArrayList<>(count);
                     long decodedPixels = 0;
+                    BufferedImage canvas = null;
                     for (int index = 0; index < count; index++) {
-                        long area = (long) reader.getWidth(index) * reader.getHeight(index);
-                        if (area <= 0 || area > MAX_PIXELS - pixels - decodedPixels) {
+                        long remaining = MAX_PIXELS - pixels - decodedPixels;
+                        long tileArea = (long) reader.getWidth(index) * reader.getHeight(index);
+                        long area = tiles != null ? logicalArea : tileArea;
+                        if (area <= 0 || area > remaining || tileArea <= 0 || tileArea > remaining) {
                             throw new IOException("decoded image budget");
                         }
                         BufferedImage frame = reader.read(index);
                         if (frame == null) throw new IOException("undecodable image frame " + index);
-                        decoded.add(frame);
+                        if (tiles == null) {
+                            decoded.add(frame);
+                            delays.add(1000L);
+                        } else {
+                            GifFrame tile = tiles.get(index);
+                            if (canvas == null) {
+                                canvas = new BufferedImage(logicalWidth, logicalHeight,
+                                        BufferedImage.TYPE_INT_ARGB);
+                            }
+                            BufferedImage previous = "restoreToPrevious".equals(tile.disposal())
+                                    ? copyOf(canvas) : null;
+                            Graphics2D g = canvas.createGraphics();
+                            try {
+                                g.drawImage(frame, tile.left(), tile.top(), null);
+                            } finally {
+                                g.dispose();
+                            }
+                            decoded.add(copyOf(canvas));
+                            delays.add(delayMillis(tile.delayHundredths()));
+                            switch (tile.disposal()) {
+                                case "restoreToBackgroundColor" -> clear(canvas, tile);
+                                case "restoreToPrevious" -> canvas = previous;
+                                default -> {
+                                    // none / doNotDispose / unknown: the
+                                    // canvas stands for the next tile.
+                                }
+                            }
+                        }
                         decodedPixels += area;
                     }
                     pixels += decodedPixels;
-                    frames = List.copyOf(decoded);
+                    animation = new Animation(List.copyOf(decoded), List.copyOf(delays));
                 } finally {
                     reader.dispose();
                 }
             }
         }
-        images.put(id, frames);
-        return frames;
+        images.put(id, animation);
+        return animation;
+    }
+
+    /** One GIF tile's placement, disposal and delay, from its image metadata. */
+    private record GifFrame(int left, int top, int width, int height, String disposal,
+            int delayHundredths) {}
+
+    /**
+     * The logical screen size from the stream metadata, or
+     * {@code {0, 0}} when the metadata or the descriptor is absent
+     * or unparsable; the caller then unions the tile extents.
+     */
+    private static int[] gifLogicalScreen(ImageReader reader) {
+        Node descriptor = child(metadataTree(reader.getStreamMetadata(),
+                "javax_imageio_gif_stream_1.0"), "LogicalScreenDescriptor");
+        return new int[] {attribute(descriptor, "logicalScreenWidth"),
+                attribute(descriptor, "logicalScreenHeight")};
+    }
+
+    /**
+     * Every tile's placement, disposal and delay. A frame whose
+     * metadata cannot be read places at the origin with no
+     * disposal and no delay, which is the raw-frame behaviour for
+     * that frame instead of a refused image.
+     */
+    private static List<GifFrame> gifFrames(ImageReader reader, int count) throws IOException {
+        List<GifFrame> tiles = new ArrayList<>(count);
+        for (int index = 0; index < count; index++) {
+            Node root = null;
+            try {
+                root = metadataTree(reader.getImageMetadata(index), "javax_imageio_gif_image_1.0");
+            } catch (IOException | RuntimeException ignored) {
+                // Placed at the origin below.
+            }
+            Node descriptor = child(root, "ImageDescriptor");
+            Node control = child(root, "GraphicControlExtension");
+            tiles.add(new GifFrame(
+                    Math.max(0, attribute(descriptor, "imageLeftPosition")),
+                    Math.max(0, attribute(descriptor, "imageTopPosition")),
+                    // The reader's tile size, not the descriptor's
+                    // copy of it: it is what read(index) allocates
+                    // and what disposal clears.
+                    reader.getWidth(index),
+                    reader.getHeight(index),
+                    attribute(control, "disposalMethod", "none"),
+                    attribute(control, "delayTime")));
+        }
+        return tiles;
+    }
+
+    private static Node metadataTree(IIOMetadata metadata, String format) {
+        if (metadata == null) return null;
+        try {
+            return metadata.getAsTree(format);
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    private static Node child(Node parent, String name) {
+        if (parent == null) return null;
+        for (Node node = parent.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (name.equals(node.getNodeName())) return node;
+        }
+        return null;
+    }
+
+    private static int attribute(Node node, String name) {
+        String value = attribute(node, name, null);
+        if (value == null) return 0;
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private static String attribute(Node node, String name, String fallback) {
+        if (node == null || node.getAttributes() == null) return fallback;
+        Node attribute = node.getAttributes().getNamedItem(name);
+        return attribute == null ? fallback : attribute.getNodeValue();
+    }
+
+    /** A frame's delay: see {@link #animation} for the zero and clamp rulings. */
+    private static long delayMillis(int delayHundredths) {
+        if (delayHundredths <= 0) return 1000L;
+        if (delayHundredths == 1) return 100L;
+        return delayHundredths * 10L;
+    }
+
+    private static BufferedImage copyOf(BufferedImage image) {
+        BufferedImage copy = new BufferedImage(image.getWidth(), image.getHeight(),
+                BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = copy.createGraphics();
+        try {
+            g.setComposite(AlphaComposite.Src);
+            g.drawImage(image, 0, 0, null);
+        } finally {
+            g.dispose();
+        }
+        return copy;
+    }
+
+    /** Clears a tile's rectangle on the canvas back to transparent. */
+    private static void clear(BufferedImage canvas, GifFrame tile) {
+        Graphics2D g = canvas.createGraphics();
+        try {
+            g.setComposite(AlphaComposite.Clear);
+            g.fillRect(tile.left(), tile.top(), tile.width(), tile.height());
+        } finally {
+            g.dispose();
+        }
     }
 
     private byte[] find(String namespace, String path, int limit) throws IOException {

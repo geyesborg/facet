@@ -113,6 +113,7 @@ Facet supports Iris-format shader packs natively without any addon mod. Pack pro
 - **Direct-GL mods:** Mods that call OpenGL directly are routed through Facet's general-purpose GL-to-Vulkan converter automatically, with no per-mod addons needed.
 - **Incompatible mods:** Because Facet owns the entire rendering pipeline, competing renderer and shader mods cannot coexist with it and are refused at startup:
   - **Other renderer mods:** Celeritas, OptiFine, Vintagium, Relictium, Nothirium (and Naughthirium).
+  - **Other Vulkan renderer mods:** VulkanMod-Next (`vulkanmodnext`) and Vulcanizator (`vulkanmod_legacy`). Each draws through its own Vulkan pipeline, and two Vulkan renderers cannot share one frame, so both are refused at startup; the mechanisms Facet takes from them are built in instead (see [Built Into Facet](#built-into-facet)).
   - **Shader pipeline mods:** Demonica (cannot be used alongside Facet; shader pack support is built in).
   - **Celeritas addons:** Celeritas Dynamic Lights, Celeritas Leaf Culling, Celeritas Extra (external addon hooks are removed; equivalent features are built into Facet).
   - **Entity culling mods:** EntityCulling / Entity Culling (both the tr7zw and meldexun builds). Entity and block-entity occlusion culling is built into Facet (see [Built Into Facet](#built-into-facet)), so both builds are refused at startup.

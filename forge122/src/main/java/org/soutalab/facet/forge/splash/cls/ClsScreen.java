@@ -104,6 +104,13 @@ final class ClsScreen {
         final ClsExpression shadow;
         final BufferedImage image;
         final List<BufferedImage> frames;
+        // Per-frame delays for an animated image; null for a
+        // slideshow (slides have no delays) and for text.
+        final List<Long> frameDelays;
+        // Whether frame was left at its default (time), so the
+        // delays choose the frame; an explicit frame expression
+        // is an index and keeps its exact ruling.
+        final boolean frameIsDefault;
         final ClsExpression frame;
         final ClsExpression loop;
         final ClsFont font;
@@ -132,11 +139,14 @@ final class ClsScreen {
             // load in index order until the first missing one (a
             // missing index 0 is skipped, not the end), and frame
             // selects the slide instead of a GIF frame. A plain
-            // image keeps frame/loop for an animated image: frame
-            // (default time) selects the decoded frame and loop
-            // (default true) wraps it instead of holding the last
-            // frame. A still image decodes to one frame and draws
-            // exactly as before, frame/loop never evaluated.
+            // image keeps frame/loop for an animated image: an
+            // explicit frame expression is the frame index, the
+            // default frame (time) instead plays the animation on
+            // its own per-frame delays, and loop (default true)
+            // wraps either instead of holding the last frame. A
+            // still image decodes to one frame and draws exactly
+            // as before, frame/loop never evaluated.
+            frameIsDefault = !data.has("frame");
             frame = isText ? null : expression(data, "frame", ClsExpression.compile("time"));
             loop = parent.equals("builtin/image") ? expression(data, "loop", ALWAYS) : null;
             if (isSlideshow) {
@@ -152,13 +162,17 @@ final class ClsScreen {
                 }
                 if (loaded.isEmpty()) throw new IOException("missing slideshow image " + id);
                 frames = List.copyOf(loaded);
+                frameDelays = null;
                 image = frames.get(0);
             } else if (isText) {
                 frames = null;
+                frameDelays = null;
                 image = null;
             } else {
-                frames = assets.frames(id);
-                if (frames == null) throw new IOException("missing image " + id);
+                ClsAssets.Animation animation = assets.animation(id);
+                if (animation == null) throw new IOException("missing image " + id);
+                frames = animation.frames();
+                frameDelays = animation.delayMillis();
                 image = frames.get(0);
             }
             if (isText && !fonts.containsKey(id)) {
@@ -1103,20 +1117,31 @@ final class ClsScreen {
                     // image draws exactly as before.
                     Map<String, Object> frameEnv = new HashMap<>(env);
                     frameEnv.put("frame_count", (long) item.frames.size());
-                    // Remainder before narrowing: (int) Math.floor(...)
-                    // saturates at Integer.MAX_VALUE for a finite frame
-                    // >= 2^31, so 2147483648 over 3 slides picked
-                    // 2147483647 % 3 instead of 2^31 % 3.
-                    double frame = Math.floor(dimension(item.frame, frameEnv));
                     int count = item.frames.size();
                     int index;
-                    if (item.loop == null) {
-                        index = frame < 0 ? 0 : (int) (frame % count);
-                    } else if (truth(value(item.loop, frameEnv))) {
-                        double wrapped = frame % count;
-                        index = (int) (wrapped < 0 ? wrapped + count : wrapped);
+                    if (item.loop != null && item.frameIsDefault && item.frameDelays != null) {
+                        // No explicit frame: the default frame is
+                        // time in seconds, and the animation's own
+                        // delays - not a fixed one frame per
+                        // second - say which frame that time is in.
+                        // loop still wraps or holds the last frame.
+                        index = frameAtTime(item.frameDelays,
+                                dimension(item.frame, frameEnv),
+                                truth(value(item.loop, frameEnv)));
                     } else {
-                        index = frame < 0 ? 0 : frame >= count ? count - 1 : (int) frame;
+                        // Remainder before narrowing: (int) Math.floor(...)
+                        // saturates at Integer.MAX_VALUE for a finite frame
+                        // >= 2^31, so 2147483648 over 3 slides picked
+                        // 2147483647 % 3 instead of 2^31 % 3.
+                        double frame = Math.floor(dimension(item.frame, frameEnv));
+                        if (item.loop == null) {
+                            index = frame < 0 ? 0 : (int) (frame % count);
+                        } else if (truth(value(item.loop, frameEnv))) {
+                            double wrapped = frame % count;
+                            index = (int) (wrapped < 0 ? wrapped + count : wrapped);
+                        } else {
+                            index = frame < 0 ? 0 : frame >= count ? count - 1 : (int) frame;
+                        }
                     }
                     drawn = item.frames.get(index);
                 }
@@ -1141,6 +1166,35 @@ final class ClsScreen {
             warn(error);
             return false;
         }
+    }
+
+    /**
+     * The frame showing {@code seconds} into an animation with
+     * these per-frame delays: each frame holds for its delay, a
+     * time exactly on a boundary is the next frame, looping wraps
+     * the whole cycle (a negative time wraps into it, as a
+     * negative explicit frame wraps), and without loop a time
+     * before the start is the first frame and a time past the end
+     * holds the last.
+     */
+    static int frameAtTime(List<Long> delayMillis, double seconds, boolean loop) {
+        long total = 0;
+        for (long delay : delayMillis) total += delay;
+        double millis = seconds * 1000.0;
+        if (loop) {
+            millis %= total;
+            if (millis < 0) millis += total;
+        } else if (millis <= 0) {
+            return 0;
+        } else if (millis >= total) {
+            return delayMillis.size() - 1;
+        }
+        long end = 0;
+        for (int index = 0; index < delayMillis.size(); index++) {
+            end += delayMillis.get(index);
+            if (millis < end) return index;
+        }
+        return delayMillis.size() - 1;
     }
 
     private static int coordinate(double value) {
