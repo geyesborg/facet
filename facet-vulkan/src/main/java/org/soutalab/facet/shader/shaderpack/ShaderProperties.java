@@ -1321,34 +1321,68 @@ public class ShaderProperties {
 		if (length == 0) {
 			return new String[] {""};
 		}
-		int count = 1;
-		for (int i = 0; i < length; i++) {
-			if (isAsciiWhitespace(stripped.charAt(i))) {
-				count++;
-				while (i + 1 < length && isAsciiWhitespace(stripped.charAt(i + 1))) {
-					i++;
-				}
+		// One pass, not count-then-cut plus a padding rescan of
+		// every token: the padding ruling is judged while each
+		// token is scanned. A single token returns exact-size
+		// with no growable array; longer values collect into a
+		// presized array that doubles only past its estimate.
+		// Character.isWhitespace is true above space only from
+		// U+1680 up, so ordinary token characters skip that call.
+		int i = 0;
+		while (i < length && !isAsciiWhitespace(stripped.charAt(i))) {
+			char c = stripped.charAt(i);
+			if (c <= ' ' || (c >= 0x1680 && Character.isWhitespace(c))) {
+				return new String[0];
 			}
+			i++;
 		}
-		String[] parts = new String[count];
+		if (i == length) {
+			return new String[] {stripped};
+		}
+		String[] parts = new String[Math.max(3, length / 8)];
 		int part = 0;
-		int start = 0;
-		for (int i = 0; i <= length; i++) {
-			if (i == length || isAsciiWhitespace(stripped.charAt(i))) {
-				for (int j = start; j < i; j++) {
-					char c = stripped.charAt(j);
-					if (c <= ' ' || Character.isWhitespace(c)) {
-						return new String[0];
-					}
-				}
-				parts[part++] = stripped.substring(start, i);
-				while (i + 1 < length && isAsciiWhitespace(stripped.charAt(i + 1))) {
-					i++;
-				}
-				start = i + 1;
+		parts[part++] = stripped.substring(0, i);
+		while (i < length) {
+			while (i < length && isAsciiWhitespace(stripped.charAt(i))) {
+				i++;
 			}
+			if (i >= length) {
+				break;
+			}
+			int start = i;
+			while (i < length && !isAsciiWhitespace(stripped.charAt(i))) {
+				char c = stripped.charAt(i);
+				if (c <= ' ' || (c >= 0x1680 && Character.isWhitespace(c))) {
+					return new String[0];
+				}
+				i++;
+			}
+			parts = growSplitParts(parts, part);
+			parts[part++] = stripped.substring(start, i);
 		}
-		return parts;
+		return trimSplitParts(parts, part);
+	}
+
+	// Shared presize-grow tail for the split helpers below: the
+	// estimate covers ordinary directive values, doubling keeps
+	// token-dense values linear, and the trim returns the exact
+	// length callers judge arity by.
+	private static String[] growSplitParts(String[] parts, int part) {
+		if (part < parts.length) {
+			return parts;
+		}
+		String[] grown = new String[part * 2];
+		System.arraycopy(parts, 0, grown, 0, part);
+		return grown;
+	}
+
+	private static String[] trimSplitParts(String[] parts, int part) {
+		if (part == parts.length) {
+			return parts;
+		}
+		String[] trimmed = new String[part];
+		System.arraycopy(parts, 0, trimmed, 0, part);
+		return trimmed;
 	}
 
 	// The twelve whitespace-name refusals above judged a directive name
@@ -1380,45 +1414,39 @@ public class ShaderProperties {
 	// exactly as the pattern split ruled.
 	static String[] splitWhitespace(String value) {
 		int length = value.length();
-		if (length == 0) {
-			return new String[] {""};
+		int i = 0;
+		while (i < length && !isAsciiWhitespace(value.charAt(i))) {
+			i++;
 		}
-		int count = 0;
-		int start = 0;
-		boolean anyContent = false;
-		for (int i = 0; i < length; i++) {
-			if (!isAsciiWhitespace(value.charAt(i))) {
-				anyContent = true;
-			} else {
-				count++;
-				while (i + 1 < length && isAsciiWhitespace(value.charAt(i + 1))) {
-					i++;
-				}
-				start = i + 1;
+		if (i == length) {
+			return new String[] {value};
+		}
+		// One pass into the shared presize-grow array instead of
+		// counting segments, then rescanning to cut them. The
+		// leading segment (empty when the value opens with
+		// whitespace) is kept, trailing empties never materialise,
+		// and an all-whitespace value's sole empty segment drops
+		// to the empty array, as the pattern split ruled.
+		String[] parts = new String[Math.max(3, length / 8)];
+		int part = 0;
+		parts[part++] = value.substring(0, i);
+		while (i < length) {
+			while (i < length && isAsciiWhitespace(value.charAt(i))) {
+				i++;
+			}
+			int start = i;
+			while (i < length && !isAsciiWhitespace(value.charAt(i))) {
+				i++;
+			}
+			if (start < length) {
+				parts = growSplitParts(parts, part);
+				parts[part++] = value.substring(start, i);
 			}
 		}
-		if (!anyContent) {
+		if (part == 1 && parts[0].isEmpty()) {
 			return new String[0];
 		}
-		if (start < length) {
-			count++;
-		}
-		String[] parts = new String[count];
-		int part = 0;
-		start = 0;
-		for (int i = 0; i < length && part < count; i++) {
-			if (isAsciiWhitespace(value.charAt(i))) {
-				parts[part++] = value.substring(start, i);
-				while (i + 1 < length && isAsciiWhitespace(value.charAt(i + 1))) {
-					i++;
-				}
-				start = i + 1;
-			}
-		}
-		if (part < count) {
-			parts[part] = value.substring(start, length);
-		}
-		return parts;
+		return trimSplitParts(parts, part);
 	}
 
 	// The texture. sampler name keeps only its first dot segment,
@@ -1454,23 +1482,28 @@ public class ShaderProperties {
 	// place instead, empties kept exactly as limit -1 ruled.
 	static String[] splitDotKeepTrailing(String value) {
 		int length = value.length();
-		int count = 1;
-		for (int i = 0; i < length; i++) {
-			if (value.charAt(i) == '.') {
-				count++;
-			}
+		int dot = value.indexOf('.');
+		if (dot < 0) {
+			return new String[] {value};
 		}
-		String[] parts = new String[count];
+		// indexOf jumps between dots in one pass into the shared
+		// presize-grow array, instead of counting dots scalarly
+		// and rescanning to cut the segments.
+		String[] parts = new String[Math.max(3, length / 12)];
 		int part = 0;
 		int start = 0;
-		for (int i = 0; i < length; i++) {
-			if (value.charAt(i) == '.') {
-				parts[part++] = value.substring(start, i);
-				start = i + 1;
+		while (true) {
+			parts = growSplitParts(parts, part);
+			parts[part++] = value.substring(start, dot);
+			start = dot + 1;
+			dot = value.indexOf('.', start);
+			if (dot < 0) {
+				parts = growSplitParts(parts, part);
+				parts[part++] = value.substring(start, length);
+				break;
 			}
 		}
-		parts[part] = value.substring(start, length);
-		return parts;
+		return trimSplitParts(parts, part);
 	}
 
 	// One boolean token under the sibling-toggle grammar, or null (with
@@ -1852,7 +1885,11 @@ public class ShaderProperties {
 	// return - NBSP and other Unicode spaces stay inside a token,
 	// exactly as the regex split ruled.
 	private static List<String> splitWhitespacedList(String value) {
-		final List<String> elements = new ArrayList<>();
+		// Presize only long lists; short values keep the lazy
+		// default backing array.
+		final List<String> elements = value.length() > 64
+				? new ArrayList<>(value.length() / 16)
+				: new ArrayList<>();
 		int length = value.length();
 		int i = 0;
 		while (i < length) {
