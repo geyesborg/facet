@@ -23,12 +23,26 @@ final class RecordedFrameHolds {
     }
 
     private final List<Entry> entries = new ArrayList<>();
+    /**
+     * Set by {@link #closeAll()}: the terminal state. A worker still replaying a packet when the
+     * teardown gave up on it hands its hold over afterwards, from its packet's finally block; with
+     * no terminal state that hold was registered with an instance nothing will ever settle or close
+     * again, and every later retirement in the JVM waited behind it for good.
+     */
+    private boolean closed;
 
     /** Keeps the hold of a packet replayed into the frame's own buffer. {@link #settle} decides when it ends. */
-    synchronized void addRecorded(long hold) {
-        if (hold != 0L) {
-            this.entries.add(new Entry(hold, null));
+    void addRecorded(long hold) {
+        if (hold == 0L) {
+            return;
         }
+        synchronized (this) {
+            if (!this.closed) {
+                this.entries.add(new Entry(hold, null));
+                return;
+            }
+        }
+        QueuedFrameHolds.close(hold);
     }
 
     /** Keeps the hold of a packet that submitted its own commands, until {@code pendingBatch} is flushed. */
@@ -38,8 +52,12 @@ final class RecordedFrameHolds {
             return;
         }
         synchronized (this) {
-            this.entries.add(new Entry(hold, pendingBatch));
+            if (!this.closed) {
+                this.entries.add(new Entry(hold, pendingBatch));
+                return;
+            }
         }
+        QueuedFrameHolds.close(hold);
     }
 
     /**
@@ -78,6 +96,7 @@ final class RecordedFrameHolds {
     void closeAll() {
         List<Entry> ready;
         synchronized (this) {
+            this.closed = true;
             ready = new ArrayList<>(this.entries);
             this.entries.clear();
         }
