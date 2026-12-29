@@ -22,7 +22,7 @@ class BaselineFileTests(unittest.TestCase):
     def test_checked_in_baseline_is_well_formed(self):
         entries, errors = module.read_baseline(BASELINE_TEXT)
         self.assertEqual(errors, [])
-        self.assertEqual(len(entries), 17)
+        self.assertEqual(len(entries), 23)
 
     def test_validation_probes_are_not_baselined(self):
         entries, _ = module.read_baseline(BASELINE_TEXT)
@@ -58,6 +58,24 @@ class ScanTests(unittest.TestCase):
         errors = module.scan_errors(names, self.entries)
         self.assertEqual(len(errors), 1)
         self.assertIn("org.soutalab.facet.vulkan.NewProbe", errors[0])
+
+    def test_nested_probe_in_non_probe_outer_fails(self):
+        # Outer lacks Probe, so folding to the top-level class before
+        # matching hid Outer$FooProbe entirely (#7424).
+        names = jar_entries_for(self.entries)
+        names += ["org/soutalab/facet/vulkan/Outer$FooProbe.class"]
+        errors = module.scan_errors(names, self.entries)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("org.soutalab.facet.vulkan.Outer$FooProbe", errors[0])
+
+    def test_classes_nested_inside_a_nested_probe_fold_to_it(self):
+        names = jar_entries_for(self.entries)
+        nested = [name for name in self.entries if "$" in name]
+        self.assertTrue(nested)
+        for entry in nested:
+            names.append(entry.replace(".", "/") + "$Inner.class")
+            names.append(entry.replace(".", "/") + "$1.class")
+        self.assertEqual(module.scan_errors(names, self.entries), [])
 
     def test_validation_probe_in_release_jar_fails(self):
         names = jar_entries_for(self.entries)
