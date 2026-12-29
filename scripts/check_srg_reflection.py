@@ -25,11 +25,19 @@ distribution jar) for every route by which a name lookup can reach a member:
   other receiver expression
   (`ProgramId.Water.getSourceName().equals(source.getName())`), through
   a local assigned from `getName()`
-  (`String n = f.getName(); n.equals("colorValue")`),
+  (`String n = f.getName(); n.equals("colorValue")`), through any
+  expression derived from `getName()` or such a local on either side
+  of the comparison - chained (`f.getName().trim().equals(...)`,
+  `n.trim().equals(...)`), wrapped (`String.valueOf(f.getName())`),
+  parenthesised, or concatenated (`("pre" + f.getName()).endsWith(...)`,
+  `"colorValue".equals(f.getName().trim())`) - and through identity
+  comparison (`f.getName() == "colorValue"`, `!=` likewise; a `null`
+  check is not name matching and is not a site),
   `Objects.equals(f.getName(), "colorValue")` either way round, a
   static-imported bare `equals(f.getName(), "colorValue")`, and an
   `::equals` method reference on a literal, constant, tracked local,
-  `getName()` result, `String`, or `Objects` - which is how a
+  `getName()` result or expression derived from one, `String`, or
+  `Objects` - which is how a
   `getDeclaredFields()` / `getMethods()` scan matches a member by
   name. A string constant/literal local is resolved to its value
   wherever it is the compared or looked-up name, so renaming the
@@ -127,7 +135,9 @@ CLASSIFIED = {
     'facet-core/src/main/java/org/soutalab/facet/core/mcpatcher/PackResourceSource.java': {
         'category': 'not-reflection', 'reason': 'ZipEntry.getName comparison, not a reflection lookup',
         'getname_literal': [('endsWith', '/')],
-        'getname_variable': [('equals', 'kept'), ('equals', 'listed')],
+        # kept holds a listed entry name (derived local), so both
+        # equals sites record their compared argument, listed.
+        'getname_variable': [('equals', 'listed'), ('equals', 'listed')],
     },
     'facet-vulkan/src/main/java/org/soutalab/facet/glcompat/GLDebug.java': {
         'category': 'jdk', 'reason': 'LWJGL debug callback invoke handle',
@@ -595,7 +605,10 @@ def scan_file(path, text, problems):
     def restore(expression):
         expression = re.sub(r"\s+", " ", expression.strip())
         return re.sub(r'"\x01(\d+)\x01"',
-                      lambda marker: '"%s"' % literals[int(marker.group(1))],
+                      lambda marker: '"%s"' % (
+                          literals[int(marker.group(1))]
+                          if literals[int(marker.group(1))] is not None
+                          else "<literal>"),
                       expression)
 
     def record(kind, call, argument, at):
@@ -616,12 +629,37 @@ def scan_file(path, text, problems):
                         scope_end(match.start())))
     for match in re.finditer(
             r"(?<![\w.!=<>])(\w+)\s*=(?!=)\s*[^;]*\.getName\(\)[^;]*;", code):
-        # A declaration matched above is not a second assignment.
+        # A declaration matched above is not a second assignment, and
+        # a declaration of any other type is not a name local at all:
+        # `OptionalBoolean value = values.getBooleanValue(o.getName())`
+        # holds a boolean, not the name, however its initializer reads.
         if match.group(1) in ("String", "var") or re.search(
                 r"\b(?:String|var)\s+$", code[max(0, match.start() - 16):match.start()]):
             continue
+        prefix = code[max(0, match.start() - 40):match.start()]
+        if re.search(r"[\w>\]]\s+$", prefix) and not re.search(
+                r"\b(?:return|case|throw|else|do)\s+$", prefix):
+            continue
         tracked.append((match.group(1), match.end(),
                         scope_end(match.start())))
+    # A String/var local derived from a tracked local is tracked too:
+    # `String m = n.trim(); m.equals("colorValue")` is the same route
+    # one hop further. Iterate so chains of derivations settle.
+    declarations = [(match.group(1), match.group(2), match.start(),
+                     match.end(), scope_end(match.start()))
+                    for match in re.finditer(
+                        r"\b(?:String|var)\s+(\w+)\s*=\s*([^;]+);", code)]
+    changed = True
+    while changed:
+        changed = False
+        for name, initializer, at, end, scope in declarations:
+            if ".getName()" in initializer or (name, end, scope) in tracked:
+                continue
+            if any(start <= at < limit and
+                   re.search(r"(?<![\w.])" + re.escape(var) + r"\b", initializer)
+                   for var, start, limit in tracked):
+                tracked.append((name, end, scope))
+                changed = True
     tracked = sorted(set(tracked))
 
     def is_tracked(name, at):
@@ -629,9 +667,19 @@ def scan_file(path, text, problems):
                    for var, start, end in tracked)
 
     def is_getname_expression(expression, at):
+        """True when `expression` carries a getName() result, however derived.
+
+        The receiver/argument of a comparison is inspected as a whole
+        expression, not only in the direct `f.getName().equals(...)`
+        spelling: chained (`f.getName().trim()`), wrapped
+        (`String.valueOf(f.getName())`), concatenated
+        (`"pre" + f.getName()`), and tracked-local forms (`n.trim()`)
+        all carry the member name into the comparison.
+        """
         if ".getName()" in expression:
             return True
-        return is_tracked(expression.strip(), at)
+        return any(re.search(r"(?<![\w.])" + re.escape(var) + r"\b", expression)
+                   for var, start, end in tracked if start <= at < end)
 
     for match in LOOKUP.finditer(code):
         arguments = split_arguments(code, match.end() - 1)
@@ -697,19 +745,19 @@ def scan_file(path, text, problems):
             break
         return code[index + 1:end].strip()
 
-    # Reversed: any receiver compared against a getName() result or a
-    # tracked local - literal, constant/literal local, identifier, or
-    # a wider expression. The direct chain and a tracked receiver are
-    # recorded by their own routes above/below, never twice.
+    # Every other comparison shape: inspect both the receiver and the
+    # argument expression for a getName() result. A derived receiver
+    # (`f.getName().trim().equals("colorValue")`,
+    # `String.valueOf(f.getName()).equals(...)`,
+    # `("pre" + f.getName()).endsWith(...)`, `n.trim().equals(...)`)
+    # records its argument; a derived argument
+    # (`"colorValue".equals(f.getName().trim())`, any receiver at all)
+    # records its receiver. The direct chain and a bare tracked
+    # receiver are recorded by their own routes above/below, never
+    # twice, and Objects.equals by its route below.
     for match in REVERSED_COMPARE.finditer(code):
-        statement_end = code.find(";", match.end())
-        statement = code[match.end():statement_end if statement_end >= 0 else len(code)]
-        if ".getName()" not in statement and not any(
-                re.search(r"\b" + re.escape(var) + r"\b", statement)
-                for var, _s, _e in tracked):
-            continue
         arguments = split_arguments(code, match.end() - 1)
-        if not arguments or not is_getname_expression(arguments[0], match.start()):
+        if not arguments:
             continue
         receiver = receiver_before(match.start())
         if not receiver or receiver.endswith(".getName()") \
@@ -717,7 +765,10 @@ def scan_file(path, text, problems):
             continue
         if re.fullmatch(r"\w+", receiver) and is_tracked(receiver, match.start()):
             continue
-        record("getname", match.group(1), receiver, match.start())
+        if is_getname_expression(receiver, match.start()):
+            record("getname", match.group(1), arguments[0], match.start())
+        elif is_getname_expression(arguments[0], match.start()):
+            record("getname", match.group(1), receiver, match.start())
     # Tracked local as receiver: n.equals("colorValue")
     for var, start, end in tracked:
         receiver = re.compile(
@@ -739,16 +790,120 @@ def scan_file(path, text, problems):
                 record("getname", "equals", second, match.start())
             elif is_getname_expression(second, match.start()):
                 record("getname", "equals", first, match.start())
-    # ::equals on a literal, constant, tracked local, getName() result,
-    # String, or Objects. A named type's ::equals (Vector2f::equals)
-    # cannot compare a member name and is not a site.
+    # Identity comparison: `f.getName() == "colorValue"` (or `!=`,
+    # either way round, derived forms included) is member matching by
+    # spelling just as equals is, interning aside. A null/boolean/
+    # numeric/char other side is not name matching, and neither is a
+    # derived side reduced to a non-string terminal call
+    # (`f.getName().length() == count`).
+    def operand_before(end):
+        depth = 0
+        index = end - 1
+        while index >= 0:
+            char = code[index]
+            if char in ")]":
+                depth += 1
+            elif char in "([{":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0 and (char in ";,?:&|=<>!^~" or
+                                 code.startswith("->", index)):
+                break
+            index -= 1
+        return re.sub(r"^\s*(?:return|if|while|for|case|throw|assert)\b\s*",
+                      "", code[index + 1:end].strip())
+
+    def operand_after(start):
+        depth = 0
+        index = start
+        while index < len(code):
+            char = code[index]
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0 and (char in ";,?:&|=<>!^~" or
+                                 code.startswith("->", index)):
+                break
+            index += 1
+        return code[start:index].strip()
+
+    def is_string_derived(expression, at):
+        """True when the whole operand is a string carrying a member name.
+
+        Identity comparison is also how enums and booleans compare, so
+        mere containment is not enough here: `resolve(...).filter(
+        s -> s.getName().equals(x)).orElse(null) == BlendMode.OFF`
+        mentions getName() but compares an enum. The operand must be
+        headed by getName() / a tracked local (chain, cast, concat, or
+        a known string wrapper around one), with no lambda inside.
+        """
+        text = expression.strip()
+        text = re.sub(r"^\(\s*String\s*\)\s*", "", text)
+        if text.startswith("(") and text.endswith(")"):
+            depth = 0
+            for index, char in enumerate(text):
+                if char == "(":
+                    depth += 1
+                elif char == ")":
+                    depth -= 1
+                    if depth == 0 and index < len(text) - 1:
+                        break
+            else:
+                text = text[1:-1].strip()
+        if "->" in text:
+            return False
+        # Top-level concatenation: one derived part carries the name.
+        parts, depth, start = [], 0, 0
+        for index, char in enumerate(text):
+            if char in "([{":
+                depth += 1
+            elif char in ")]}":
+                depth -= 1
+            elif char == "+" and depth == 0:
+                parts.append(text[start:index])
+                start = index + 1
+        if parts:
+            parts.append(text[start:])
+            return any(is_string_derived(part, at) for part in parts)
+        chain = r"(?:\s*\.\s*\w+\s*\((?:[^()]|\([^()]*\))*\))*\s*$"
+        if re.search(r"\.getName\(\)" + chain, text):
+            return not re.search(
+                r"\.\s*(?:length|hashCode|isEmpty|isBlank|indexOf|"
+                r"lastIndexOf|compareTo|codePointAt|charAt)\s*\(", text)
+        head = re.match(r"(\w+)" + chain, text)
+        if head and is_tracked(head.group(1), at):
+            return True
+        wrapper = re.fullmatch(
+            r"(?:\w+\s*\.\s*)*(valueOf|requireNonNull|format|join|"
+            r"copyValueOf)\s*\((.*)\)", text, re.S)
+        return bool(wrapper) and is_getname_expression(wrapper.group(2), at)
+
+    for match in re.finditer(r"==|!=", code):
+        left = operand_before(match.start())
+        right = operand_after(match.end())
+        for derived, other in ((left, right), (right, left)):
+            if not is_string_derived(derived, match.start()):
+                continue
+            if other in ("null", "true", "false") or \
+                    re.fullmatch(r"[+-]?[\d_][\w.]*|'\\?.'", other, re.S):
+                break
+            record("getname", match.group(0), other, match.start())
+            break
+    # ::equals on a literal, constant, tracked local, getName() result
+    # or expression derived from one, String, or Objects. A named
+    # type's ::equals (Vector2f::equals) cannot compare a member name
+    # and is not a site.
     for match in METHOD_REF_EQUALS.finditer(code):
         receiver = receiver_before(match.start())
         if not receiver:
             continue
         if literal_value(receiver, match.start()) is not None:
             record("getname", "equals", receiver, match.start())
-        elif receiver.endswith(".getName()") or \
+        elif is_getname_expression(receiver, match.start()) or \
                 receiver.rsplit(".", 1)[-1] in ("String", "Objects") or \
                 (re.fullmatch(r"\w+", receiver) and
                  (is_tracked(receiver, match.start()) or receiver[0].islower())):
