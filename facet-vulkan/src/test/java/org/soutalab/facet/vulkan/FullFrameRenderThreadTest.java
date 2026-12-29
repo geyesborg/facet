@@ -11,6 +11,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
@@ -243,6 +244,91 @@ final class FullFrameRenderThreadTest {
             assertTrue(thread.isIdle(), "a packet was stranded in the ring on iteration " + iteration);
             assertFalse(QueuedFrameHolds.anyOpen(),
                     "a packet's hold was never let go on iteration " + iteration);
+        }
+    }
+
+    @Test
+    void aProducerParkedInBackpressureDropsItsPacketWhenTheAbandonLands() throws Exception {
+        FullFrameRenderThread thread = new FullFrameRenderThread();
+        VulkanGlTexture texture = VulkanGlTexture.uncreatedForTest();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            FullFrameRenderThread.DeferredFramePacket stuck =
+                    new FullFrameRenderThread.DeferredFramePacket(1L, 0, p -> {
+                        entered.countDown();
+                        try {
+                            release.await(10, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    });
+            stuck.hold = QueuedFrameHolds.open();
+            thread.submit(stuck);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            // Fill the in-flight limit behind the stuck worker, then park a producer on the
+            // next frame packet: it is inside submit's backpressure wait when the abandon lands.
+            FullFrameRenderThread.DeferredFramePacket queued =
+                    new FullFrameRenderThread.DeferredFramePacket(2L, 1, p -> { });
+            queued.hold = QueuedFrameHolds.open();
+            thread.submit(queued);
+            texture.noteAsyncPatchBatchQueued();
+            AtomicBoolean parkedExecuted = new AtomicBoolean();
+            FullFrameRenderThread.DeferredFramePacket parked =
+                    new FullFrameRenderThread.DeferredFramePacket(3L, 2, p -> parkedExecuted.set(true));
+            FullFrameRenderThread.Op patchOp =
+                    new FullFrameRenderThread.Op(FullFrameRenderThread.OP_TEXTURE_PATCH_BATCH_END);
+            patchOp.patchTexture = texture;
+            parked.addOp(patchOp);
+            parked.hold = QueuedFrameHolds.open();
+            FullFrameRenderThread.DeferredFramePacket parkedPacket = parked;
+            Thread producer = new Thread(() -> thread.submit(parkedPacket));
+            producer.start();
+            Thread.sleep(200L);
+
+            Thread abandoner = new Thread(thread::closeAbandoningQueued);
+            abandoner.start();
+            // The producer rechecks the lifecycle flags as it leaves the wait and drops its
+            // packet itself, while the abandon is still giving up on the stuck worker.
+            producer.join(5000L);
+            assertFalse(producer.isAlive(), "the parked producer never left its backpressure wait");
+            assertFalse(parkedExecuted.get());
+            assertEquals(0L, parkedPacket.hold, "the parked producer's hold is let go by its own drop");
+            assertFalse(texture.hasPendingAsyncPatchBatch(),
+                    "the parked producer's patch batch count is settled by its own drop");
+
+            release.countDown();
+            abandoner.join(15000L);
+            assertFalse(abandoner.isAlive());
+            assertFalse(QueuedFrameHolds.anyOpen());
+        } finally {
+            release.countDown();
+            thread.close();
+        }
+    }
+
+    @Test
+    void aSecondAbandonAndACloseAfterItSettleNothingTwice() {
+        FullFrameRenderThread thread = new FullFrameRenderThread();
+        VulkanGlTexture texture = VulkanGlTexture.uncreatedForTest();
+        try {
+            thread.closeAbandoningQueued();
+            texture.noteAsyncPatchBatchQueued();
+            thread.submit(patchPacket(texture));
+            assertFalse(texture.hasPendingAsyncPatchBatch(),
+                    "the submit-after-abandon drop settled the batch it dropped");
+            // A batch queued after the abandon is a different batch: repeating the abandon
+            // (and closing after it) must not settle that batch's count a second time, and
+            // must not wait for a head that will never reach the tail.
+            texture.noteAsyncPatchBatchQueued();
+            thread.closeAbandoningQueued();
+            thread.close();
+            assertTrue(texture.hasPendingAsyncPatchBatch(),
+                    "a repeated abandon settled a batch it never dropped");
+            texture.noteAsyncPatchBatchFinished();
+            assertFalse(QueuedFrameHolds.anyOpen());
+        } finally {
+            thread.close();
         }
     }
 }
