@@ -176,6 +176,13 @@ final class FullFrameRenderThread {
     private volatile boolean closed;
     /** Set by {@link #closeAbandoningQueued()}: packets still queued are dropped unexecuted, holds let go. */
     private volatile boolean abandoned;
+    /**
+     * Serializes a submit's publish decision with the lifecycle flags: a packet is either in the ring
+     * before {@link #closed} or {@link #abandoned} moves (the worker is still responsible for it), or the
+     * submit sees the flags under this lock and disposes of the packet itself instead of publishing it
+     * to a worker that has already exited.
+     */
+    private final Object lifecycleLock = new Object();
     private volatile Throwable lastError;
     private int failuresReported;
 
@@ -276,11 +283,42 @@ final class FullFrameRenderThread {
             }
             this.slotOwned.set(packet.slot, 1);
         }
-        this.ring[(int) (t & RING_MASK)] = packet;
-        this.packetsSubmitted++;
-        this.tail = t + 1L;
-        if (this.workerParked) {
-            LockSupport.unpark(w);
+        // The publish decision is taken under the lifecycle lock, against the flags as they are now:
+        // the checks above raced any close() or abandon running on another thread, and a packet
+        // published after the worker exited is a packet nobody drains - its hold and its patch
+        // batches would wait for good. Under the lock the packet is either in the ring before the
+        // flags move (the worker is still responsible for it), or it is disposed of here.
+        boolean executeInline = false;
+        synchronized (this.lifecycleLock) {
+            if (this.abandoned) {
+                QueuedFrameHolds.close(packet.hold);
+                packet.hold = 0L;
+                if (packet.slot >= 0 && packet.slot < this.slotOwned.length()) {
+                    this.slotOwned.set(packet.slot, 0);
+                }
+                return;
+            }
+            if (this.closed) {
+                executeInline = true;
+            } else {
+                long publishTail = this.tail;
+                this.ring[(int) (publishTail & RING_MASK)] = packet;
+                this.packetsSubmitted++;
+                this.tail = publishTail + 1L;
+                if (this.workerParked) {
+                    LockSupport.unpark(w);
+                }
+            }
+        }
+        if (executeInline) {
+            try {
+                packet.executor.accept(packet);
+            } finally {
+                QueuedFrameHolds.close(packet.hold);
+                if (packet.slot >= 0 && packet.slot < this.slotOwned.length()) {
+                    this.slotOwned.set(packet.slot, 0);
+                }
+            }
         }
     }
 
@@ -310,7 +348,9 @@ final class FullFrameRenderThread {
 
     void close() {
         awaitIdleQuiet();
-        this.closed = true;
+        synchronized (this.lifecycleLock) {
+            this.closed = true;
+        }
         Thread toJoin = this.worker;
         if (toJoin != null) {
             LockSupport.unpark(toJoin);
@@ -334,8 +374,10 @@ final class FullFrameRenderThread {
      * here touches the device.
      */
     void closeAbandoningQueued() {
-        this.abandoned = true;
-        this.closed = true;
+        synchronized (this.lifecycleLock) {
+            this.abandoned = true;
+            this.closed = true;
+        }
         Thread toJoin = this.worker;
         if (toJoin != null) {
             LockSupport.unpark(toJoin);
@@ -358,6 +400,9 @@ final class FullFrameRenderThread {
                     this.slotOwned.set(packet.slot, 0);
                 }
             }
+        }
+    }
+
         }
     }
 

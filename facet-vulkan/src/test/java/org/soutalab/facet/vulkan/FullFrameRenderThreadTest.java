@@ -152,4 +152,31 @@ final class FullFrameRenderThreadTest {
         assertTrue(text.contains("broken frame 1"), text);
         assertEquals(3, text.split("FACET_FRAME_WORKER_FAILED", -1).length - 1, "a repeating failure must not flood the log");
     }
+
+    @Test
+    void aSubmitRacingACloseNeverStrandsAPacketOnTheExitedWorker() throws Exception {
+        for (int iteration = 0; iteration < 40; iteration++) {
+            FullFrameRenderThread thread = new FullFrameRenderThread();
+            int packetCount = 16;
+            Thread submitter = new Thread(() -> {
+                for (int i = 0; i < packetCount; i++) {
+                    FullFrameRenderThread.DeferredFramePacket packet =
+                            new FullFrameRenderThread.DeferredFramePacket(
+                                    i + 1L, i % FrameSubmissionScheduler.FRAME_SLOTS, p -> { });
+                    packet.hold = QueuedFrameHolds.open();
+                    thread.submit(packet);
+                }
+            });
+            submitter.start();
+            if ((iteration & 1) == 0) {
+                submitter.join(10000L);
+            }
+            thread.close();
+            submitter.join(10000L);
+            assertFalse(submitter.isAlive(), "the submitter wedged on iteration " + iteration);
+            assertTrue(thread.isIdle(), "a packet was stranded in the ring on iteration " + iteration);
+            assertFalse(QueuedFrameHolds.anyOpen(),
+                    "a packet's hold was never let go on iteration " + iteration);
+        }
+    }
 }
