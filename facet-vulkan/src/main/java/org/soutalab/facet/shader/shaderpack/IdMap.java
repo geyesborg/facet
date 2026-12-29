@@ -263,11 +263,11 @@ public class IdMap {
                 return false;
             }
             from = at + 1;
-            if (at > 0 && isLegacyWordChar(raw.charAt(at - 1))) {
+            if (!hasLegacyBoundaryBefore(raw, at)) {
                 continue;
             }
             int after = at + "MC_VERSION".length();
-            if (after < raw.length() && isLegacyWordChar(raw.charAt(after))) {
+            if (!hasLegacyBoundaryAfter(raw, after)) {
                 continue;
             }
             int segmentStart = raw.lastIndexOf('\n', at - 1) + 1;
@@ -407,14 +407,14 @@ public class IdMap {
     }
 
     private static int legacyWordBoundary(String raw, int end, int segmentEnd) {
-        return end <= segmentEnd && (end >= raw.length() || !isLegacyWordChar(raw.charAt(end))) ? end : -1;
+        return end <= segmentEnd && hasLegacyBoundaryAfter(raw, end) ? end : -1;
     }
 
     /** Start of the last {@code \b1(?:0[89]|1[0-2])\d{2}\b} token in the segment, or -1. */
     private static int lastLegacyVersionStart(String raw, int segmentStart, int segmentEnd) {
         int last = -1;
         for (int j = segmentStart; j + 4 < segmentEnd; j++) {
-            if (raw.charAt(j) != '1' || (j > 0 && isLegacyWordChar(raw.charAt(j - 1)))) {
+            if (raw.charAt(j) != '1' || !hasLegacyBoundaryBefore(raw, j)) {
                 continue;
             }
             char c1 = raw.charAt(j + 1);
@@ -424,7 +424,7 @@ public class IdMap {
             boolean head = (c1 == '0' && (c2 == '8' || c2 == '9'))
                     || (c1 == '1' && c2 >= '0' && c2 <= '2');
             if (head && c3 >= '0' && c3 <= '9' && c4 >= '0' && c4 <= '9'
-                    && (j + 5 >= raw.length() || !isLegacyWordChar(raw.charAt(j + 5)))) {
+                    && hasLegacyBoundaryAfter(raw, j + 5)) {
                 last = j;
             }
         }
@@ -434,6 +434,63 @@ public class IdMap {
     /** The ASCII word set the regex {@code \b} and {@code \d} already used. */
     private static boolean isLegacyWordChar(char c) {
         return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_';
+    }
+
+    /**
+     * The regex {@code \b} before a token starting at {@code at}, where the
+     * token starts with a letter or digit. An ASCII word character before it
+     * means no boundary, and so does a run of non-spacing marks (Unicode
+     * category Mn) whose base character is a letter or digit: the regex
+     * engine joins such a mark to its base, so {@code x} plus U+0301 plus {@code MC_VERSION}
+     * has no boundary before {@code MC_VERSION} even though the mark itself
+     * is not a word character. A mark run on a space, an underscore or the
+     * start of the text is a boundary, as is any other non-ASCII character
+     * (a Kelvin sign or dotted capital I before the token is a boundary,
+     * not a word character). The ASCII path is one range check: only a
+     * non-ASCII neighbour pays for the category lookup.
+     */
+    private static boolean hasLegacyBoundaryBefore(String raw, int at) {
+        if (at == 0) {
+            return true;
+        }
+        char before = raw.charAt(at - 1);
+        if (isLegacyWordChar(before) || before < 128) {
+            return !isLegacyWordChar(before);
+        }
+        int i = at;
+        boolean sawMark = false;
+        while (i > 0) {
+            int codePoint = raw.codePointBefore(i);
+            if (Character.getType(codePoint) != Character.NON_SPACING_MARK) {
+                // Only a mark run joins its base to the token; a bare
+                // non-ASCII letter before it is a boundary like any other
+                // non-word character.
+                return !sawMark || !Character.isLetterOrDigit(codePoint);
+            }
+            sawMark = true;
+            i -= Character.charCount(codePoint);
+        }
+        return true;
+    }
+
+    /**
+     * The regex {@code \b} after a token ending at {@code end}, where the
+     * token ends with a letter or digit (every token checked here does: the
+     * directive words, {@code MC_VERSION} and the version digits). A
+     * non-spacing mark glued after that ending joins it for the regex
+     * boundary, so {@code MC_VERSION} or {@code 10800} plus U+0301 have
+     * no boundary after them; any other non-ASCII character is a boundary.
+     * As before, only a non-ASCII neighbour pays for the category lookup.
+     */
+    private static boolean hasLegacyBoundaryAfter(String raw, int end) {
+        if (end >= raw.length()) {
+            return true;
+        }
+        char after = raw.charAt(end);
+        if (isLegacyWordChar(after) || after < 128) {
+            return !isLegacyWordChar(after);
+        }
+        return Character.getType(raw.codePointAt(end)) != Character.NON_SPACING_MARK;
     }
 
     private static boolean isLegacyInlineWhitespace(char c) {
