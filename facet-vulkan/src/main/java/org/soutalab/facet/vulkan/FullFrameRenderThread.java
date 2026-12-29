@@ -225,6 +225,14 @@ final class FullFrameRenderThread {
         if (packet == null) {
             return;
         }
+        if (this.abandoned) {
+            // Dropped unexecuted, like the packets the ring sweep dropped in closeAbandoningQueued:
+            // the closed branch below would replay the packet inline on the caller's thread, into a
+            // device that has stopped making progress. Only the hold is let go.
+            QueuedFrameHolds.close(packet.hold);
+            packet.hold = 0L;
+            return;
+        }
         if (this.closed) {
             try {
                 packet.executor.accept(packet);

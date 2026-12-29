@@ -4533,7 +4533,11 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (this.activeDeferredPacket != null) {
             QueuedFrameHolds.close(this.activeDeferredPacket.hold);
             this.activeDeferredPacket.hold = 0L;
+            this.activeDeferredPacket = null;
         }
+        // No deferred frame is being recorded any more: the exits that run this leave the
+        // coordinator for good, and a later reader must not plan around a packet that was let go.
+        this.deferredFrameActive = false;
         this.fullFrameRenderThread.closeAbandoningQueued();
         this.recordedHolds.closeAll();
     }
