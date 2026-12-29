@@ -181,10 +181,11 @@ class CitMatcherValueFormInPlaceScanContractTest {
             if (asciiPrefix(want, "pattern:")) {
                 any = CitMatcher.globMatches(want.substring("pattern:".length()), actual);
             } else if (asciiPrefix(want, "range:")) {
-                List<long[]> ranges = CitMatcher.parseRange(want.substring("range:".length()));
+                long[] ranges = CitMatcher.parseRange(want.substring("range:".length()));
                 any = value instanceof Number number && ranges != null
-                        && ranges.stream().anyMatch(r ->
-                                number.longValue() >= r[0] && number.longValue() <= r[1]);
+                        && java.util.stream.IntStream.range(0, ranges.length / 2)
+                                .anyMatch(i -> number.longValue() >= ranges[i * 2]
+                                        && number.longValue() <= ranges[i * 2 + 1]);
             } else {
                 any = actual.equals(want);
             }
