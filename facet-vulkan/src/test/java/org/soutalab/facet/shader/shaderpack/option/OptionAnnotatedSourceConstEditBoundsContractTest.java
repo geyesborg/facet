@@ -72,12 +72,14 @@ class OptionAnnotatedSourceConstEditBoundsContractTest {
     @Test
     void constStringEditChangesOnlyTheValueAfterEquals() {
         // The default spelling also occurs inside the option name and
-        // in the trailing bracket list; only the value changes.
+        // in the trailing bracket list; only the value changes. The
+        // name must be a recognised const option or the declaration is
+        // ignored entirely, so this uses a generated per-buffer name.
         OptionAnnotatedSource source = new OptionAnnotatedSource(
-                "const int shadow1024Resolution = 1024; // [1024 2048]\n");
+                "const int colortex0Format = 0; // [0 1]\n");
 
-        assertEquals("const int shadow1024Resolution = 2048; // [1024 2048]\n",
-                source.apply(values(Map.of("shadow1024Resolution", "2048"), Map.of())));
+        assertEquals("const int colortex0Format = 1; // [0 1]\n",
+                source.apply(values(Map.of("colortex0Format", "1"), Map.of())));
     }
 
     @Test
