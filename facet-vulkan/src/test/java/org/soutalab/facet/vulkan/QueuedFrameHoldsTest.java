@@ -208,6 +208,51 @@ class QueuedFrameHoldsTest {
     }
 
     @Test
+    void aHoldHandedOverAfterCloseAllIsLetGoAtOnce() {
+        RecordedFrameHolds recorded = new RecordedFrameHolds();
+        recorded.addRecorded(QueuedFrameHolds.open());
+        recorded.closeAll();
+        assertFalse(QueuedFrameHolds.anyOpen());
+
+        // A worker still replaying when the teardown gave up on it hands its hold over only
+        // afterwards, from its packet's finally block. The closed instance must not take it in:
+        // nothing will ever settle or close it again, so it is let go on the spot.
+        recorded.addRecorded(QueuedFrameHolds.open());
+        assertFalse(QueuedFrameHolds.anyOpen(), "a recorded hold handed over after closeAll is let go at once");
+        recorded.addSubmitted(QueuedFrameHolds.open(), new Object());
+        assertFalse(QueuedFrameHolds.anyOpen(), "a submitted hold handed over after closeAll is let go at once");
+    }
+
+    @Test
+    void aPacketSubmittedAfterAnAbandonIsDroppedUnexecuted() {
+        this.worker.closeAbandoningQueued();
+        AtomicBoolean executed = new AtomicBoolean();
+        FullFrameRenderThread.DeferredFramePacket packet = new FullFrameRenderThread.DeferredFramePacket(1L, 0,
+                ignored -> executed.set(true));
+        packet.hold = QueuedFrameHolds.open();
+
+        this.worker.submit(packet);
+
+        assertFalse(executed.get(), "an abandoned worker's thread must not replay a packet inline");
+        assertEquals(0L, packet.hold);
+        assertFalse(QueuedFrameHolds.anyOpen());
+    }
+
+    @Test
+    void aStalledTeardownClearsTheActiveDeferredPacket() throws Exception {
+        FrameCoordinator coordinator = coordinator();
+        coordinator.activeDeferredPacket = new FullFrameRenderThread.DeferredFramePacket(1L, 0, ignored -> { });
+        coordinator.activeDeferredPacket.hold = QueuedFrameHolds.open();
+        coordinator.deferredFrameActive = true;
+
+        coordinator.abandonQueuedFrameHolds();
+
+        assertFalse(QueuedFrameHolds.anyOpen());
+        assertEquals(null, coordinator.activeDeferredPacket, "the let-go packet is not left as the active one");
+        assertFalse(coordinator.deferredFrameActive, "no deferred frame is being recorded after an abandon");
+    }
+
+    @Test
     void aStalledTeardownDropsPacketsStillQueuedForTheWorker() throws Exception {
         CountDownLatch executing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
