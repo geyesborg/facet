@@ -174,6 +174,8 @@ final class FullFrameRenderThread {
     private volatile boolean workerParked;
     private volatile Thread producerWaitingThread;
     private volatile boolean closed;
+    /** Set by {@link #closeAbandoningQueued()}: packets still queued are dropped unexecuted, holds let go. */
+    private volatile boolean abandoned;
     private volatile Throwable lastError;
     private int failuresReported;
 
@@ -314,6 +316,43 @@ final class FullFrameRenderThread {
         }
     }
 
+    /**
+     * Closes this thread for a teardown that cannot wait for the worker: the device has stopped making
+     * progress, so the packet the worker is replaying may never finish, and replaying the ones queued
+     * behind it is out of the question. Queued packets are dropped unexecuted and their queued-frame
+     * holds are let go - by the worker itself where it can (it checks {@link #abandoned} before every
+     * packet), or by the ring sweep here when the join gives up on a worker that never came back. The
+     * packet the worker is executing keeps its hold; the worker lets it go if it ever returns. Nothing
+     * here touches the device.
+     */
+    void closeAbandoningQueued() {
+        this.abandoned = true;
+        this.closed = true;
+        Thread toJoin = this.worker;
+        if (toJoin != null) {
+            LockSupport.unpark(toJoin);
+        }
+        if (toJoin != null && toJoin != Thread.currentThread()) {
+            try {
+                toJoin.join(5000L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        for (long queued = this.head; queued < this.tail; queued++) {
+            int idx = (int) (queued & RING_MASK);
+            DeferredFramePacket packet = this.ring[idx];
+            this.ring[idx] = null;
+            if (packet != null) {
+                QueuedFrameHolds.close(packet.hold);
+                packet.hold = 0L;
+                if (packet.slot >= 0 && packet.slot < this.slotOwned.length()) {
+                    this.slotOwned.set(packet.slot, 0);
+                }
+            }
+        }
+    }
+
     private void awaitIdleQuiet() {
         int spins = 0;
         while (this.head != this.tail) {
@@ -398,10 +437,17 @@ final class FullFrameRenderThread {
             this.ring[idx] = null;
             long started = System.nanoTime();
             Throwable caught = null;
-            try {
-                packet.executor.accept(packet);
-            } catch (Throwable error) {
-                caught = error;
+            boolean dropped = this.abandoned;
+            if (dropped) {
+                // Dropped unexecuted for a stalled teardown (see closeAbandoningQueued): dropped is
+                // one of the ends QueuedFrameHolds documents for an open frame, and the close below
+                // lets its hold go. Nothing is replayed into a device that stopped making progress.
+            } else {
+                try {
+                    packet.executor.accept(packet);
+                } catch (Throwable error) {
+                    caught = error;
+                }
             }
             // A no-op when the coordinator took the hold over to keep it until the commands are submitted. Before the
             // head moves, so whoever waits for this thread to be idle finds the held retirements done.
@@ -410,7 +456,9 @@ final class FullFrameRenderThread {
             if (packet.slot >= 0 && packet.slot < this.slotOwned.length()) {
                 this.slotOwned.set(packet.slot, 0);
             }
-            this.packetsExecuted++;
+            if (!dropped) {
+                this.packetsExecuted++;
+            }
             this.workerBusyNanos += elapsed;
             if (caught != null) {
                 reportFailure(packet, caught);

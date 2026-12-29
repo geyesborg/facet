@@ -194,6 +194,60 @@ class QueuedFrameHoldsTest {
         assertTrue(ran.get());
     }
 
+    @Test
+    void aStalledTeardownLetsGoOfQueuedAndRecordedHolds() throws Exception {
+        FrameCoordinator coordinator = coordinator();
+        coordinator.activeDeferredPacket = new FullFrameRenderThread.DeferredFramePacket(1L, 0, ignored -> { });
+        coordinator.activeDeferredPacket.hold = QueuedFrameHolds.open();
+        coordinator.deferredFrameActive = true;
+        coordinator.recordedHolds.addRecorded(QueuedFrameHolds.open());
+
+        coordinator.abandonQueuedFrameHolds();
+
+        assertFalse(QueuedFrameHolds.anyOpen());
+    }
+
+    @Test
+    void aStalledTeardownDropsPacketsStillQueuedForTheWorker() throws Exception {
+        CountDownLatch executing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        FullFrameRenderThread.DeferredFramePacket stuck = new FullFrameRenderThread.DeferredFramePacket(1L, 0,
+                ignored -> {
+                    executing.countDown();
+                    try {
+                        release.await();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                });
+        stuck.hold = QueuedFrameHolds.open();
+        this.worker.submit(stuck);
+        assertTrue(executing.await(5, TimeUnit.SECONDS));
+        FullFrameRenderThread.DeferredFramePacket queued = new FullFrameRenderThread.DeferredFramePacket(2L, -1,
+                ignored -> { });
+        queued.hold = QueuedFrameHolds.open();
+        this.worker.submit(queued);
+
+        Thread abandoning = new Thread(this.worker::closeAbandoningQueued);
+        abandoning.start();
+        // The worker is stuck inside the first packet, so the abandon gives up its join and sweeps the
+        // ring: the queued packet's hold is let go, the executing packet's hold stays the worker's.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (queued.hold != 0L && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertEquals(0L, queued.hold);
+        assertTrue(QueuedFrameHolds.anyOpen(), "the packet the worker is executing keeps its hold");
+
+        release.countDown();
+        abandoning.join(TimeUnit.SECONDS.toMillis(15));
+        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (QueuedFrameHolds.anyOpen() && System.nanoTime() < deadline) {
+            Thread.onSpinWait();
+        }
+        assertFalse(QueuedFrameHolds.anyOpen());
+    }
+
     private FrameCoordinator coordinator() throws ReflectiveOperationException {
         FrameCoordinator coordinator = TestInstances.allocate(FrameCoordinator.class);
         Field thread = FrameCoordinator.class.getDeclaredField("fullFrameRenderThread");

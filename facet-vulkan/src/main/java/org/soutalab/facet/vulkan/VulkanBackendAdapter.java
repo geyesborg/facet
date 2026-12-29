@@ -2196,6 +2196,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             // references are still live. Destroying the frame target or its framebuffers here is what validation reported as
             // "in use by VkCommandBuffer": on this path the resources are left for process exit instead.
             this.frameCoordinator.submissionStatistics.noteStalledTeardownSkips();
+            // The queued-frame holds are plain Java state, not GPU resources, and are let go all the same:
+            // left open in their JVM-wide registry, they would hold every later retirement in this JVM
+            // behind frames that will never be submitted.
+            this.frameCoordinator.abandonQueuedFrameHolds();
             facet$detachRegistration();
             return;
         }
@@ -2205,6 +2209,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         // pulling it out from under the GPU.
         if (!this.frameCoordinator.settleGpu("backend delete")) {
             // Stalled: releasing the backend here would destroy objects the recorded command buffer still references.
+            // The queued-frame holds are let go as on the stalled exit above; they are Java state, and a
+            // successor backend in this JVM retires through the same registry.
+            this.frameCoordinator.abandonQueuedFrameHolds();
             facet$detachRegistration();
             return;
         }
@@ -2220,6 +2227,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             // window-owned exit inside the sequence is a return, not a throw, and is unaffected.
             this.reports.record("teardown: the release sequence stopped early (" + Lane2ImmediateRecorder.describe(failure)
                     + "); the resources it did not reach are left for the process teardown");
+            // If the sequence stopped before destroyCommandResources, the queued-frame holds are still
+            // open; letting them go is a no-op when it already ran.
+            this.frameCoordinator.abandonQueuedFrameHolds();
             facet$detachRegistration();
         }
     }

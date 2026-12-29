@@ -4520,6 +4520,24 @@ public void setLastFrameReachedQueue(boolean reached) {
         }
     }
 
+    /**
+     * Lets go of every queued-frame hold this coordinator owns, without touching the device: for the
+     * {@code VulkanBackendAdapter.delete()} exits that leave the GPU resources for process exit (stalled
+     * device, failed settle). The holds are plain Java state in a JVM-wide registry
+     * ({@link QueuedFrameHolds}); leaving them open would hold every later retirement in this JVM behind
+     * frames that will never be submitted, which is the same reason delete() detaches the backend
+     * registration on every exit. The settled path does not need this: it runs
+     * {@link #destroyCommandResources()}, which closes the render thread and the recorded holds in full.
+     */
+    void abandonQueuedFrameHolds() {
+        if (this.activeDeferredPacket != null) {
+            QueuedFrameHolds.close(this.activeDeferredPacket.hold);
+            this.activeDeferredPacket.hold = 0L;
+        }
+        this.fullFrameRenderThread.closeAbandoningQueued();
+        this.recordedHolds.closeAll();
+    }
+
     void destroyCommandResources() {
         if (this.timestampPool != 0) {
             vkDestroyQueryPool(this.context.device(), this.timestampPool, null);
