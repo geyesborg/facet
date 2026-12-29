@@ -119,7 +119,10 @@ public final class FacetLogLimiter {
             "FACET_ACQ_SUBMIT", "FACET_ACQ_AWAIT", "FACET_TERRAIN_STATS",
             "FACET_CUTOUT_STREAM_CENSUS",
             // One line per light level walked through; two per screen opened by a mod that rebuilds its shader.
-            "FACET_HAND_LIGHT", "FACET_SHADER_PROGRAM_REFUSED");
+            "FACET_HAND_LIGHT", "FACET_SHADER_PROGRAM_REFUSED",
+            // One line per retirement a queued frame held back that then failed: unbounded while
+            // the failure repeats for every frame a broken resource stays named by.
+            "FACET_HELD_RETIREMENT_FAILED");
 
     /**
      * One counter per bounded tag, in a fixed open-addressing table built from

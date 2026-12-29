@@ -63,8 +63,13 @@ public final class QueuedFrameHolds {
             try {
                 action.run();
             } catch (RuntimeException | LinkageError failure) {
-                // A leaked resource is better than losing the frame worker.
-                System.err.println("[Facet] a retirement held for a queued frame failed: " + failure);
+                // A leaked resource is better than losing the frame worker. The line is admitted
+                // under its own bounded tag: a retirement that fails for every frame would
+                // otherwise write a copy of itself into the log for each one.
+                if (FacetLogLimiter.admitTag("FACET_HELD_RETIREMENT_FAILED")) {
+                    System.err.println("[Facet] FACET_HELD_RETIREMENT_FAILED: a retirement held for a queued frame failed: "
+                            + failure);
+                }
             }
         }
     }
