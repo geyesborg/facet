@@ -417,6 +417,83 @@ class SrgReflectionGuardTests(unittest.TestCase):
                                 allowed_unpaired=[("default",)])
         self.assertTrue(any("allowed_unpaired" in problem for problem in problems), problems)
 
+    def test_chained_wrapped_and_concatenated_getname_receivers_fail(self):
+        # Souta's chained-getName bypasses on #7424: the member name
+        # reaches the comparison through a derived receiver or argument
+        # expression, never as the direct f.getName().equals(...) chain.
+        bodies = [
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return field.getName().trim().equals("colorValue"); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return String.valueOf(field.getName()).equals("colorValue"); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return ("pre" + field.getName()).endsWith("colorValue"); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return field.getName().toLowerCase().equalsIgnoreCase("colorValue"); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return (field.getName()).startsWith("colorValue"); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return "colorValue".equals(field.getName().trim()); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return java.util.Objects.equals(field.getName().trim(), "colorValue"); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' String n = field.getName(); return n.trim().equals("colorValue"); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' String n = field.getName(); String m = n.trim();'
+            ' return m.equals("colorValue"); }',
+        ]
+        for body in bodies:
+            problems = self.problems({FILE: java(body)})
+            self.assertEqual(len(problems), 1, body)
+            self.assertIn("colorValue", problems[0], body)
+        # A derived ::equals receiver is a site in its own right.
+        method_ref = ('    Object f(java.lang.reflect.Field field,'
+                      ' java.util.List<String> names) {'
+                      ' return names.stream().anyMatch(field.getName().trim()::equals); }')
+        problems = self.problems({FILE: java(method_ref)})
+        self.assertEqual(len(problems), 1, problems)
+
+    def test_identity_comparison_against_getname_fails(self):
+        bodies = [
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return field.getName() == "colorValue"; }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return "colorValue" != field.getName().trim(); }',
+            '    boolean f(java.lang.reflect.Field field, String other) {'
+            ' String n = field.getName(); return n == other; }',
+        ]
+        for body in bodies:
+            problems = self.problems({FILE: java(body)})
+            self.assertEqual(len(problems), 1, body)
+        self.assertIn("colorValue", self.problems({FILE: java(bodies[0])})[0])
+
+    def test_unrelated_and_non_name_comparisons_are_not_sites(self):
+        # Negative controls: no getName() result reaches these
+        # comparisons, or it reaches them only as a null/length check,
+        # so none is member matching by spelling.
+        bodies = [
+            '    boolean f(String label) { return label.equals("colorValue"); }',
+            '    boolean f(Widget widget) {'
+            ' return widget.getLabel().trim().equals("colorValue"); }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return field.getName() != null; }',
+            '    boolean f(java.lang.reflect.Field field) {'
+            ' return field.getName().length() == 10; }',
+            '    boolean f(java.lang.reflect.Field field, int count) {'
+            ' return field.getName().length() == count; }',
+            '    boolean f(String label, String other) { return label == other; }',
+        ]
+        for body in bodies:
+            self.assertEqual(self.problems({FILE: java(body)}), [], body)
+        # A non-reflection getName() comparison is still recorded, but
+        # classifies cleanly as not-reflection rather than failing.
+        zip_entry = ('    boolean f(java.util.zip.ZipEntry entry) {'
+                     ' return entry.getName().trim().endsWith("/"); }')
+        classified = {FILE: {"category": "not-reflection",
+                             "reason": "ZipEntry.getName comparison",
+                             "getname_literal": [("endsWith", "/")]}}
+        self.assertEqual(self.problems({FILE: java(zip_entry)}, classified), [])
+
     def test_real_tree_matches_classified_census(self):
         self.assertEqual(guard.check(), [])
 
