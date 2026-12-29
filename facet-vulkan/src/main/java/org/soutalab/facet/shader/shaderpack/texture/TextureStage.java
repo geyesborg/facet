@@ -40,6 +40,12 @@ public enum TextureStage {
 	 */
 	COMPOSITE_AND_FINAL;
 
+	// One Optional per stage, built once: parse() runs per
+	// texture directive at pack load and previously allocated a
+	// fresh Optional.of(...) on every hit. Optional is immutable,
+	// so sharing the instance changes no result.
+	private final Optional<TextureStage> asOptional = Optional.of(this);
+
 	public static Optional<TextureStage> parse(String name) {
 		if (name == null) {
 			return Optional.empty();
@@ -53,25 +59,25 @@ public enum TextureStage {
 		switch (name) {
 			case "setup":
 			case "SETUP":
-				return Optional.of(SETUP);
+				return SETUP.asOptional;
 			case "begin":
 			case "BEGIN":
-				return Optional.of(BEGIN);
+				return BEGIN.asOptional;
 			case "shadowcomp":
 			case "SHADOWCOMP":
-				return Optional.of(SHADOWCOMP);
+				return SHADOWCOMP.asOptional;
 			case "prepare":
 			case "PREPARE":
-				return Optional.of(PREPARE);
+				return PREPARE.asOptional;
 			case "gbuffers":
 			case "GBUFFERS":
-				return Optional.of(GBUFFERS_AND_SHADOW);
+				return GBUFFERS_AND_SHADOW.asOptional;
 			case "deferred":
 			case "DEFERRED":
-				return Optional.of(DEFERRED);
+				return DEFERRED.asOptional;
 			case "composite":
 			case "COMPOSITE":
-				return Optional.of(COMPOSITE_AND_FINAL);
+				return COMPOSITE_AND_FINAL.asOptional;
 			default:
 				break;
 		}
@@ -101,25 +107,25 @@ public enum TextureStage {
 			end--;
 		}
 		if (asciiEqualsIgnoreCase(name, start, end, "setup")) {
-			return Optional.of(SETUP);
+			return SETUP.asOptional;
 		}
 		if (asciiEqualsIgnoreCase(name, start, end, "begin")) {
-			return Optional.of(BEGIN);
+			return BEGIN.asOptional;
 		}
 		if (asciiEqualsIgnoreCase(name, start, end, "shadowcomp")) {
-			return Optional.of(SHADOWCOMP);
+			return SHADOWCOMP.asOptional;
 		}
 		if (asciiEqualsIgnoreCase(name, start, end, "prepare")) {
-			return Optional.of(PREPARE);
+			return PREPARE.asOptional;
 		}
 		if (asciiEqualsIgnoreCase(name, start, end, "gbuffers")) {
-			return Optional.of(GBUFFERS_AND_SHADOW);
+			return GBUFFERS_AND_SHADOW.asOptional;
 		}
 		if (asciiEqualsIgnoreCase(name, start, end, "deferred")) {
-			return Optional.of(DEFERRED);
+			return DEFERRED.asOptional;
 		}
 		if (asciiEqualsIgnoreCase(name, start, end, "composite")) {
-			return Optional.of(COMPOSITE_AND_FINAL);
+			return COMPOSITE_AND_FINAL.asOptional;
 		}
 		return Optional.empty();
 	}
