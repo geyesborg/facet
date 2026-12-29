@@ -223,6 +223,13 @@ public final class StagingChunkPool implements AutoCloseable {
      * for every begun write to end before freeing the mapped backing buffer, so a
      * worker's serializer never writes into an unmapped segment.
      *
+     * <p>
+     * The lease is per chunk: a second {@code beginWrite} on a chunk whose lease is
+     * already open is refused and moves nothing, because the pool-wide writer count
+     * close waits on must name exactly the chunks being written - a double count
+     * would either stall close on a lease nobody ends or, paired with a mismatched
+     * {@link #endWrite}, let close free the mapping under a live writer.
+     *
      * @return false when the pool is already closing; the caller must not touch the chunk
      */
     public synchronized boolean beginWrite(StagingChunk chunk) {
@@ -236,6 +243,11 @@ public final class StagingChunkPool implements AutoCloseable {
             throw new IllegalStateException("chunk " + chunk.index() + " write begun while "
                     + chunk.state + "; only a checked-out chunk can be written");
         }
+        if (chunk.writing) {
+            throw new IllegalStateException("chunk " + chunk.index()
+                    + " write begun while its write lease is already open");
+        }
+        chunk.writing = true;
         activeWriters++;
         return true;
     }
@@ -249,9 +261,11 @@ public final class StagingChunkPool implements AutoCloseable {
         if (chunk == null || chunk.pool() != this) {
             throw new IllegalArgumentException("chunk does not belong to this pool");
         }
-        if (activeWriters <= 0) {
-            throw new IllegalStateException("no active staging write to end");
+        if (!chunk.writing) {
+            throw new IllegalStateException("chunk " + chunk.index()
+                    + " write ended with no write lease open on it");
         }
+        chunk.writing = false;
         activeWriters--;
         if (activeWriters == 0) {
             notifyAll();
@@ -280,6 +294,10 @@ public final class StagingChunkPool implements AutoCloseable {
             throw new IllegalStateException("chunk " + chunk.index() + " released unused while "
                     + chunk.state + "; only a checked-out chunk can come back this way");
         }
+        if (chunk.writing) {
+            throw new IllegalStateException("chunk " + chunk.index()
+                    + " released unused while its write lease is open");
+        }
         chunk.state = StagingChunk.State.FREE;
         releaseUnusedCount++;
     }
@@ -302,6 +320,10 @@ public final class StagingChunkPool implements AutoCloseable {
         if (chunk.state != StagingChunk.State.CHECKED_OUT) {
             throw new IllegalStateException("chunk " + chunk.index() + " retired while "
                     + chunk.state + "; only a checked-out chunk can retire");
+        }
+        if (chunk.writing) {
+            throw new IllegalStateException("chunk " + chunk.index()
+                    + " retired while its write lease is open");
         }
         chunk.state = StagingChunk.State.RETIRED;
         chunk.retireStamp = stamp;

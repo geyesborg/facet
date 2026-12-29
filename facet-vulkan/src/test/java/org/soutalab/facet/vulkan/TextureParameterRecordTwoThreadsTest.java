@@ -2,6 +2,8 @@ package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -69,8 +71,17 @@ class TextureParameterRecordTwoThreadsTest {
             AtomicInteger newest = new AtomicInteger(1);
             AtomicBoolean running = new AtomicBoolean(true);
             AtomicReference<String> wrong = new AtomicReference<>();
+            // The writer waits until the reader is inside its loop before recording
+            // anything. Without this the overlap assertion below depends on the
+            // reader thread being scheduled during the writer rounds: on a loaded
+            // Windows runner it never ran in any round, reads stayed 0, and the
+            // test failed on its own scheduling assumption rather than on a
+            // half-recorded value. Once the reader is inside the loop its first
+            // read completes and counts even if the writer finishes first.
+            CountDownLatch readerInside = new CountDownLatch(1);
             Thread reader = new Thread(() -> {
                 while (running.get() && wrong.get() == null) {
+                    readerInside.countDown();
                     int name = newest.get();
                     try {
                         wrong.set(check.wrong(record, name));
@@ -82,6 +93,8 @@ class TextureParameterRecordTwoThreadsTest {
             }, "texture-parameter-reader");
             reader.start();
             try {
+                assertTrue(readerInside.await(30, TimeUnit.SECONDS),
+                        "the reader thread started");
                 for (int name = 1; name <= NAMES && wrong.get() == null; name++) {
                     newest.set(name);
                     record.set(name, MIN_FILTER, LINEAR, "two-threads-test");

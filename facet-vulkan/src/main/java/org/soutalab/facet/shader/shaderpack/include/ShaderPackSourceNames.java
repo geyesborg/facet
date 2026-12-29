@@ -236,35 +236,43 @@ public class ShaderPackSourceNames {
 		if (candidateFirst && found.contains(candidate)) {
 			return candidate;
 		}
-		char[] template = candidate.toCharArray();
+		// One char array, re-forced per mask: each mask sets the case
+		// of every extension letter, so no spelling needs a fresh
+		// clone of the candidate to start from.
+		char[] spelling = candidate.toCharArray();
 		int allUpper = (1 << letters) - 1;
 		for (int pass = 0; pass <= allUpper; pass++) {
 			int mask = pass == 0 ? 0 : pass == 1 ? allUpper : pass - 1;
 			if (mask == 0 && candidateFirst) {
 				continue;
 			}
-			char[] spelling = template.clone();
-			int letter = 0;
-			for (int i = dot + 1; i < spelling.length; i++) {
-				char c = spelling[i];
-				if (c >= 'a' && c <= 'z') {
-					if ((mask & (1 << letter)) != 0) {
-						spelling[i] = (char) (c - ('a' - 'A'));
-					}
-					letter++;
-				} else if (c >= 'A' && c <= 'Z') {
-					if ((mask & (1 << letter)) == 0) {
-						spelling[i] = (char) (c + ('a' - 'A'));
-					}
-					letter++;
-				}
-			}
+			forceExtensionLetterCase(spelling, dot, mask);
 			String spelled = new String(spelling);
 			if (found.contains(spelled)) {
 				return spelled;
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * Forces the case of every ASCII letter after {@code dot} in
+	 * {@code spelling} from {@code mask} (bit set = uppercase, in
+	 * letter order), in place. Because every letter is set on every
+	 * call, one array serves every mask in turn; the stem, digits and
+	 * non-ASCII characters are never touched.
+	 */
+	static void forceExtensionLetterCase(char[] spelling, int dot, int mask) {
+		int letter = 0;
+		for (int i = dot + 1; i < spelling.length; i++) {
+			char c = spelling[i];
+			if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+				// ASCII letters differ only in bit 0x20.
+				spelling[i] = (char) ((mask & (1 << letter)) != 0
+						? c & ~0x20 : c | 0x20);
+				letter++;
+			}
+		}
 	}
 
 	/**
@@ -304,35 +312,21 @@ public class ShaderPackSourceNames {
 		// Each mask forces the case of every extension letter, so two
 		// masks differ at the first letter whose bit differs: the
 		// spellings are distinct by construction and need no dedup list.
-		// One char template of the candidate, cloned per spelling, also
-		// replaces the stem/extension substrings and a StringBuilder
-		// (plus its backing array) per spelling.
-		char[] template = candidate.toCharArray();
-		ImmutableList.Builder<String> spellings = ImmutableList.builder();
+		// One char array of the candidate, re-forced per mask, replaces
+		// a clone per spelling, and the spelling count is known up
+		// front, so the list is filled into one exact-size array
+		// instead of a growing builder.
+		char[] spelling = candidate.toCharArray();
 		int allUpper = (1 << letters) - 1;
+		String[] spellings = new String[allUpper + 1];
 		for (int pass = 0; pass <= allUpper; pass++) {
 			// Preference order: mask 0 (all lowercase), all-uppercase,
 			// then the remaining mixed masks in increasing order.
 			int mask = pass == 0 ? 0 : pass == 1 ? allUpper : pass - 1;
-			char[] spelling = template.clone();
-			int letter = 0;
-			for (int i = dot + 1; i < spelling.length; i++) {
-				char c = spelling[i];
-				if (c >= 'a' && c <= 'z') {
-					if ((mask & (1 << letter)) != 0) {
-						spelling[i] = (char) (c - ('a' - 'A'));
-					}
-					letter++;
-				} else if (c >= 'A' && c <= 'Z') {
-					if ((mask & (1 << letter)) == 0) {
-						spelling[i] = (char) (c + ('a' - 'A'));
-					}
-					letter++;
-				}
-			}
-			spellings.add(new String(spelling));
+			forceExtensionLetterCase(spelling, dot, mask);
+			spellings[pass] = new String(spelling);
 		}
-		return spellings.build();
+		return ImmutableList.copyOf(spellings);
 	}
 
 	private static ImmutableList<String> findPotentialStarts() {

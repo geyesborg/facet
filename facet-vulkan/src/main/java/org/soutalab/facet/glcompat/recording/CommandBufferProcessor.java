@@ -105,6 +105,7 @@ public final class CommandBufferProcessor {
             case GLCommand.CLEAR_COLOR -> out.writeClearColor(raw.readFloat(), raw.readFloat(), raw.readFloat(), raw.readFloat());
 
             case GLCommand.CLEAR_DEPTH -> out.writeClearDepth(raw.readDouble());
+            case GLCommand.DEPTH_RANGE -> out.writeDepthRange(raw.readDouble(), raw.readDouble());
 
             case GLCommand.BLEND_COLOR -> out.writeBlendColor(raw.readFloat(), raw.readFloat(), raw.readFloat(), raw.readFloat());
 

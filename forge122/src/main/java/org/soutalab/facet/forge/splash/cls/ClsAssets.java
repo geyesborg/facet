@@ -24,6 +24,7 @@ final class ClsAssets {
     private static final int MAX_TEXT_BYTES = 256 * 1024;
     private static final int MAX_IMAGE_BYTES = 16 * 1024 * 1024;
     private static final long MAX_PIXELS = 16L * 1024 * 1024;
+    private static final int MAX_FRAMES = 1000;
     static final String NAMESPACE = "customloadingscreen";
     static final String DEFAULT_FONT = "minecraft:textures/font/ascii.png";
     private static final Pattern NAMESPACE_NAME = Pattern.compile("[a-z0-9_.-]+");
@@ -35,7 +36,7 @@ final class ClsAssets {
     private final Path game;
     private final Defaults defaults;
     private final List<Path> packs = new ArrayList<>();
-    private final Map<String, BufferedImage> images = new HashMap<>();
+    private final Map<String, List<BufferedImage>> images = new HashMap<>();
     private long pixels;
 
     ClsAssets(Path game, Defaults defaults) throws IOException {
@@ -144,29 +145,60 @@ final class ClsAssets {
     }
 
     BufferedImage image(String id) throws IOException {
+        List<BufferedImage> frames = frames(id);
+        return frames == null ? null : frames.get(0);
+    }
+
+    /**
+     * Every frame of an animated image (a GIF), or a one-frame list
+     * for a still image; null when the id does not resolve. Each
+     * decoded frame counts against the same decoded-pixel budget a
+     * still image always did, and the frame count is capped like
+     * the slideshow's slide count, so a tiny-frame animation cannot
+     * decode unbounded frames inside the pixel budget. A refusal
+     * names the budget and caches nothing, so no partial frame set
+     * is ever drawn.
+     */
+    List<BufferedImage> frames(String id) throws IOException {
         if (images.containsKey(id)) return images.get(id);
         String namespace = imageNamespace(id);
         String path = imagePath(id);
         byte[] bytes = find(namespace, path, MAX_IMAGE_BYTES);
-        BufferedImage image = null;
+        List<BufferedImage> frames = null;
         if (bytes != null) {
             try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
                 var readers = ImageIO.getImageReaders(input);
                 if (!readers.hasNext()) throw new IOException("unknown image format");
                 ImageReader reader = readers.next();
                 try {
-                    reader.setInput(input, true, true);
-                    long area = (long) reader.getWidth(0) * reader.getHeight(0);
-                    if (area <= 0 || area > MAX_PIXELS - pixels) throw new IOException("decoded image budget");
-                    image = reader.read(0);
-                    pixels += area;
+                    // Not seek-forward-only: counting an animated
+                    // image's frames searches the stream, which a
+                    // forward-only input refuses.
+                    reader.setInput(input, false, true);
+                    int count = reader.getNumImages(true);
+                    if (count < 1) count = 1;
+                    if (count > MAX_FRAMES) throw new IOException("image frame budget");
+                    List<BufferedImage> decoded = new ArrayList<>(count);
+                    long decodedPixels = 0;
+                    for (int index = 0; index < count; index++) {
+                        long area = (long) reader.getWidth(index) * reader.getHeight(index);
+                        if (area <= 0 || area > MAX_PIXELS - pixels - decodedPixels) {
+                            throw new IOException("decoded image budget");
+                        }
+                        BufferedImage frame = reader.read(index);
+                        if (frame == null) throw new IOException("undecodable image frame " + index);
+                        decoded.add(frame);
+                        decodedPixels += area;
+                    }
+                    pixels += decodedPixels;
+                    frames = List.copyOf(decoded);
                 } finally {
                     reader.dispose();
                 }
             }
         }
-        images.put(id, image);
-        return image;
+        images.put(id, frames);
+        return frames;
     }
 
     private byte[] find(String namespace, String path, int limit) throws IOException {

@@ -328,6 +328,12 @@ public final class DisplayListManager {
         currentRecorder.recordClearDepth(depth);
     }
 
+    public static void recordDepthRange(double near, double far) {
+        if (currentRecorder == null) return;
+        drawBarrier();
+        currentRecorder.recordDepthRange(near, far);
+    }
+
     public static void recordClearStencil(int s) {
         if (currentRecorder == null) return;
         drawBarrier();

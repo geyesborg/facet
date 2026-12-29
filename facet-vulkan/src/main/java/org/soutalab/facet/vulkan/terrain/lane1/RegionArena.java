@@ -91,6 +91,7 @@ public final class RegionArena implements SlabAllocator {
     private long[] pendingSizes = new long[8];
     private long[] pendingTimelines = new long[8];
     private int pendingCount;
+    private long pendingFreeBytes;
     /**
      * Reusable scratch for {@link #allocateInPage}: the page indices whose pages
      * were popped off a class stack and refused the request, restored to their
@@ -174,7 +175,7 @@ public final class RegionArena implements SlabAllocator {
 
     @Override
     public void releaseDeferred(long offset, long sizeBytes, long timelineValue) {
-        if (offset < 0L || sizeBytes <= 0L || offset + sizeBytes > capacity) {
+        if (offset < 0L || sizeBytes <= 0L || sizeBytes > capacity - offset) {
             throw new IllegalArgumentException("release range [" + offset + ", +" + sizeBytes
                     + ") is outside the region of " + capacity + " bytes");
         }
@@ -188,6 +189,7 @@ public final class RegionArena implements SlabAllocator {
         pendingSizes[pendingCount] = sizeBytes;
         pendingTimelines[pendingCount] = timelineValue;
         pendingCount++;
+        pendingFreeBytes += sizeBytes;
     }
 
     @Override
@@ -204,6 +206,7 @@ public final class RegionArena implements SlabAllocator {
             pendingOffsets[i] = pendingOffsets[last];
             pendingSizes[i] = pendingSizes[last];
             pendingTimelines[i] = pendingTimelines[last];
+            pendingFreeBytes -= size;
             reclaim(offset, size);
         }
     }
@@ -216,7 +219,7 @@ public final class RegionArena implements SlabAllocator {
      */
     @Override
     public void releaseImmediate(long offset, long sizeBytes) {
-        if (offset < 0L || sizeBytes <= 0L || offset + sizeBytes > capacity) {
+        if (offset < 0L || sizeBytes <= 0L || sizeBytes > capacity - offset) {
             throw new IllegalArgumentException("release range [" + offset + ", +" + sizeBytes
                     + ") is outside the region of " + capacity + " bytes");
         }
@@ -249,6 +252,11 @@ public final class RegionArena implements SlabAllocator {
     @Override
     public int pendingFreeCount() {
         return pendingCount;
+    }
+
+    @Override
+    public long pendingFreeBytes() {
+        return pendingFreeBytes;
     }
 
     /** Number of pages currently let to the small-allocation pool. */
