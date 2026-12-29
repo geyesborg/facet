@@ -616,7 +616,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
      */
     private void releaseAllocation(SlabAllocator.SlabAllocation allocation) {
         if (allocation != null) {
-            allocation.owner().release(allocation, this.context.facet$slabReleaseValue());
+            this.context.facet$releaseSlabAfterQueuedFrames(allocation);
         }
     }
 

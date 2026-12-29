@@ -131,6 +131,8 @@ final class FullFrameRenderThread {
          * replay time; the packet's own value is the only read that cannot cross frames.
          */
         final boolean flip;
+        /** This packet's entry in {@link QueuedFrameHolds}, or 0 when nothing waits for it. */
+        long hold;
         final ArrayList<Op> ops = new ArrayList<>(16);
         final Consumer<DeferredFramePacket> executor;
         boolean hasFinishAndPresent;
@@ -222,7 +224,11 @@ final class FullFrameRenderThread {
             return;
         }
         if (this.closed) {
-            packet.executor.accept(packet);
+            try {
+                packet.executor.accept(packet);
+            } finally {
+                QueuedFrameHolds.close(packet.hold);
+            }
             return;
         }
         Thread w = this.worker;
@@ -397,6 +403,9 @@ final class FullFrameRenderThread {
             } catch (Throwable error) {
                 caught = error;
             }
+            // A no-op when the coordinator took the hold over to keep it until the commands are submitted. Before the
+            // head moves, so whoever waits for this thread to be idle finds the held retirements done.
+            QueuedFrameHolds.close(packet.hold);
             long elapsed = System.nanoTime() - started;
             if (packet.slot >= 0 && packet.slot < this.slotOwned.length()) {
                 this.slotOwned.set(packet.slot, 0);

@@ -3907,8 +3907,7 @@ public final class VulkanGlTexture {
             // slab is not this texture's to free (the VulkanBuffer/VulkanHostBuffer release shape).
             SlabAllocator.SlabAllocation retiredAllocation = imageAllocation;
             imageAllocation = null;
-            retiredAllocation.owner().release(retiredAllocation,
-                    context.facet$slabReleaseValue());
+            context.facet$releaseSlabAfterQueuedFrames(retiredAllocation);
         }
         if (memory != 0L) {
             final long retiredMemory = memory;
@@ -5817,8 +5816,7 @@ public final class VulkanGlTexture {
             SlabAllocator.SlabAllocation retiredAllocation = stagingAllocation;
             stagingAllocation = null;
             stagingMemory = 0L;
-            retiredAllocation.owner().release(retiredAllocation,
-                    context.facet$slabReleaseValue());
+            context.facet$releaseSlabAfterQueuedFrames(retiredAllocation);
         }
         if (stagingMemory != 0L) {
             VulkanContext.freeMemory(device, stagingMemory);

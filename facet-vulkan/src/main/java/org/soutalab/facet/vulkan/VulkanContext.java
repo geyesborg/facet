@@ -4110,6 +4110,11 @@ public final class VulkanContext {
         return !this.pendingBatchedSubmits.isEmpty();
     }
 
+    /** {@return the batch queued submissions wait in, or null when none waits}. It has its timeline value once gone. */
+    synchronized Object facet$waitingBatch() {
+        return this.pendingBatchedSubmits.isEmpty() ? null : this.pendingBatch;
+    }
+
     /** {@return how many deferred batches are queued but not yet submitted} (#1626 instrument:
      * the retire-queue frame-path flushes log this so a leg can prove whether a standalone
      * deferred batch was still outside the frame scheduler's currency at flush time). */
@@ -9855,11 +9860,18 @@ public final class VulkanContext {
     }
 
     /**
-     * {@return whether an open recording may name a resource or the GPU may still be reading it}, so its destruction
-     * has to be deferred. Between two frames nothing records, but the last submissions can still be running.
+     * {@return whether an open recording, a frame queued for the worker, or an uncompleted GPU submission may still
+     * read a resource}, so its destruction has to be deferred.
      */
     public boolean facet$mayBeInUse() {
-        return facet$recordingOpen() || currentSubmitSequence() > currentCompletedSequence();
+        return QueuedFrameHolds.anyOpen() || facet$recordingOpen()
+                || currentSubmitSequence() > currentCompletedSequence();
+    }
+
+    /** Hands a slab range back keyed on the newest submission, once every queued frame that may use it is submitted. */
+    public void facet$releaseSlabAfterQueuedFrames(SlabAllocator.SlabAllocation allocation) {
+        QueuedFrameHolds.afterQueuedFrames(
+                () -> allocation.owner().release(allocation, facet$slabReleaseValue()));
     }
 
     /** {@return whether an open recording could still name a resource, so destruction has to be deferred}. */
@@ -9979,6 +9991,10 @@ public final class VulkanContext {
         if (handle == VK_NULL_HANDLE) {
             return;
         }
+        QueuedFrameHolds.afterQueuedFrames(() -> facet$listRetiredBuffer(handle, memory, site));
+    }
+
+    private void facet$listRetiredBuffer(long handle, long memory, String site) {
         synchronized (this.retiredSlabBuffers) {
             this.retiredBuffers.add(new long[] {handle, memory});
             this.retiredBuffersOutstanding = this.retiredBuffers.size();
@@ -10429,6 +10445,11 @@ public final class VulkanContext {
             facet$retireBuffer(handle, VK_NULL_HANDLE, site);
             return;
         }
+        // The sequence below is read when the entry is listed, so it covers the queued frames' submissions too.
+        QueuedFrameHolds.afterQueuedFrames(() -> facet$listRetiredSlabBuffer(handle, allocation, site));
+    }
+
+    private void facet$listRetiredSlabBuffer(long handle, SlabAllocator.SlabAllocation allocation, String site) {
         synchronized (this.retiredSlabBuffers) {
             long sequence = facet$clampRetireSequence(this.lastRetiredSlabSequence, currentSubmitSequence());
             this.lastRetiredSlabSequence = sequence;
