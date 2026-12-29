@@ -235,14 +235,6 @@ final class ClsExpression {
         private static final List<List<String>> OPERATORS = List.of(
                 List.of("||"), List.of("&&"), List.of("|"), List.of("^"), List.of("&"), List.of("==", "!="),
                 List.of("<=", ">=", "<", ">"), List.of(">>>", ">>", "<<"), List.of("+", "-"), List.of("*", "/", "%"));
-        // Longest first, so >>> wins over >> and <= over <. Built once:
-        // operator() and prefix() run per token while compiling, and a
-        // List.of there allocated a fresh list (and backing array) for
-        // every operand and operator check.
-        private static final List<String> OPERATOR_TOKENS = List.of(
-                ">>>", "<<", ">>", "&&", "||", "==", "!=", "<=", ">=",
-                "+", "-", "*", "/", "%", "<", ">", "&", "|", "^");
-        private static final List<String> UNARY_TOKENS = List.of("-", "+", "!", "~");
         private final String source;
         private int cursor;
 
@@ -284,8 +276,21 @@ final class ClsExpression {
                 require(")");
                 return result;
             }
-            for (String unary : UNARY_TOKENS) {
-                if (!take(unary)) continue;
+            // First character decides the unary token: scanning the
+            // four spellings with startsWith per operand made every
+            // plain operand pay four failed probes (and every unary
+            // operand pay the ones before its own). end() first, so
+            // the whitespace skip and the end ruling are exactly the
+            // ones take() applied per spelling.
+            String unary = end() ? null : switch (source.charAt(cursor)) {
+                case '-' -> "-";
+                case '+' -> "+";
+                case '!' -> "!";
+                case '~' -> "~";
+                default -> null;
+            };
+            if (unary != null) {
+                cursor++;
                 // Unary operators bind more tightly than all binary operators.
                 Node operand = expression(12, depth + 1);
                 return node(operand.depth + 1, (state, locals) -> {
@@ -340,10 +345,29 @@ final class ClsExpression {
         }
 
         private String operator() {
-            for (String op : OPERATOR_TOKENS) {
-                if (peek(op)) return op;
-            }
-            return "";
+            // First character decides which spellings can match, so
+            // only those are probed, longest first within the group
+            // (>>> over >> over >, <= over <): scanning all eighteen
+            // spellings with startsWith per operator check made the
+            // common no-operator return (end, ")", ",", ":") pay
+            // eighteen failed probes. end() first keeps the
+            // whitespace skip peek() applied per spelling.
+            if (end()) return "";
+            return switch (source.charAt(cursor)) {
+                case '>' -> peek(">>>") ? ">>>" : peek(">>") ? ">>" : peek(">=") ? ">=" : ">";
+                case '<' -> peek("<<") ? "<<" : peek("<=") ? "<=" : "<";
+                case '&' -> peek("&&") ? "&&" : "&";
+                case '|' -> peek("||") ? "||" : "|";
+                case '=' -> peek("==") ? "==" : "";
+                case '!' -> peek("!=") ? "!=" : "";
+                case '+' -> "+";
+                case '-' -> "-";
+                case '*' -> "*";
+                case '/' -> "/";
+                case '%' -> "%";
+                case '^' -> "^";
+                default -> "";
+            };
         }
 
         private static int precedence(String operator) {

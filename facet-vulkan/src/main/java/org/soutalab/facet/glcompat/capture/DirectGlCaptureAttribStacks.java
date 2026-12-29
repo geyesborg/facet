@@ -7,6 +7,7 @@ import static org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.vulkanBac
 import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 
 import org.lwjgl.opengl.GL11;
+import org.soutalab.facet.glcompat.GLSMAttribStack;
 import org.soutalab.facet.glcompat.GLSMDraws;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.vulkan.FramebufferViewportState;
@@ -68,6 +69,10 @@ final class DirectGlCaptureAttribStacks {
     }
 
     static void pushAttrib(int mask) {
+        // Undefined mask bits are ignored, the same normalisation the
+        // GLSM seat applies, so the snapshot and the census only ever
+        // carry defined groups and the push proceeds.
+        mask = GLSMAttribStack.definedPushAttribMask(mask);
         DirectGlCaptureEntry stub = DirectGlCaptureEntry.installed();
         if (stub == null) {
             return;

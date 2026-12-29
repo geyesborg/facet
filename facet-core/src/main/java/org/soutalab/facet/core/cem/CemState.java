@@ -39,11 +39,31 @@ public final class CemState {
     }
 
     public float get(int partIndex, CemVariableType var) {
-        return values[partIndex * STRIDE + var.ordinal()];
+        return values[slot(partIndex, var)];
     }
 
     public void set(int partIndex, CemVariableType var, float value) {
-        values[partIndex * STRIDE + var.ordinal()] = value;
+        values[slot(partIndex, var)] = value;
+    }
+
+    // The accessors are the other half of the constructor's freeze: the
+    // flat index partIndex * STRIDE wraps in int for a huge partIndex
+    // (357913942 * 12 wraps to 8), so an unchecked get/set aliased a slot
+    // of another part and localMatrix read across two parts instead of
+    // refusing. Refuse any index outside the frozen part table before
+    // computing the slot, like CemProgram.worldMatrix already does, and
+    // a null variable before touching a value.
+    private int slot(int partIndex, CemVariableType var) {
+        int base = base(partIndex);
+        Objects.requireNonNull(var, "var");
+        return base + var.ordinal();
+    }
+
+    private int base(int partIndex) {
+        if (partIndex < 0 || partIndex >= partCount) {
+            throw new IndexOutOfBoundsException("Invalid partIndex: " + partIndex);
+        }
+        return partIndex * STRIDE;
     }
 
     public CemSmoother smoother() {
@@ -52,7 +72,7 @@ public final class CemState {
 
     /** Computes the local affine matrix for {@code partIndex} using the current live state. */
     public CemMat4 localMatrix(int partIndex, float renderScale) {
-        int base = partIndex * STRIDE;
+        int base = base(partIndex);
         return CemMat4.localTransform(
                 values[base + CemVariableType.OX.ordinal()],
                 values[base + CemVariableType.OY.ordinal()],

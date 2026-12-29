@@ -1639,6 +1639,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             return;
         }
         if (this.commandState.recording()) throw new IllegalStateException("nested begin on backend command buffer");
+        settleRecordedHolds();
         // #1879: capture the frame target's owner state before this frame's recording advances it;
         // the discard seats of facet$finishFrameBuffer roll back to exactly this point.
         if (this.funnel.frameTarget instanceof GllessFrameTarget gllessTarget) {
@@ -4028,6 +4029,8 @@ public void setLastFrameReachedQueue(boolean reached) {
 
     /** Wave 15: Full-Frame Pipelined Render Thread decoupling all steady-state Vanilla Vulkan recording. */
     final FullFrameRenderThread fullFrameRenderThread = new FullFrameRenderThread();
+    /** Holds of replayed packets that are not submitted yet. */
+    RecordedFrameHolds recordedHolds = new RecordedFrameHolds();
     volatile long workerRecordingFrameId = -1L;
     boolean deferredFrameActive;
     int deferredProducerSlot;
@@ -4180,6 +4183,8 @@ public void setLastFrameReachedQueue(boolean reached) {
         this.activeDeferredPacket = new FullFrameRenderThread.DeferredFramePacket(
                 this.frameId, slot, executor != null ? executor : this::executeDeferredPacket,
                 packetFlip);
+        this.activeDeferredPacket.hold = QueuedFrameHolds.open();
+        this.activeDeferredPacket.droppedHandler = this::retireUndrawnGroupsOfPacket;
         this.deferredFrameActive = true;
     }
 
@@ -4195,6 +4200,8 @@ public void setLastFrameReachedQueue(boolean reached) {
         op.patchTexture = texture;
         op.patchBatch = batch;
         packet.addOp(op);
+        packet.hold = QueuedFrameHolds.open();
+        packet.droppedHandler = this::retireUndrawnGroupsOfPacket;
         texture.noteAsyncPatchBatchQueued();
         this.fullFrameRenderThread.submit(packet);
     }
@@ -4225,14 +4232,39 @@ public void setLastFrameReachedQueue(boolean reached) {
                 this.fullFrameRenderThread.midFrameBailouts++;
                 this.nextProducerSlot = (packet.slot + 1) % FRAME_SLOTS;
                 this.fullFrameRenderThread.submit(packet);
+            } else if (packet != null) {
+                QueuedFrameHolds.close(packet.hold);
             }
         }
         if (!this.fullFrameRenderThread.isIdle()) {
             this.fullFrameRenderThread.awaitIdle();
         }
+        settleRecordedHolds();
         if (!this.frameBufferOpen) {
             this.nextProducerSlot = this.nextFrameSlot;
         }
+    }
+
+    /** Lets go of what waited for replayed packets that are submitted now. Only on the recording's own thread. */
+    private void settleRecordedHolds() {
+        this.recordedHolds.settle(this.frameBufferOpen, facet$waitingBatch());
+    }
+
+    private Object facet$waitingBatch() {
+        return this.context == null ? null : this.context.facet$waitingBatch();
+    }
+
+    /** Takes over a replayed packet's hold: its commands may still be in the open buffer or an unflushed batch. */
+    private void keepHoldUntilSubmitted(FullFrameRenderThread.DeferredFramePacket packet) {
+        long hold = packet.hold;
+        packet.hold = 0L;
+        if (packet.slot < 0) {
+            // A texture patch submits its own buffer and may run beside a frame the game thread is recording.
+            this.recordedHolds.addSubmitted(hold, facet$waitingBatch());
+            return;
+        }
+        this.recordedHolds.addRecorded(hold);
+        settleRecordedHolds();
     }
 
     /**
@@ -4246,15 +4278,29 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (groups == null) {
             return;
         }
-        for (int i = 0; i < groups.size(); i++) {
-            ImmediateGroup group = groups.get(i);
-            // A submitted group already has its sequence.
-            if (group.retireSequence == 0L && !this.recordedImmediateGroups.contains(group)
-                    && !this.retiredImmediateGroups.contains(group)) {
-                // The open recording may name the mesh already, so it waits for the next submission.
-                group.retireSequence = this.scheduler.submitSequence() + 1L;
-                this.retiredImmediateGroups.add(group);
+        // A dropped packet is retired from whichever thread dropped it - the worker, the
+        // abandon sweep, or a submit that arrived after the abandon - while the worker may be
+        // retiring its own packet's groups in the executor's finally. The check-and-add is
+        // one step under the retired list's lock so the two cannot both claim a group or
+        // corrupt the list; the other users of these lists run on the recording thread alone.
+        synchronized (this.retiredImmediateGroups) {
+            for (int i = 0; i < groups.size(); i++) {
+                ImmediateGroup group = groups.get(i);
+                // A submitted group already has its sequence.
+                if (group.retireSequence == 0L && !this.recordedImmediateGroups.contains(group)
+                        && !this.retiredImmediateGroups.contains(group)) {
+                    // The open recording may name the mesh already, so it waits for the next submission.
+                    group.retireSequence = this.scheduler.submitSequence() + 1L;
+                    this.retiredImmediateGroups.add(group);
+                }
             }
+        }
+    }
+
+    /** The dropped-packet form of {@link #retireUndrawnGroups}: every op's groups, as the executor's finally does. */
+    private void retireUndrawnGroupsOfPacket(FullFrameRenderThread.DeferredFramePacket packet) {
+        for (int i = 0; i < packet.ops.size(); i++) {
+            retireUndrawnGroups(packet.ops.get(i));
         }
     }
 
@@ -4373,6 +4419,7 @@ public void setLastFrameReachedQueue(boolean reached) {
             FramebufferClearState.endPacketReplay();
             this.workerExpectedSlot = -1;
             this.workerRecordingFrameId = -1L;
+            keepHoldUntilSubmitted(packet);
         }
     }
 
@@ -4489,6 +4536,38 @@ public void setLastFrameReachedQueue(boolean reached) {
         }
     }
 
+    /**
+     * Lets go of every queued-frame hold this coordinator owns, without touching the device: for the
+     * {@code VulkanBackendAdapter.delete()} exits that leave the GPU resources for process exit (stalled
+     * device, failed settle). The holds are plain Java state in a JVM-wide registry
+     * ({@link QueuedFrameHolds}); leaving them open would hold every later retirement in this JVM behind
+     * frames that will never be submitted, which is the same reason delete() detaches the backend
+     * registration on every exit. The settled path does not need this: it runs
+     * {@link #destroyCommandResources()}, which closes the render thread and the recorded holds in full.
+     */
+    void abandonQueuedFrameHolds() {
+        FullFrameRenderThread.DeferredFramePacket active = this.activeDeferredPacket;
+        this.activeDeferredPacket = null;
+        // No deferred frame is being recorded any more: the exits that run this leave the
+        // coordinator for good, and a later reader must not plan around a packet that was let go.
+        this.deferredFrameActive = false;
+        try {
+            if (active != null) {
+                // The same disposal a dropped queued packet gets - patch batches settled, groups
+                // retired, hold let go - not the hold alone.
+                FullFrameRenderThread.disposeDroppedPacket(active);
+            }
+        } finally {
+            try {
+                this.fullFrameRenderThread.closeAbandoningQueued();
+            } finally {
+                // Terminal even when the disposal or the sweep throws: a hold handed over after
+                // this must be let go on the spot, not registered with a dead instance.
+                this.recordedHolds.closeAll();
+            }
+        }
+    }
+
     void destroyCommandResources() {
         if (this.timestampPool != 0) {
             vkDestroyQueryPool(this.context.device(), this.timestampPool, null);
@@ -4503,6 +4582,7 @@ public void setLastFrameReachedQueue(boolean reached) {
                 + " entered=" + this.deferEnteredCount + " refused=" + this.deferRefusedCount
                 + " lastRefusal=" + this.lastDeferRefusal);
         this.fullFrameRenderThread.close();
+        this.recordedHolds.closeAll();
         for (int slot = 0; slot < FRAME_SLOTS; slot++) {
             if (this.captureRings[slot] != null) {
                 this.slotCaptureSessions[slot].awaitRecording();

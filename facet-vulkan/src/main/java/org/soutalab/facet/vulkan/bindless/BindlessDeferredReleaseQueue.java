@@ -3,6 +3,10 @@ package org.soutalab.facet.vulkan.bindless;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 
+import java.util.function.LongSupplier;
+
+import org.soutalab.facet.vulkan.QueuedFrameHolds;
+
 /**
  * The timing half of deferred bindless slot release (S5-1): when a texture is destroyed, its
  * registration is detached from the {@link BindlessTextureTable} immediately - the GL name stops
@@ -25,20 +29,26 @@ public final class BindlessDeferredReleaseQueue {
 
     private final IntArrayList handles = new IntArrayList();
     private final LongArrayList retireAtValues = new LongArrayList();
+    /** The newest frame queued for the worker at the release, or 0; its submission has no value to stamp yet. */
+    private final LongArrayList queuedFrames = new LongArrayList();
 
     /**
      * Detaches {@code glId}'s registration from the table and queues its slot for release once
      * {@code completedValue} reaches {@code retireAtValue}. Unknown names queue nothing.
+     * <p>
+     * The queued frame is noted before the value is read. The other way round, a frame submitted in between would be
+     * covered by neither.
      *
      * @return whether a release was queued
      */
-    public boolean defer(BindlessTextureTable table, int glId, long retireAtValue) {
+    public boolean defer(BindlessTextureTable table, int glId, LongSupplier retireAtValue) {
         int handle = table.detachForDeferredRelease(glId);
         if (handle == BindlessTextureTable.INVALID_HANDLE) {
             return false;
         }
+        this.queuedFrames.add(QueuedFrameHolds.newestOpen());
+        this.retireAtValues.add(retireAtValue.getAsLong());
         this.handles.add(handle);
-        this.retireAtValues.add(retireAtValue);
         return true;
     }
 
@@ -47,12 +57,13 @@ public final class BindlessDeferredReleaseQueue {
      * terms. A handle the table refuses to detach (not a parked slot) queues nothing, so its
      * stamp can never complete a later legitimate detach of the same handle early.
      */
-    void deferParked(BindlessTextureTable table, int parkedHandle, long retireAtValue) {
+    void deferParked(BindlessTextureTable table, int parkedHandle, LongSupplier retireAtValue) {
         if (!table.detachParked(parkedHandle)) {
             return;
         }
+        this.queuedFrames.add(QueuedFrameHolds.newestOpen());
+        this.retireAtValues.add(retireAtValue.getAsLong());
         this.handles.add(parkedHandle);
-        this.retireAtValues.add(retireAtValue);
     }
 
     /**
@@ -61,17 +72,27 @@ public final class BindlessDeferredReleaseQueue {
      * (one currency, issued in frame order), but a scan keeps a late low stamp from stranding
      * behind an early high one if a caller ever stamps out of order.
      *
+     * @param newestValue the newest value handed out; stamps a release whose queued frames are recorded now
      * @return how many slots were freed
      */
-    public int drain(BindlessTextureTable table, long completedValue) {
+    public int drain(BindlessTextureTable table, long completedValue, LongSupplier newestValue) {
         int freed = 0;
         for (int i = this.handles.size() - 1; i >= 0; i--) {
+            long queuedFrame = this.queuedFrames.getLong(i);
+            if (queuedFrame != 0L) {
+                if (!QueuedFrameHolds.recorded(queuedFrame)) {
+                    continue;
+                }
+                this.queuedFrames.set(i, 0L);
+                this.retireAtValues.set(i, newestValue.getAsLong());
+            }
             if (this.retireAtValues.getLong(i) <= completedValue) {
                 if (table.completeDeferredRelease(this.handles.getInt(i))) {
                     freed++;
                 }
                 this.handles.removeInt(i);
                 this.retireAtValues.removeLong(i);
+                this.queuedFrames.removeLong(i);
             }
         }
         return freed;

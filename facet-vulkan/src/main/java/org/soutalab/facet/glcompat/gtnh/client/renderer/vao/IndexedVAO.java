@@ -7,8 +7,6 @@ package org.soutalab.facet.glcompat.gtnh.client.renderer.vao;
  */
 
 
-import static org.soutalab.facet.glcompat.gtnh.client.renderer.vao.IndexBuffer.*;
-
 import org.lwjgl.opengl.GL11;
 
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vbo.IVertexBuffer;
@@ -36,17 +34,17 @@ public class IndexedVAO extends BaseVAO {
 
     @Override
     public void draw() {
-        GL11.glDrawElements(vbo.getDrawMode(), vbo.getVertexCount(), EBO_DATA_TYPE, 0);
+        GL11.glDrawElements(vbo.getDrawMode(), vbo.getVertexCount(), ebo.indexType(), 0);
     }
 
     @Override
     public void draw(int first, int count) {
-        GL11.glDrawElements(vbo.getDrawMode(), count, EBO_DATA_TYPE, first * EBO_DATA_SIZE);
+        GL11.glDrawElements(vbo.getDrawMode(), count, ebo.indexType(), (long) first * ebo.indexSize());
     }
 
     @Override
     public void draw(int drawMode, int first, int count) {
-        GL11.glDrawElements(drawMode, count, EBO_DATA_TYPE, first * EBO_DATA_SIZE);
+        GL11.glDrawElements(drawMode, count, ebo.indexType(), (long) first * ebo.indexSize());
     }
 
     public final IndexBuffer getEBO() {

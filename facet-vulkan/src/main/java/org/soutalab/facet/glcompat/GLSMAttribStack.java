@@ -96,16 +96,34 @@ public final class GLSMAttribStack {
         ShaderManager.getInstance().setCurrentVertexFlags(ctx().clientAttribSavedVertexFlags[slot]);
     }
 
+    /**
+     * The defined glPushAttrib mask bits: the twenty GL_ALL_ATTRIB_BITS
+     * groups (0x000FFFFF) plus GL_MULTISAMPLE_BIT. Bits outside that set
+     * are ignored, not an error: the push proceeds saving exactly the
+     * defined groups the mask names, so -1 (GL_ALL_ATTRIB_BITS) saves
+     * every defined group and mask 0 saves none. Shared with the
+     * capture stack so both routes ignore identically; normalising here
+     * also keeps undefined-bit spellings out of the saved mask, the
+     * StateSet cache key and the capture mask census.
+     */
+    public static int definedPushAttribMask(int mask) {
+        return mask & 0x200FFFFF;
+    }
+
     public static void glPushAttrib(int mask) {
         // Record first, then validate (the #6947 convention): compiling
         // records the push with no error, replay re-enters here and
         // errors against a full stack, and compile-and-execute both
         // records and errors at once. Guarding before recording dropped
         // a refused push from the list while a following pop was
-        // recorded, so replay popped an extra level. The guard still
-        // sits before the debug group and any state mutation, so a
+        // recorded, so replay popped an extra level. The guards still
+        // sit before the debug group and any state mutation, so a
         // refused push is GL_STACK_OVERFLOW with the stack unchanged
         // instead of pushStateLive throwing out of the GL call.
+        // Undefined mask bits are ignored (definedPushAttribMask), so
+        // they neither refuse the push nor reach the saved mask; the
+        // recorded command keeps the caller's mask and replay ignores
+        // the same bits again.
         if (compileOnly(() -> DisplayListManager.recordPushAttrib(mask))) {
             return;
         }
@@ -114,7 +132,7 @@ public final class GLSMAttribStack {
             return;
         }
         GLDebug.pushGroup("pushState");
-        GLStateManager.pushState(mask);
+        GLStateManager.pushState(definedPushAttribMask(mask));
     }
 
     public static void glPopAttrib() {

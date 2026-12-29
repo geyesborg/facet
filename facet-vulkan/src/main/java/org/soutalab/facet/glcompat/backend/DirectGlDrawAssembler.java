@@ -344,6 +344,7 @@ final class DirectGlDrawAssembler {
         attrib.normalized = normalized;
         attrib.stride = stride;
         attrib.offset = pointer;
+        attrib.relativeOffset = 0;
         attrib.integer = false;
         attrib.buffer = this.shell.resourceStore.boundBuffers.get(GL_ARRAY_BUFFER);
         if (previousBuffer != 0 && previousBuffer != attrib.buffer) {
@@ -375,6 +376,7 @@ final class DirectGlDrawAssembler {
         attrib.type = type;
         attrib.normalized = normalized;
         attrib.offset = relativeoffset;
+        attrib.relativeOffset = relativeoffset;
         attrib.integer = false;
     }
 
@@ -408,7 +410,9 @@ final class DirectGlDrawAssembler {
 
     public void getVertexAttribi(int index, int pname, IntBuffer params) {
         DirectGlRecords.Attrib attrib = currentVertexArray().attribs.get(index);
-        int value = 0;
+        // GL_VERTEX_ATTRIB_BINDING's initial answer is the attribute's
+        // own index, including for an attribute with no record yet.
+        int value = pname == 0x82D4 && index >= 0 ? index : 0;
         if (attrib != null) {
             value = switch (pname) {
                 case GL_VERTEX_ATTRIB_ARRAY_ENABLED -> attrib.enabled ? 1 : 0;
@@ -418,6 +422,8 @@ final class DirectGlDrawAssembler {
                 case GL_VERTEX_ATTRIB_ARRAY_TYPE -> attrib.type;
                 case GL_VERTEX_ATTRIB_ARRAY_NORMALIZED -> attrib.normalized ? 1 : 0;
                 case GL_VERTEX_ATTRIB_ARRAY_DIVISOR -> attrib.divisor;
+                case 0x82D4 -> attrib.bindingIndex >= 0 ? attrib.bindingIndex : index;
+                case 0x82D5 -> attrib.relativeOffset; // GL_VERTEX_ATTRIB_RELATIVE_OFFSET
                 default -> 0;
             };
         }

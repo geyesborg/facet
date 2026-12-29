@@ -785,8 +785,15 @@ public final class VulkanGlTexture {
     private int stagingHalf;
     /** Per-half last deferred upload token so wrapping half A only awaits half B from ~seconds ago. */
     private final long[] stagingHalfTokens = new long[2];
-    /** Number of detached async patch batches currently queued/recording on FullFrameRenderThread. */
-    private volatile int pendingAsyncPatchBatches;
+    /**
+     * Number of detached async patch batches currently queued/recording on FullFrameRenderThread.
+     * Raised on the queueing thread and let go on whichever thread runs or drops the batch - the
+     * worker, the abandon sweep, or a submit that arrived after the abandon - so the count is
+     * atomic: a plain volatile increment/decrement pair racing each other loses one of the two
+     * updates and leaves the waiters below spinning on a count nothing will settle.
+     */
+    private final java.util.concurrent.atomic.AtomicInteger pendingAsyncPatchBatches =
+            new java.util.concurrent.atomic.AtomicInteger();
     private boolean stagingCoherent;
     /**
      * The token of this texture's most recent deferred upload submission - the serial of the batch that carried
@@ -3907,8 +3914,7 @@ public final class VulkanGlTexture {
             // slab is not this texture's to free (the VulkanBuffer/VulkanHostBuffer release shape).
             SlabAllocator.SlabAllocation retiredAllocation = imageAllocation;
             imageAllocation = null;
-            retiredAllocation.owner().release(retiredAllocation,
-                    context.facet$slabReleaseValue());
+            context.facet$releaseSlabAfterQueuedFrames(retiredAllocation);
         }
         if (memory != 0L) {
             final long retiredMemory = memory;
@@ -5623,19 +5629,25 @@ public final class VulkanGlTexture {
     }
 
     boolean hasPendingAsyncPatchBatch() {
-        return this.pendingAsyncPatchBatches > 0;
+        return this.pendingAsyncPatchBatches.get() > 0;
     }
 
     void noteAsyncPatchBatchQueued() {
-        this.pendingAsyncPatchBatches++;
+        this.pendingAsyncPatchBatches.incrementAndGet();
     }
 
     void noteAsyncPatchBatchFinished() {
-        this.pendingAsyncPatchBatches = Math.max(0, this.pendingAsyncPatchBatches - 1);
+        int pending;
+        do {
+            pending = this.pendingAsyncPatchBatches.get();
+            if (pending == 0) {
+                return;
+            }
+        } while (!this.pendingAsyncPatchBatches.compareAndSet(pending, pending - 1));
     }
 
     private void awaitPendingAsyncPatchBatches() {
-        while (this.pendingAsyncPatchBatches > 0) {
+        while (this.pendingAsyncPatchBatches.get() > 0) {
             Thread.onSpinWait();
         }
     }
@@ -5817,8 +5829,7 @@ public final class VulkanGlTexture {
             SlabAllocator.SlabAllocation retiredAllocation = stagingAllocation;
             stagingAllocation = null;
             stagingMemory = 0L;
-            retiredAllocation.owner().release(retiredAllocation,
-                    context.facet$slabReleaseValue());
+            context.facet$releaseSlabAfterQueuedFrames(retiredAllocation);
         }
         if (stagingMemory != 0L) {
             VulkanContext.freeMemory(device, stagingMemory);

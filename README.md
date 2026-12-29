@@ -58,7 +58,7 @@ Facet owns the entire rendering pipeline, so the renderer and shader mods in its
   - **Custom skies**: layered sky definitions, including replacement sun and moon textures.
   - **Custom colors**: `color.properties` definitions and colormap palettes: fixed grass/foliage/water colours, per-biome overrides, the `lilypad` fixed colour, each channel's declared colormap PNG, the fixed-name `colormap/{grass,foliage,water}.png` as a channel's default palette when nothing is declared (no `color.properties` needed), and `palette.format=grid` palettes sampled by biome id and world height. The rest of the OptiFine grammar (`particle.*`, `potion.*`, other `colormap/*.png`, `sky`/`fog`) is not honoured; those keys are ignored and warned about once per resource reload.
   - **Better Grass** is not implemented: a pack's `bettergrass.properties` is ignored and warned about once per resource reload, so grass/mycelium/podzol sides stay vanilla.
-  - **Random entities**: per-entity texture variants chosen by pack rules (`skins`/`weights`, `biomes`, `heights`, `baby`, villager professions, custom `name`).
+  - **Random entities**: per-entity texture variants chosen by pack rules (`skins`/`weights`, `biomes`, `heights`, `baby`, villager professions, custom `name`, fleece/collar `colors`).
 - **Demonica**: the OpenGL shader-pack pipeline. Shader packs are interpreted by Facet itself (see [Shader Packs](#shader-packs)).
 - **Celeritas**: the chunk renderer. Terrain is rendered by Facet's own GPU-driven Vulkan pipeline, with zero Celeritas code. The other terrain renderers (Nothirium, Vintagium, Relictium) are refused at startup for the same reason.
 - **Celeritas addons** (Dynamic Lights, Leaf Culling, Extra): these hook into Celeritas through external addon APIs, which Facet removes. Their features are built in instead; dynamic lights are native and on by default.
@@ -113,6 +113,7 @@ Facet supports Iris-format shader packs natively without any addon mod. Pack pro
 - **Direct-GL mods:** Mods that call OpenGL directly are routed through Facet's general-purpose GL-to-Vulkan converter automatically, with no per-mod addons needed.
 - **Incompatible mods:** Because Facet owns the entire rendering pipeline, competing renderer and shader mods cannot coexist with it and are refused at startup:
   - **Other renderer mods:** Celeritas, OptiFine, Vintagium, Relictium, Nothirium (and Naughthirium).
+  - **Other Vulkan renderer mods:** VulkanMod-Next (`vulkanmodnext`) and Vulcanizator (`vulkanmod_legacy`). Each draws through its own Vulkan pipeline, and two Vulkan renderers cannot share one frame, so both are refused at startup; the mechanisms Facet takes from them are built in instead (see [Built Into Facet](#built-into-facet)).
   - **Shader pipeline mods:** Demonica (cannot be used alongside Facet; shader pack support is built in).
   - **Celeritas addons:** Celeritas Dynamic Lights, Celeritas Leaf Culling, Celeritas Extra (external addon hooks are removed; equivalent features are built into Facet).
   - **Entity culling mods:** EntityCulling / Entity Culling (both the tr7zw and meldexun builds). Entity and block-entity occlusion culling is built into Facet (see [Built Into Facet](#built-into-facet)), so both builds are refused at startup.

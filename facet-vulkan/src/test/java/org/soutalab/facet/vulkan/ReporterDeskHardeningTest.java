@@ -150,6 +150,14 @@ class ReporterDeskHardeningTest {
                 "a stopped sequence is recorded, not swallowed");
         assertTrue(catchBody.contains("facet$detachRegistration();"),
                 "the catch detaches the registration: nothing keeps drawing into the half-deleted backend");
+        int finallyBlock = deleteBody.indexOf("} finally {", caught);
+        assertTrue(finallyBlock > caught,
+                "a finally covers the exits that throw before reaching the catch: a scratch free, the settle, an Error");
+        String finallyBody = deleteBody.substring(finallyBlock, finallyBlock + 700);
+        assertTrue(finallyBody.contains("this.frameCoordinator.abandonQueuedFrameHolds();"),
+                "the finally lets the queued-frame holds go on the exits the body did not retire");
+        assertTrue(finallyBody.contains("facet$detachRegistration();"),
+                "the finally detaches the registration even when the abandon itself throws");
 
         int settled = source.indexOf("void facet$deleteSettled() {");
         assertTrue(settled >= 0, "the release sequence is its own method");

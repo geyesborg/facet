@@ -18,7 +18,8 @@ import org.soutalab.facet.vulkan.lane2.RenderStateTable;
  * Contract for the raw/capture blend routes: an invalid factor or equation is refused by
  * GLSM with GL_INVALID_ENUM, and the native raster and Lane 2 table mirrors must not move
  * to the refused value when the call is routed through the raw helpers or the capture
- * dispatch.
+ * dispatch. A negative draw-buffer index on the indexed capture routes likewise
+ * converges on GLSMBlend's GL_INVALID_VALUE instead of vanishing silently.
  */
 final class RawBlendMirrorGuardContractTest {
 
@@ -89,6 +90,21 @@ final class RawBlendMirrorGuardContractTest {
             DirectGlCaptureEntry.blendEquationIndexed(0, GL14.GL_FUNC_ADD, BAD_EQUATION);
             assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError());
             assertBaseline("invalid indexed blend equation must not move native/table mirrors");
+
+            DirectGlCaptureEntry.blendFuncSeparateIndexed(-1, SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ONE, ZERO);
+            assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                    "a negative indexed blend buffer records GL_INVALID_VALUE");
+            assertBaseline("negative indexed blend func must not move native/table mirrors");
+            DirectGlCaptureEntry.blendEquationIndexed(-1, GL14.GL_FUNC_ADD, GL14.GL_FUNC_ADD);
+            assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                    "a negative indexed blend equation buffer records GL_INVALID_VALUE");
+            assertBaseline("negative indexed blend equation must not move native/table mirrors");
+            // Factor/equation validation keeps its precedence over the
+            // buffer check, exactly as on the GLSM seat.
+            DirectGlCaptureEntry.blendFuncSeparateIndexed(-1, BAD_FACTOR, ONE, ONE, ZERO);
+            assertEquals(GL11.GL_INVALID_ENUM, DirectGlExecutor.EXECUTOR.getError(),
+                    "an invalid factor records GL_INVALID_ENUM before the buffer check");
+            assertBaseline("doubly-invalid indexed blend func must not move mirrors");
 
             NativeRasterState.glBlendFunc(0x88F9, ONE_MINUS_SRC_ALPHA);
             assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());

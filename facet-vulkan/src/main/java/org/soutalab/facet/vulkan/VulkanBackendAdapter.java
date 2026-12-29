@@ -2176,51 +2176,81 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     }
 
     public void delete() {
-        if (this.funnel.groupViewportScratch != null) {
-            this.funnel.groupViewportScratch.free();
-            this.funnel.groupViewportScratch = null;
-        }
-        if (this.funnel.groupScissorScratch != null) {
-            this.funnel.groupScissorScratch.free();
-            this.funnel.groupScissorScratch = null;
-        }
-        if (this.fullyDeleted) {
-            // The full teardown already ran to its end once: nothing here is left to release, and running
-            // the settle again would wait on a device its owner may since have deleted. The registration
-            // detach is idempotent, so repeating it is the whole of a second delete (issue #425).
-            facet$detachRegistration();
-            return;
-        }
-        if (this.frameCoordinator.gpuStalled) {
-            // A stalled GPU means the last command buffer may never have been begun and never submitted, so its recorded
-            // references are still live. Destroying the frame target or its framebuffers here is what validation reported as
-            // "in use by VkCommandBuffer": on this path the resources are left for process exit instead.
-            this.frameCoordinator.submissionStatistics.noteStalledTeardownSkips();
-            facet$detachRegistration();
-            return;
-        }
-        // Nothing may be released while a submission is still reading it: the audit reproduced
-        // vkDestroyBuffer/-Pipeline/-DescriptorPool while a command buffer was in use, on the
-        // reload and world-leave paths. Ending the queue's work first is the difference between freeing a resource and
-        // pulling it out from under the GPU.
-        if (!this.frameCoordinator.settleGpu("backend delete")) {
-            // Stalled: releasing the backend here would destroy objects the recorded command buffer still references.
-            facet$detachRegistration();
-            return;
-        }
+        // Whether the body below already let the queued-frame holds go and detached the
+        // registration. The finally at the end covers the exits that throw before reaching
+        // either - a scratch free, the settle itself, or an Error out of the release sequence
+        // (the catch around it takes RuntimeException and LinkageError only): the holds and
+        // the registration are plain Java state, and stranding them on a throw strands every
+        // later retirement in this JVM behind frames that will never be submitted, or leaves
+        // the mixins drawing into a backend that is gone.
+        boolean retiredInBody = false;
         try {
-            facet$deleteSettled();
-        } catch (RuntimeException | LinkageError failure) {
-            // One failing release must not strand the rest or the registration (issue #425): before this
-            // catch, a throw out of the sequence skipped every later release AND the detach, leaving the
-            // current-backend registration pointing at a half-deleted backend the mixins kept drawing
-            // into (the state BH10-07 names). The failure is recorded, the registration is detached so
-            // nothing draws into this backend again, and what the sequence did not reach is left for the
-            // process teardown - the same disposition as the stalled and settle-failed exits above. The
-            // window-owned exit inside the sequence is a return, not a throw, and is unaffected.
-            this.reports.record("teardown: the release sequence stopped early (" + Lane2ImmediateRecorder.describe(failure)
-                    + "); the resources it did not reach are left for the process teardown");
-            facet$detachRegistration();
+            if (this.funnel.groupViewportScratch != null) {
+                this.funnel.groupViewportScratch.free();
+                this.funnel.groupViewportScratch = null;
+            }
+            if (this.funnel.groupScissorScratch != null) {
+                this.funnel.groupScissorScratch.free();
+                this.funnel.groupScissorScratch = null;
+            }
+            if (this.fullyDeleted) {
+                // The full teardown already ran to its end once: nothing here is left to release, and running
+                // the settle again would wait on a device its owner may since have deleted. The registration
+                // detach is idempotent, so repeating it is the whole of a second delete (issue #425).
+                facet$detachRegistration();
+                retiredInBody = true;
+                return;
+            }
+            if (this.frameCoordinator.gpuStalled) {
+                // A stalled GPU means the last command buffer may never have been begun and never submitted, so its recorded
+                // references are still live. Destroying the frame target or its framebuffers here is what validation reported as
+                // "in use by VkCommandBuffer": on this path the resources are left for process exit instead.
+                this.frameCoordinator.submissionStatistics.noteStalledTeardownSkips();
+                // The queued-frame holds are plain Java state, not GPU resources, and are let go
+                // all the same by the finally below.
+                return;
+            }
+            // Nothing may be released while a submission is still reading it: the audit reproduced
+            // vkDestroyBuffer/-Pipeline/-DescriptorPool while a command buffer was in use, on the
+            // reload and world-leave paths. Ending the queue's work first is the difference between freeing a resource and
+            // pulling it out from under the GPU.
+            if (!this.frameCoordinator.settleGpu("backend delete")) {
+                // Stalled: releasing the backend here would destroy objects the recorded command buffer still references.
+                // The queued-frame holds are let go by the finally below, as on the stalled exit
+                // above; they are Java state, and a successor backend in this JVM retires
+                // through the same registry.
+                return;
+            }
+            try {
+                facet$deleteSettled();
+            } catch (RuntimeException | LinkageError failure) {
+                // One failing release must not strand the rest or the registration (issue #425): before this
+                // catch, a throw out of the sequence skipped every later release AND the detach, leaving the
+                // current-backend registration pointing at a half-deleted backend the mixins kept drawing
+                // into (the state BH10-07 names). The failure is recorded, the registration is detached by the
+                // finally below so nothing draws into this backend again, and what the sequence did not reach
+                // is left for the process teardown - the same disposition as the stalled and settle-failed
+                // exits above. The window-owned exit inside the sequence is a return, not a throw, and is
+                // unaffected.
+                this.reports.record("teardown: the release sequence stopped early (" + Lane2ImmediateRecorder.describe(failure)
+                        + "); the resources it did not reach are left for the process teardown");
+                // If the sequence stopped before destroyCommandResources, the queued-frame holds are still
+                // open; the finally lets them go.
+                return;
+            }
+            // The sequence ran to its end, or took the window-owned exit inside it: the full path
+            // closed the holds in destroyCommandResources and detached the registration itself,
+            // and the window-owned exit deliberately keeps both - that instance stays alive as
+            // the window backend.
+            retiredInBody = true;
+        } finally {
+            if (!retiredInBody) {
+                try {
+                    this.frameCoordinator.abandonQueuedFrameHolds();
+                } finally {
+                    facet$detachRegistration();
+                }
+            }
         }
     }
 

@@ -8,27 +8,29 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.soutalab.facet.impl.extensions.SpriteExtension;
+import org.soutalab.facet.impl.render.terrain.sprite.SpriteActivityWindow;
 
 @Mixin(TextureAtlasSprite.class)
 public abstract class TextureAtlasSpriteMixin implements SpriteExtension {
-    private boolean celeritas$isActive = false;
+    /**
+     * The activity deadline this sprite's last mark stamped (#3366 slice 1):
+     * active while the animation pass counter has not passed it, instead of
+     * a consume-once flag the first catch-up tick cleared.
+     */
+    @Unique
+    private int facet$activityDeadline = SpriteActivityWindow.expiredDeadline();
 
     @Unique
     private int facet$animGeneration = 0;
 
     @Override
     public void celeritas$markActive() {
-        this.celeritas$isActive = true;
+        this.facet$activityDeadline = SpriteActivityWindow.stamp();
     }
 
     @Override
     public boolean celeritas$shouldUpdate() {
-        if (this.celeritas$isActive) {
-            this.celeritas$isActive = false;
-            return true;
-        } else {
-            return false;
-        }
+        return SpriteActivityWindow.isActive(this.facet$activityDeadline);
     }
 
     @Override
@@ -43,7 +45,7 @@ public abstract class TextureAtlasSpriteMixin implements SpriteExtension {
 
     @ModifyReturnValue(method = { "getMinU", "getInterpolatedU" }, at = @At("RETURN"))
     private float markActiveWhenGettingCoords(float original) {
-        this.celeritas$isActive = true;
+        this.facet$activityDeadline = SpriteActivityWindow.stamp();
         return original;
     }
 }

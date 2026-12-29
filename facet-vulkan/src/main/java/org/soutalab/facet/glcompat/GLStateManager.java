@@ -2304,10 +2304,20 @@ public class GLStateManager {
     }
 
     public static void glTexParameterIiv(int target, int pname, int[] params) {
+        // Same enum refusal as every other spelling: this array route used
+        // to reach the executor unguarded and record the undefined value.
+        if (params.length > 0 && !validTexParameterEnum(pname, params[0])) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         EXECUTOR.texParameterIiv(target, pname, IntBuffer.wrap(params));
     }
 
     public static void glTexParameterIuiv(int target, int pname, int[] params) {
+        if (params.length > 0 && !validTexParameterEnum(pname, params[0])) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         EXECUTOR.texParameterIuiv(target, pname, IntBuffer.wrap(params));
     }
 
@@ -2471,25 +2481,37 @@ public class GLStateManager {
 
     public static void glTextureParameteriv(int texture, int pname, int[] params) {
         // Refuse an undefined enum before the clamp remap touches the caller's array.
-        if (params.length > 0 && !validTexParameterEnum(pname, params[0])) return;
+        if (params.length > 0 && !validTexParameterEnum(pname, params[0])) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         final IntBuffer buf = IntBuffer.wrap(params);
         remapTexClampBuffer(pname, buf);
         EXECUTOR.textureParameteriv(texture, dsaTargetOf(texture), pname, buf);
     }
 
     public static void glTextureParameterfv(int texture, int pname, float[] params) {
-        if (params.length > 0 && !validTexParameterEnum(pname, Math.round(params[0]))) return;
+        if (params.length > 0 && !validTexParameterEnum(pname, Math.round(params[0]))) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         if (params.length > 0) params[0] = remapTexClamp(pname, params[0]);
         EXECUTOR.textureParameterfv(texture, dsaTargetOf(texture), pname, FloatBuffer.wrap(params));
     }
 
     public static void glTextureParameterIiv(int texture, int pname, int[] params) {
-        if (params.length > 0 && !validTexParameterEnum(pname, params[0])) return;
+        if (params.length > 0 && !validTexParameterEnum(pname, params[0])) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         EXECUTOR.textureParameterIiv(texture, dsaTargetOf(texture), pname, IntBuffer.wrap(params));
     }
 
     public static void glTextureParameterIuiv(int texture, int pname, int[] params) {
-        if (params.length > 0 && !validTexParameterEnum(pname, params[0])) return;
+        if (params.length > 0 && !validTexParameterEnum(pname, params[0])) {
+            EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+            return;
+        }
         EXECUTOR.textureParameterIuiv(texture, dsaTargetOf(texture), pname, IntBuffer.wrap(params));
     }
 
@@ -3349,9 +3371,9 @@ public class GLStateManager {
     public static void glRenderbufferStorage(int target, int internalformat, int width, int height) { EXECUTOR.renderbufferStorage(target, internalformat, width, height); }
     public static void glRenderbufferStorageMultisample(int target, int samples, int internalformat, int width, int height) { EXECUTOR.renderbufferStorageMultisample(target, samples, internalformat, width, height); }
     public static void glUniformBlockBinding(int program, int blockIndex, int binding) { EXECUTOR.uniformBlockBinding(program, blockIndex, binding); }
-    public static void glVertexAttribBinding(int attribindex, int bindingindex) { EXECUTOR.vertexAttribBinding(attribindex, bindingindex); }
-    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) { EXECUTOR.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset); }
-    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) { EXECUTOR.vertexAttribIFormat(attribindex, size, type, relativeoffset); }
+    public static void glVertexAttribBinding(int attribindex, int bindingindex) { org.soutalab.facet.vulkan.GlsmClientArrayState.current().noteVertexAttribBinding(attribindex, bindingindex); EXECUTOR.vertexAttribBinding(attribindex, bindingindex); }
+    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) { org.soutalab.facet.vulkan.GlsmClientArrayState.current().noteVertexAttribRelativeOffset(attribindex, relativeoffset); EXECUTOR.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset); }
+    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) { org.soutalab.facet.vulkan.GlsmClientArrayState.current().noteVertexAttribRelativeOffset(attribindex, relativeoffset); EXECUTOR.vertexAttribIFormat(attribindex, size, type, relativeoffset); }
 
     // ---- delegations to ExitStateCapture ----
     public static boolean beginExitTextureFilter(boolean nearest) { return ExitStateCapture.anyOpen() && ctx().exitCapture.beginTextureFilter(nearest); }

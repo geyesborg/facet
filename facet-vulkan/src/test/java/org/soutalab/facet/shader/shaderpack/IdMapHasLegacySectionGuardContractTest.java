@@ -1,7 +1,10 @@
 package org.soutalab.facet.shader.shaderpack;
 
+import java.util.regex.Pattern;
+
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -47,5 +50,70 @@ class IdMapHasLegacySectionGuardContractTest {
         assertFalse(IdMap.hasLegacySection("#else MC_VERSION 10800\n"));
         // Legacy number on a different line than the directive.
         assertFalse(IdMap.hasLegacySection("#if MC_VERSION >=\n10800\n"));
+    }
+
+    /**
+     * A non-spacing mark (U+0301) glued to a letter or digit joins it for
+     * the regex {@code \b}: the hand scan once used the ASCII word set
+     * alone, so both spellings below read as legacy where the pattern this
+     * replaced said no. These two assertions fail on that scan.
+     */
+    @Test
+    void aCombiningMarkGluedToTheGateIsNotLegacy() {
+        assertFalse(IdMap.hasLegacySection("#if MC_VERSION\u0301 10800\n"));
+        assertFalse(IdMap.hasLegacySection("#if MC_VERSION 10800\u0301\n"));
+        assertFalse(IdMap.hasLegacySection("#if\u0301 MC_VERSION 10800\n"));
+        assertFalse(IdMap.hasLegacySection("#if x\u0301MC_VERSION 10800\n"));
+        assertFalse(IdMap.hasLegacySection("#if MC_VERSION x\u030110800\n"));
+    }
+
+    /**
+     * Equality corpus against the pattern the hand scan replaced, over the
+     * neighbours where a boundary is easy to get wrong: non-spacing marks
+     * in every position (on a letter, a digit, an underscore, a space and
+     * the start of the text), spacing and enclosing marks (which do not
+     * join), and non-ASCII letters that are not word characters for the
+     * ASCII {@code \b} (Kelvin sign U+212A, dotted capital I U+0130, a
+     * precomposed accented letter).
+     */
+    @Test
+    void equalityWithTheReplacedRegexOverBoundaryNeighbours() {
+        Pattern legacy = Pattern.compile(
+                "(?m)^\\s*#\\s*(?:if|elif|ifdef|ifndef)\\b[^\\n]*\\bMC_VERSION\\b"
+                        + "[^\\n]*\\b1(?:0[89]|1[0-2])\\d{2}\\b");
+        String[] corpus = {
+                "#if MC_VERSION 10800\n",
+                "#if MC_VERSION\u0301 10800\n",
+                "#if MC_VERSION 10800\u0301\n",
+                "#if MC_VERSION 10800\u0301\u0301\n",
+                "#if\u0301 MC_VERSION 10800\n",
+                "#ifdef\u0301 MC_VERSION 10800\n",
+                "#if x\u0301MC_VERSION 10800\n",
+                "#if 9\u0301MC_VERSION 10800\n",
+                "#if \u00e9\u0301MC_VERSION 10800\n",
+                "#if _\u0301MC_VERSION 10800\n",
+                "#if \u0301MC_VERSION 10800\n",
+                "#if MC_VERSION x\u030110800\n",
+                "#if MC_VERSION _\u030110800\n",
+                "#if MC_VERSION \u030110800\n",
+                "#if MC_VERSION\u093e 10800\n",
+                "#if MC_VERSION 10800\u20dd\n",
+                "#if \u212aMC_VERSION 10800\n",
+                "#if MC_VERSION\u212a 10800\n",
+                "#if MC_VERSION 10800\u212a\n",
+                "#if \u0130MC_VERSION 10800\n",
+                "#if MC_VERSION\u0130 10800\n",
+                "#if MC_VERSION 10800\u0130\n",
+                "#if \u00e9MC_VERSION 10800\n",
+                "#if MC_VERSION\u00e9 10800\n",
+                " \u0301#if MC_VERSION 10800\n",
+                "#\u0301if MC_VERSION 10800\n",
+                "#if MC_VERSION >= 11300\n#elif MC_VERSION\u0301 >= 10800\n",
+                "#if MC_VERSION >= 11300\n#elif MC_VERSION >= 10800\n",
+        };
+        for (int i = 0; i < corpus.length; i++) {
+            assertEquals(legacy.matcher(corpus[i]).find(), IdMap.hasLegacySection(corpus[i]),
+                    "corpus entry " + i);
+        }
     }
 }

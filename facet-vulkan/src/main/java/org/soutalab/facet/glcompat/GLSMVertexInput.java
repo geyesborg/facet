@@ -478,20 +478,95 @@ public final class GLSMVertexInput {
                 vaobj, bindingindex, divisor);
     }
 
-    /** GL_ELEMENT_ARRAY_BUFFER_BINDING reads the named VAO's EBO; other pnames answer 0. */
+    /**
+     * Whether {@code pname} is one the DSA vertex-array getters define,
+     * recording {@code GL_INVALID_ENUM} when it is not. The getters used
+     * to answer 0 with {@code GL_NO_ERROR} for an undefined pname (and,
+     * on the indexed spellings, for an index outside the tracked
+     * locations), overwriting the caller's buffer, so a refused query
+     * was indistinguishable from a real zero answer. Defined-but-
+     * untracked pnames stay accepted with their historical 0 answer;
+     * only undefined pnames refuse. Validation order matches the
+     * sibling seats: an out-of-range index records
+     * {@code GL_INVALID_VALUE} first (as the enable spellings do), then
+     * vaobj 0 records {@code GL_INVALID_OPERATION}, then the pname is
+     * checked. Getters are immediate queries, so a refusal errors at
+     * once in every display-list record mode, writes nothing, and
+     * moves no binding, attribute, element buffer or generation.
+     */
+    private static boolean refuseUndefinedVertexArrayPname(String verb, int pname, boolean defined) {
+        if (defined) return false;
+        warnOnce("dsa-vao-query-pname",
+                verb + " pname 0x{} is not a vertex-array query pname; ignoring",
+                Integer.toHexString(pname));
+        EXECUTOR.recordError(GL11.GL_INVALID_ENUM);
+        return true;
+    }
+
+    /** GL_ELEMENT_ARRAY_BUFFER_BINDING reads the named VAO's EBO; it is the only defined pname. */
     public static void glGetVertexArrayiv(int vaobj, int pname, long params) {
-        // GL_ELEMENT_ARRAY_BUFFER_BINDING
-        readVertexArrayInt(vaobj, params, () -> pname == 0x8895 ? ctx().vaos.boundEBO : 0);
-    }
-
-    /** GL_VERTEX_ATTRIB_ARRAY_ENABLED reads the named VAO's attrib state; other pnames answer 0. */
-    public static void glGetVertexArrayIndexediv(int vaobj, int index, int pname, long params) {
-        // GL_VERTEX_ATTRIB_ARRAY_ENABLED
-        readVertexArrayInt(vaobj, params, () -> pname == 0x8622 && ctx().vaos.isAttribEnabled(index) ? 1 : 0);
-    }
-
-    public static void glGetVertexArrayIndexed64iv(int vaobj, int index, int pname, long params) {
         if (refuseZeroVaobj(vaobj)) return;
+        // GL_ELEMENT_ARRAY_BUFFER_BINDING
+        if (refuseUndefinedVertexArrayPname("glGetVertexArrayiv", pname, pname == 0x8895)) return;
+        readVertexArrayInt(vaobj, params, () -> ctx().vaos.boundEBO);
+    }
+
+    /**
+     * GL_VERTEX_ATTRIB_ARRAY_ENABLED and GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING
+     * read the named VAO's attrib state (the buffer the attribute's pointer
+     * was set against, as the capture and executor query seats answer it),
+     * GL_VERTEX_ATTRIB_BINDING / GL_VERTEX_ATTRIB_RELATIVE_OFFSET read the
+     * binding-model record the format/binding setters keep, and the other
+     * defined attrib/binding pnames answer their historical 0.
+     * GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING was missing from the defined
+     * set, so a defined query recorded GL_INVALID_ENUM and wrote nothing.
+     */
+    public static void glGetVertexArrayIndexediv(int vaobj, int index, int pname, long params) {
+        if (refuseAttribArrayIndex(index, "glGetVertexArrayIndexediv")) return;
+        if (refuseZeroVaobj(vaobj)) return;
+        if (refuseUndefinedVertexArrayPname("glGetVertexArrayIndexediv", pname, switch (pname) {
+            // GL_VERTEX_ATTRIB_ARRAY_ENABLED/SIZE/STRIDE/TYPE/NORMALIZED/
+            // INTEGER/DIVISOR/LONG/BUFFER_BINDING,
+            // GL_VERTEX_ATTRIB_RELATIVE_OFFSET, GL_VERTEX_ATTRIB_BINDING,
+            // GL_VERTEX_BINDING_BUFFER/DIVISOR/STRIDE
+            case 0x8622, 0x8623, 0x8624, 0x8625, 0x886A, 0x88FD, 0x88FE, 0x874E, 0x889F,
+                 0x82D5, 0x82D4, 0x8F4F, 0x82D6, 0x82D7 -> true;
+            default -> false;
+        })) return;
+        readVertexArrayInt(vaobj, params, () -> switch (pname) {
+            case 0x8622 -> ctx().vaos.isAttribEnabled(index) ? 1 : 0; // GL_VERTEX_ATTRIB_ARRAY_ENABLED
+            case 0x889F -> attribArrayBufferBinding(index); // GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING
+            case 0x82D4 -> vertexAttribBindingAnswer(index); // GL_VERTEX_ATTRIB_BINDING
+            case 0x82D5 -> vertexAttribRelativeOffsetAnswer(index); // GL_VERTEX_ATTRIB_RELATIVE_OFFSET
+            default -> 0;
+        });
+    }
+
+    /** The named (currently seated) VAO's buffer for {@code index}, or 0 for a client array. */
+    private static int attribArrayBufferBinding(int index) {
+        if (!ctx().vaos.isInitialized()) return 0;
+        VAOManager.Attrib attrib = ctx().vaos.attrib(index);
+        return attrib == null ? 0 : attrib.vboId;
+    }
+
+    /** GL's initial binding for an attribute is its own index until a binding setter moves it. */
+    private static int vertexAttribBindingAnswer(int index) {
+        int binding = org.soutalab.facet.vulkan.GlsmClientArrayState.current()
+                .boundAttribs()[index].bindingIndex;
+        return binding >= 0 ? binding : index;
+    }
+
+    private static int vertexAttribRelativeOffsetAnswer(int index) {
+        return org.soutalab.facet.vulkan.GlsmClientArrayState.current()
+                .boundAttribs()[index].relativeOffset;
+    }
+
+    /** GL_VERTEX_BINDING_OFFSET is the only defined pname; it answers its historical 0. */
+    public static void glGetVertexArrayIndexed64iv(int vaobj, int index, int pname, long params) {
+        if (refuseAttribArrayIndex(index, "glGetVertexArrayIndexed64iv")) return;
+        if (refuseZeroVaobj(vaobj)) return;
+        // GL_VERTEX_BINDING_OFFSET
+        if (refuseUndefinedVertexArrayPname("glGetVertexArrayIndexed64iv", pname, pname == 0x82D8)) return;
         rejectExitCapture();
         if (params != 0L) org.lwjgl.system.MemoryUtil.memPutLong(params, 0L);
     }
@@ -562,10 +637,10 @@ public final class GLSMVertexInput {
     public static void glVertexArrayAttribBinding(int vaobj, int attribindex, int bindingindex) { withVertexArray(vaobj, () -> glVertexAttribBinding(attribindex, bindingindex)); }
     public static void glVertexArrayAttribIFormat(int vaobj, int attribindex, int size, int type, int relativeoffset) { withVertexArray(vaobj, () -> glVertexAttribIFormat(attribindex, size, type, relativeoffset)); }
     public static void glVertexArrayVertexBuffer(int vaobj, int bindingindex, int buffer, long offset, int stride) { withVertexArray(vaobj, () -> glBindVertexBuffer(bindingindex, buffer, offset, stride)); }
-    public static void glVertexAttribBinding(int attribindex, int bindingindex) { rejectExitCapture(); EXECUTOR.vertexAttribBinding(attribindex, bindingindex); }
+    public static void glVertexAttribBinding(int attribindex, int bindingindex) { rejectExitCapture(); org.soutalab.facet.vulkan.GlsmClientArrayState.current().noteVertexAttribBinding(attribindex, bindingindex); EXECUTOR.vertexAttribBinding(attribindex, bindingindex); }
     public static void glVertexAttribDivisorARB(int index, int divisor) { glVertexAttribDivisor(index, divisor); }
-    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) { rejectExitCapture(); EXECUTOR.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset); }
-    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) { rejectExitCapture(); EXECUTOR.vertexAttribIFormat(attribindex, size, type, relativeoffset); }
+    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) { rejectExitCapture(); org.soutalab.facet.vulkan.GlsmClientArrayState.current().noteVertexAttribRelativeOffset(attribindex, relativeoffset); EXECUTOR.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset); }
+    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) { rejectExitCapture(); org.soutalab.facet.vulkan.GlsmClientArrayState.current().noteVertexAttribRelativeOffset(attribindex, relativeoffset); EXECUTOR.vertexAttribIFormat(attribindex, size, type, relativeoffset); }
     public static void glVertexAttribIPointer(int index, int size, int type, int stride, IntBuffer pointer) { glVertexAttribIPointer(index, size, type, stride, MemoryUtilities.memByteBuffer(pointer)); }
     public static void glVertexAttribIPointer(int index, int size, int type, int stride, ShortBuffer pointer) { glVertexAttribIPointer(index, size, type, stride, MemoryUtilities.memByteBuffer(pointer)); }
     public static void glVertexAttribPointer(int index, int size, boolean normalized, int stride, FloatBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, GL11.GL_FLOAT, normalized, stride, pointer); }
