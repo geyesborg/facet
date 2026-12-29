@@ -4184,6 +4184,7 @@ public void setLastFrameReachedQueue(boolean reached) {
                 this.frameId, slot, executor != null ? executor : this::executeDeferredPacket,
                 packetFlip);
         this.activeDeferredPacket.hold = QueuedFrameHolds.open();
+        this.activeDeferredPacket.droppedHandler = this::retireUndrawnGroupsOfPacket;
         this.deferredFrameActive = true;
     }
 
@@ -4200,6 +4201,7 @@ public void setLastFrameReachedQueue(boolean reached) {
         op.patchBatch = batch;
         packet.addOp(op);
         packet.hold = QueuedFrameHolds.open();
+        packet.droppedHandler = this::retireUndrawnGroupsOfPacket;
         texture.noteAsyncPatchBatchQueued();
         this.fullFrameRenderThread.submit(packet);
     }
@@ -4276,15 +4278,29 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (groups == null) {
             return;
         }
-        for (int i = 0; i < groups.size(); i++) {
-            ImmediateGroup group = groups.get(i);
-            // A submitted group already has its sequence.
-            if (group.retireSequence == 0L && !this.recordedImmediateGroups.contains(group)
-                    && !this.retiredImmediateGroups.contains(group)) {
-                // The open recording may name the mesh already, so it waits for the next submission.
-                group.retireSequence = this.scheduler.submitSequence() + 1L;
-                this.retiredImmediateGroups.add(group);
+        // A dropped packet is retired from whichever thread dropped it - the worker, the
+        // abandon sweep, or a submit that arrived after the abandon - while the worker may be
+        // retiring its own packet's groups in the executor's finally. The check-and-add is
+        // one step under the retired list's lock so the two cannot both claim a group or
+        // corrupt the list; the other users of these lists run on the recording thread alone.
+        synchronized (this.retiredImmediateGroups) {
+            for (int i = 0; i < groups.size(); i++) {
+                ImmediateGroup group = groups.get(i);
+                // A submitted group already has its sequence.
+                if (group.retireSequence == 0L && !this.recordedImmediateGroups.contains(group)
+                        && !this.retiredImmediateGroups.contains(group)) {
+                    // The open recording may name the mesh already, so it waits for the next submission.
+                    group.retireSequence = this.scheduler.submitSequence() + 1L;
+                    this.retiredImmediateGroups.add(group);
+                }
             }
+        }
+    }
+
+    /** The dropped-packet form of {@link #retireUndrawnGroups}: every op's groups, as the executor's finally does. */
+    private void retireUndrawnGroupsOfPacket(FullFrameRenderThread.DeferredFramePacket packet) {
+        for (int i = 0; i < packet.ops.size(); i++) {
+            retireUndrawnGroups(packet.ops.get(i));
         }
     }
 
@@ -4530,16 +4546,26 @@ public void setLastFrameReachedQueue(boolean reached) {
      * {@link #destroyCommandResources()}, which closes the render thread and the recorded holds in full.
      */
     void abandonQueuedFrameHolds() {
-        if (this.activeDeferredPacket != null) {
-            QueuedFrameHolds.close(this.activeDeferredPacket.hold);
-            this.activeDeferredPacket.hold = 0L;
-            this.activeDeferredPacket = null;
-        }
+        FullFrameRenderThread.DeferredFramePacket active = this.activeDeferredPacket;
+        this.activeDeferredPacket = null;
         // No deferred frame is being recorded any more: the exits that run this leave the
         // coordinator for good, and a later reader must not plan around a packet that was let go.
         this.deferredFrameActive = false;
-        this.fullFrameRenderThread.closeAbandoningQueued();
-        this.recordedHolds.closeAll();
+        try {
+            if (active != null) {
+                // The same disposal a dropped queued packet gets - patch batches settled, groups
+                // retired, hold let go - not the hold alone.
+                FullFrameRenderThread.disposeDroppedPacket(active);
+            }
+        } finally {
+            try {
+                this.fullFrameRenderThread.closeAbandoningQueued();
+            } finally {
+                // Terminal even when the disposal or the sweep throws: a hold handed over after
+                // this must be let go on the spot, not registered with a dead instance.
+                this.recordedHolds.closeAll();
+            }
+        }
     }
 
     void destroyCommandResources() {
