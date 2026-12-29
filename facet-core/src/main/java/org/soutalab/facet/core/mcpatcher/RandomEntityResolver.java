@@ -34,6 +34,25 @@ public final class RandomEntityResolver {
             String origBiome,
             boolean baby,
             Integer profession,
+            String name,
+            Integer color) {
+        int seed = RandomEntitySeed.fromEntityId(entityId);
+        return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, baby,
+                profession, name, color);
+    }
+
+    /** No-colour shorthand; {@code colors.N} entries never match through it. */
+    public static String resolve(
+            long entityId,
+            String baseTexture,
+            List<String> variants,
+            MobRuleList rules,
+            int origX,
+            int origY,
+            int origZ,
+            String origBiome,
+            boolean baby,
+            Integer profession,
             String name) {
         int seed = RandomEntitySeed.fromEntityId(entityId);
         return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, baby,
@@ -111,8 +130,28 @@ public final class RandomEntityResolver {
      * none; callers must re-resolve (and drop any cached answer) if it
      * changes. {@code name} is the entity's live custom name, or
      * {@code null} when it has none; callers must re-resolve if it
-     * changes (a rename).</p>
+     * changes (a rename). {@code color} is the entity's live fleece/collar
+     * dye id, or {@code null} when it has none; callers must re-resolve
+     * if it changes (a re-dye).</p>
      */
+    public static String resolveWithSeed(
+            int seed,
+            String baseTexture,
+            List<String> variants,
+            MobRuleList rules,
+            int origX,
+            int origY,
+            int origZ,
+            String origBiome,
+            boolean baby,
+            Integer profession,
+            String name,
+            Integer color) {
+        return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, baby,
+                profession, name, true, color, true);
+    }
+
+    /** No-colour shorthand; {@code colors.N} entries never match through it. */
     public static String resolveWithSeed(
             int seed,
             String baseTexture,
@@ -126,7 +165,7 @@ public final class RandomEntityResolver {
             Integer profession,
             String name) {
         return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, baby,
-                profession, name, true);
+                profession, name, true, null, false);
     }
 
     /** No-name shorthand; {@code name.N} entries never match through it. */
@@ -142,7 +181,7 @@ public final class RandomEntityResolver {
             boolean baby,
             Integer profession) {
         return resolveWithSeed(seed, baseTexture, variants, rules, origX, origY, origZ, origBiome, baby,
-                profession, null, false);
+                profession, null, false, null, false);
     }
 
     private static String resolveWithSeed(
@@ -157,7 +196,9 @@ public final class RandomEntityResolver {
             boolean baby,
             Integer profession,
             String name,
-            boolean nameKnown) {
+            boolean nameKnown,
+            Integer color,
+            boolean colorKnown) {
         if (variants == null || variants.isEmpty()) {
             return baseTexture;
         }
@@ -166,9 +207,14 @@ public final class RandomEntityResolver {
             return variants.get(index);
         }
         for (MobRuleList.Entry entry : rules.entries()) {
-            if (!(nameKnown
-                    ? entry.matches(origBiome, origY, baby, profession, name)
-                    : entry.matches(origBiome, origY, baby, profession))) {
+            // Colour-unknown is not colourless: the no-colour shorthand
+            // refuses colors.N entries instead of matching them
+            // against a null colour, as no-name does for name.N.
+            if (!(colorKnown
+                    ? entry.matches(origBiome, origY, baby, profession, name, color)
+                    : nameKnown
+                            ? entry.matches(origBiome, origY, baby, profession, name)
+                            : entry.matches(origBiome, origY, baby, profession))) {
                 continue;
             }
             int skinNumber = pickSkin(seed, entry, variants.size());
