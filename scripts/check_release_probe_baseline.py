@@ -3,7 +3,7 @@
 
 The diag source set / diag jar migration (#2525) moves probe code out of the
 release jar family by family. This scan is the contract each move is measured
-against: it lists the top-level *Probe* classes in a built release jar and
+against: it lists the *Probe* classes in a built release jar and
 compares them with the checked-in baseline allowlist
 (scripts/release_probe_baseline.txt).
 
@@ -14,10 +14,16 @@ Both directions fail:
   and the shrink must be recorded in the same change that moves a family out,
   not left as a silent allowance for the class to come back.
 
-Inner and anonymous classes (Foo$Bar, Foo$1) fold to their top-level class,
-so a baselined probe needs one line and moving a probe out cannot leave an
-inner class behind unnoticed. The match is the case-sensitive substring
-"Probe" in the simple class name, the *Probe* glob as written in the ruling.
+Every $-separated segment of the class name is matched, not only the
+top-level class: a nested probe inside a non-probe outer class
+(Outer$FooProbe) is probe code shipping in release exactly as a top-level
+FooProbe is, and folding to the outer class first would hide it. Classes
+nested inside a probe class (FooProbe$Bar, FooProbe$1, Outer$FooProbe$1)
+fold to the outermost probe-bearing segment, so a baselined probe needs
+one line - Outer$FooProbe for the nested form - and moving a probe out
+cannot leave an inner class behind unnoticed. The match is the
+case-sensitive substring "Probe" in a class-name segment, the *Probe*
+glob as written in the ruling; a package segment never matches.
 
 Usage: check_release_probe_baseline.py <release.jar> [--baseline <file>]
 Exit 0 when the jar matches the baseline exactly, 1 otherwise.
@@ -31,17 +37,25 @@ import zipfile
 DEFAULT_BASELINE = Path(__file__).resolve().parent / "release_probe_baseline.txt"
 
 
-def top_level_probe_classes(entry_names):
-    """Top-level fully-qualified names of *Probe* classes among jar entries."""
+def probe_classes(entry_names):
+    """Fully-qualified names of *Probe* classes among jar entries.
+
+    Each name is truncated at its outermost probe-bearing $-segment:
+    FooProbe$Bar and Outer$FooProbe$1 report as FooProbe and
+    Outer$FooProbe respectively.
+    """
     probes = set()
     for name in entry_names:
         if not name.endswith(".class") or name.endswith("/"):
             continue
         class_name = name[: -len(".class")].replace("/", ".")
-        top_level = class_name.split("$", 1)[0]
-        simple = top_level.rsplit(".", 1)[-1]
-        if "Probe" in simple:
-            probes.add(top_level)
+        package, _, simple = class_name.rpartition(".")
+        segments = simple.split("$")
+        for index, segment in enumerate(segments):
+            if "Probe" in segment:
+                kept = "$".join(segments[: index + 1])
+                probes.add(f"{package}.{kept}" if package else kept)
+                break
     return probes
 
 
@@ -67,7 +81,7 @@ def scan_errors(entry_names, baseline_entries):
     if not any(name.endswith(".class") for name in entry_names):
         errors.append("jar contains no .class entries; refusing to pass an empty or wrong artifact")
         return errors
-    found = top_level_probe_classes(entry_names)
+    found = probe_classes(entry_names)
     baseline = set(baseline_entries)
     for name in sorted(found - baseline):
         errors.append(f"probe class in release jar but not in baseline: {name}")
