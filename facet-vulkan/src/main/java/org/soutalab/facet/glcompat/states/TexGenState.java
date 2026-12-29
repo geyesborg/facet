@@ -18,7 +18,13 @@ import org.lwjgl.opengl.GL13;
  * Per-texture-unit storage for texgen mode and plane coefficients. Based on Mesa's texgen.c storage model.
  */
 public class TexGenState {
-    private int modeS, modeT, modeR, modeQ;
+    // GL's initial GL_TEXTURE_GEN_MODE is GL_EYE_LINEAR for every coordinate, as the
+    // planes below already carry their GL initial values and the NativeTexGen mirror
+    // already defaults. Zero is not a defined mode - setMode refuses it - so a fresh
+    // state answered 0 to glGetTexGen and an enable-only draw encoded no generation
+    // on the FFP path while the native mirror generated eye-linear.
+    private int modeS = GL11.GL_EYE_LINEAR, modeT = GL11.GL_EYE_LINEAR,
+            modeR = GL11.GL_EYE_LINEAR, modeQ = GL11.GL_EYE_LINEAR;
 
     private final float[] objectPlaneS = {1, 0, 0, 0};
     private final float[] objectPlaneT = {0, 1, 0, 0};

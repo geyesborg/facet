@@ -47,7 +47,24 @@ class TexGenStateModeContractTest {
     @Test
     void unknownCoordReportsNotRecorded() {
         TexGenState state = new TexGenState();
-        assertFalse(state.setMode(GL11.GL_TEXTURE_GEN_MODE, GL11.GL_EYE_LINEAR));
-        assertEquals(0, state.getMode(GL11.GL_S));
+        assertFalse(state.setMode(GL11.GL_TEXTURE_GEN_MODE, GL11.GL_OBJECT_LINEAR));
+        assertEquals(GL11.GL_EYE_LINEAR, state.getMode(GL11.GL_S));
+    }
+
+    @Test
+    void freshStateCarriesTheGlInitialMode() {
+        // GL's initial GL_TEXTURE_GEN_MODE is GL_EYE_LINEAR for S/T/R/Q; 0 is
+        // not a defined mode and setMode itself refuses it, so a fresh state
+        // must not answer it to glGetTexGen or encode no generation for an
+        // enable-only draw.
+        TexGenState state = new TexGenState();
+        for (int coord : new int[] {GL11.GL_S, GL11.GL_T, GL11.GL_R, GL11.GL_Q}) {
+            assertEquals(GL11.GL_EYE_LINEAR, state.getMode(coord));
+        }
+        // A refused write on a fresh state leaves the initial mode, not 0.
+        assertFalse(state.setMode(GL11.GL_S, 0));
+        assertFalse(state.setMode(GL11.GL_T, -1));
+        assertEquals(GL11.GL_EYE_LINEAR, state.getMode(GL11.GL_S));
+        assertEquals(GL11.GL_EYE_LINEAR, state.getMode(GL11.GL_T));
     }
 }
