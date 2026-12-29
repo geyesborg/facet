@@ -153,6 +153,72 @@ final class FullFrameRenderThreadTest {
         assertEquals(3, text.split("FACET_FRAME_WORKER_FAILED", -1).length - 1, "a repeating failure must not flood the log");
     }
 
+    private static FullFrameRenderThread.DeferredFramePacket patchPacket(VulkanGlTexture texture) {
+        FullFrameRenderThread.DeferredFramePacket packet =
+                new FullFrameRenderThread.DeferredFramePacket(-1L, -1, p -> { });
+        FullFrameRenderThread.Op op = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_TEXTURE_PATCH_BATCH_END);
+        op.patchTexture = texture;
+        packet.addOp(op);
+        packet.hold = QueuedFrameHolds.open();
+        return packet;
+    }
+
+    @Test
+    void aPatchPacketDroppedByASubmitAfterAnAbandonSettlesThePendingBatchCount() {
+        FullFrameRenderThread thread = new FullFrameRenderThread();
+        VulkanGlTexture texture = VulkanGlTexture.uncreatedForTest();
+        try {
+            thread.closeAbandoningQueued();
+            texture.noteAsyncPatchBatchQueued();
+            assertTrue(texture.hasPendingAsyncPatchBatch());
+            thread.submit(patchPacket(texture));
+            assertFalse(texture.hasPendingAsyncPatchBatch(),
+                    "a dropped patch packet must settle the batch count its queueing raised");
+            assertFalse(QueuedFrameHolds.anyOpen());
+        } finally {
+            thread.close();
+        }
+    }
+
+    @Test
+    void aPatchPacketQueuedBehindAStuckWorkerIsSettledByTheAbandon() throws Exception {
+        FullFrameRenderThread thread = new FullFrameRenderThread();
+        VulkanGlTexture texture = VulkanGlTexture.uncreatedForTest();
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            FullFrameRenderThread.DeferredFramePacket stuck =
+                    new FullFrameRenderThread.DeferredFramePacket(1L, 0, p -> {
+                        entered.countDown();
+                        try {
+                            release.await(10, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    });
+            stuck.hold = QueuedFrameHolds.open();
+            thread.submit(stuck);
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            texture.noteAsyncPatchBatchQueued();
+            thread.submit(patchPacket(texture));
+            Thread abandoner = new Thread(thread::closeAbandoningQueued);
+            abandoner.start();
+            // Let the abandon set its flags and reach its join before the worker is released:
+            // whichever of the worker drop or the ring sweep takes the patch packet, its batch
+            // count must be settled by the time the abandon returns.
+            Thread.sleep(200L);
+            release.countDown();
+            abandoner.join(15000L);
+            assertFalse(abandoner.isAlive());
+            assertFalse(texture.hasPendingAsyncPatchBatch(),
+                    "a patch packet dropped for a stalled teardown must settle the batch count");
+            assertFalse(QueuedFrameHolds.anyOpen());
+        } finally {
+            release.countDown();
+            thread.close();
+        }
+    }
+
     @Test
     void aSubmitRacingACloseNeverStrandsAPacketOnTheExitedWorker() throws Exception {
         for (int iteration = 0; iteration < 40; iteration++) {

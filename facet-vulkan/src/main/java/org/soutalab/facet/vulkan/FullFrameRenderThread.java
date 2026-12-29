@@ -236,6 +236,7 @@ final class FullFrameRenderThread {
             // Dropped unexecuted, like the packets the ring sweep dropped in closeAbandoningQueued:
             // the closed branch below would replay the packet inline on the caller's thread, into a
             // device that has stopped making progress. Only the hold is let go.
+            finishPatchBatchesOfDropped(packet);
             QueuedFrameHolds.close(packet.hold);
             packet.hold = 0L;
             return;
@@ -291,6 +292,7 @@ final class FullFrameRenderThread {
         boolean executeInline = false;
         synchronized (this.lifecycleLock) {
             if (this.abandoned) {
+                finishPatchBatchesOfDropped(packet);
                 QueuedFrameHolds.close(packet.hold);
                 packet.hold = 0L;
                 if (packet.slot >= 0 && packet.slot < this.slotOwned.length()) {
@@ -394,6 +396,7 @@ final class FullFrameRenderThread {
             DeferredFramePacket packet = this.ring[idx];
             this.ring[idx] = null;
             if (packet != null) {
+                finishPatchBatchesOfDropped(packet);
                 QueuedFrameHolds.close(packet.hold);
                 packet.hold = 0L;
                 if (packet.slot >= 0 && packet.slot < this.slotOwned.length()) {
@@ -403,6 +406,20 @@ final class FullFrameRenderThread {
         }
     }
 
+    /**
+     * Runs the one piece of a packet's bookkeeping that is not replay work, for a packet that is
+     * being dropped unexecuted. A texture patch batch counts as pending from the moment it is
+     * queued (FrameCoordinator.submitAsyncTexturePatchBatch), and the count is let go only when
+     * the batch-end op runs - the executor does it in a finally, so even a refused batch end is
+     * accounted. A dropped packet never runs the op, and the texture's waiters spin on the count
+     * for good (VulkanGlTexture.awaitPendingAsyncPatchBatches), so every drop path settles the
+     * count here instead.
+     */
+    private static void finishPatchBatchesOfDropped(DeferredFramePacket packet) {
+        for (Op op : packet.ops) {
+            if (op.patchTexture != null) {
+                op.patchTexture.noteAsyncPatchBatchFinished();
+            }
         }
     }
 
@@ -506,6 +523,7 @@ final class FullFrameRenderThread {
                 // Dropped unexecuted for a stalled teardown (see closeAbandoningQueued): dropped is
                 // one of the ends QueuedFrameHolds documents for an open frame, and the close below
                 // lets its hold go. Nothing is replayed into a device that stopped making progress.
+                finishPatchBatchesOfDropped(packet);
             } else {
                 try {
                     packet.executor.accept(packet);
