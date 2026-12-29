@@ -201,7 +201,8 @@ class FfpRespecRunSingleProbeContractTest {
     @Test
     void oneHolderTableCarriesTheWholeVerdict() throws Exception {
         Field states = FfpExtendedAttribs.class.getDeclaredField("respecStates");
-        assertEquals(Int2ObjectOpenHashMap.class, states.getType(),
+        states.setAccessible(true);
+        assertEquals(Int2ObjectOpenHashMap.class, states.get(null).getClass(),
                 "respecStates must be the one primitive-keyed holder table");
         assertThrows(NoSuchFieldException.class,
                 () -> FfpExtendedAttribs.class.getDeclaredField("respecRuns"),
