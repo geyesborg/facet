@@ -56,35 +56,51 @@ public final class PackStateVariants {
     public record Variant(int[] words, int ordinal) {
     }
 
-    private final Map<String, BaseModule> baseModules = new ConcurrentHashMap<>();
-    private final Map<String, Map<Integer, Variant>> variants = new ConcurrentHashMap<>();
-    // Per program, the canonical distinct words arrays by ordinal; index 0
-    // is always the registered base. Guarded by synchronizing on the list
-    // itself, and only ever touched on materialization - never on a hit.
-    private final Map<String, List<int[]>> distinctVariants = new ConcurrentHashMap<>();
+    /**
+     * Everything one registration owns: its base, the variants folded from
+     * that base, and the distinct-words table their ordinals index into.
+     * The three are published together, in one map put, because they are
+     * only meaningful together: publishing them in separate maps let a
+     * resolve that had read the old base materialize its variant into the
+     * new registration's tables after a re-register landed between the
+     * read and the materialization, caching old-base words (at ordinal 1
+     * of the new distinct table) as the new base's variant for good.
+     */
+    private static final class ProgramState {
+        final BaseModule base;
+        final Map<Integer, Variant> variants = new ConcurrentHashMap<>();
+        // The canonical distinct words arrays by ordinal; index 0 is always
+        // this registration's base. Guarded by synchronizing on the list
+        // itself, and only ever touched on materialization - never on a hit.
+        final List<int[]> distinct = new ArrayList<>();
+
+        ProgramState(BaseModule base) {
+            this.base = base;
+            this.distinct.add(base.fragWords());
+        }
+    }
+
+    private final Map<String, ProgramState> programs = new ConcurrentHashMap<>();
 
     /** Registers one program's base fragment module and its lowered source. */
     public void register(String programName, int[] baseFragWords, String loweredFragment) {
         if (programName == null || baseFragWords == null) {
             return;
         }
-        baseModules.put(programName, new BaseModule(baseFragWords, loweredFragment));
         // Re-registration replaces the base (the half-res recompile seat
         // re-registers its pass key and the later registration must win),
-        // so variants folded from the previous base are stale: drop the
-        // key's cached variants with it and let the next ask refold from
-        // the new base. The distinct-variant table drops in the same call,
-        // reseeded with the new base at ordinal 0, or ordinal meanings
-        // would point at the previous base's arrays. Other keys' variants
-        // and ordinals are untouched.
-        variants.remove(programName);
-        List<int[]> distinct = new ArrayList<>();
-        distinct.add(baseFragWords);
-        distinctVariants.put(programName, distinct);
+        // so variants folded from the previous base are stale. The whole
+        // registration - base, variant cache and distinct table reseeded
+        // with the new base at ordinal 0 - is swapped in one put: a resolve
+        // racing the swap either sees the old registration whole (and any
+        // variant it materializes lands in that now-unreachable state,
+        // never in the new tables) or the new one whole. Other keys'
+        // variants and ordinals are untouched.
+        programs.put(programName, new ProgramState(new BaseModule(baseFragWords, loweredFragment)));
     }
 
     public boolean isRegistered(String programName) {
-        return baseModules.containsKey(programName);
+        return programs.containsKey(programName);
     }
 
     /**
@@ -108,52 +124,45 @@ public final class PackStateVariants {
      * ordinal 0 with its base words by identity.
      */
     public Variant resolve(String programName, int bucket) {
-        BaseModule base = baseModules.get(programName);
-        if (base == null) {
+        // One get takes the registration whole: base, cache and distinct
+        // table below all belong to the same registration even if a
+        // re-register lands while this resolve materializes.
+        ProgramState state = programs.get(programName);
+        if (state == null) {
             return null;
         }
-        // Probe both tables get-first: computeIfAbsent synchronizes on the
-        // bin head even when the entry is already present, and the inner
-        // lambda captures base, so it allocated on every ask. The steady
-        // state is a hit at both levels - a program's variant for the
-        // current bucket was folded on an earlier pipeline resolution - so
-        // it now costs two plain gets returning the stored entry.
-        // computeIfAbsent stays for a first sight at either level, so racing
-        // first sights still meet there and fold at most once per
-        // (program, bucket); the content dedupe that assigns the ordinal
-        // runs only inside that materialization, never on a hit.
-        Map<Integer, Variant> byBucket = variants.get(programName);
-        if (byBucket != null) {
-            Variant cached = byBucket.get(bucket);
-            if (cached != null) {
-                return cached;
-            }
+        // Probe get-first: computeIfAbsent synchronizes on the bin head
+        // even when the entry is already present, and its lambda captures
+        // state, so it would allocate on every ask. The steady state is a
+        // hit - a program's variant for the current bucket was folded on an
+        // earlier pipeline resolution - so it costs two plain gets.
+        // computeIfAbsent stays for a first sight, so racing first sights
+        // still meet there and fold at most once per (program, bucket);
+        // the content dedupe that assigns the ordinal runs only inside
+        // that materialization, never on a hit.
+        Variant cached = state.variants.get(bucket);
+        if (cached != null) {
+            return cached;
         }
-        return variants.computeIfAbsent(programName, name -> new ConcurrentHashMap<>())
-                .computeIfAbsent(bucket, b -> materialize(programName, base, b));
+        return state.variants.computeIfAbsent(bucket, b -> materialize(state, b));
     }
 
-    private Variant materialize(String programName, BaseModule base, int bucket) {
-        int[] folded = fold(base, bucket);
-        // Content dedupe against the program's distinct arrays: a bucket
-        // whose fold is content-equal to an earlier one (the program loads
-        // none of the fields that changed between them) shares that
+    private Variant materialize(ProgramState state, int bucket) {
+        int[] folded = fold(state.base, bucket);
+        // Content dedupe against this registration's distinct arrays: a
+        // bucket whose fold is content-equal to an earlier one (the program
+        // loads none of the fields that changed between them) shares that
         // ordinal and canonical array instead of minting a new identity
         // for identical shader words. Synchronization covers only this
         // assignment; hits never reach here.
-        List<int[]> distinct = distinctVariants.computeIfAbsent(programName, name -> {
-            List<int[]> seeded = new ArrayList<>();
-            seeded.add(base.fragWords());
-            return seeded;
-        });
-        synchronized (distinct) {
-            for (int ordinal = 0; ordinal < distinct.size(); ordinal++) {
-                if (Arrays.equals(distinct.get(ordinal), folded)) {
-                    return new Variant(distinct.get(ordinal), ordinal);
+        synchronized (state.distinct) {
+            for (int ordinal = 0; ordinal < state.distinct.size(); ordinal++) {
+                if (Arrays.equals(state.distinct.get(ordinal), folded)) {
+                    return new Variant(state.distinct.get(ordinal), ordinal);
                 }
             }
-            distinct.add(folded);
-            return new Variant(folded, distinct.size() - 1);
+            state.distinct.add(folded);
+            return new Variant(folded, state.distinct.size() - 1);
         }
     }
 
@@ -170,8 +179,8 @@ public final class PackStateVariants {
     /** Number of materialized (program, bucket) variants; diagnostics and tests. */
     public int variantCount() {
         int count = 0;
-        for (Map<Integer, Variant> byBucket : variants.values()) {
-            count += byBucket.size();
+        for (ProgramState state : programs.values()) {
+            count += state.variants.size();
         }
         return count;
     }
@@ -182,12 +191,12 @@ public final class PackStateVariants {
      * 0 for an unregistered program. Diagnostics and tests.
      */
     public int distinctVariantCount(String programName) {
-        List<int[]> distinct = distinctVariants.get(programName);
-        if (distinct == null) {
+        ProgramState state = programs.get(programName);
+        if (state == null) {
             return 0;
         }
-        synchronized (distinct) {
-            return distinct.size();
+        synchronized (state.distinct) {
+            return state.distinct.size();
         }
     }
 }
