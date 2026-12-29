@@ -151,7 +151,7 @@ class ClsGifCompositingContractTest {
                 "a zero delay keeps the old one-second step and a 10 ms delay clamps to 100 ms");
         root(show("").replace("anim.gif", "still-step.gif"));
         assertEquals(RED, centre(load(), 0.9), "delay-less first frame holds for one second");
-        assertEquals(GREEN, centre(load(), 1.2), "delay-less animation advances at one frame per second");
+        assertEquals(GREEN, centre(load(), 1.05), "delay-less animation advances at one frame per second");
     }
 
     private record Tile(int left, int top, int width, int height, int disposal,
