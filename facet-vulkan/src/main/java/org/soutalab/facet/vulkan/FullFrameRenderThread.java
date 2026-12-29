@@ -435,6 +435,17 @@ final class FullFrameRenderThread {
             int idx = (int) (currentHead & RING_MASK);
             DeferredFramePacket packet = this.ring[idx];
             this.ring[idx] = null;
+            if (packet == null) {
+                // Swept by closeAbandoningQueued while this worker was stuck in an earlier packet:
+                // the sweep already let the packet's hold go, so there is nothing to execute or close.
+                currentHead++;
+                this.head = currentHead;
+                Thread waiter = this.producerWaitingThread;
+                if (waiter != null) {
+                    LockSupport.unpark(waiter);
+                }
+                continue;
+            }
             long started = System.nanoTime();
             Throwable caught = null;
             boolean dropped = this.abandoned;
