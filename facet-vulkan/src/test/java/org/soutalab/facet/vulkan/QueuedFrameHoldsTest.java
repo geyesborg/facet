@@ -293,6 +293,54 @@ class QueuedFrameHoldsTest {
         assertFalse(QueuedFrameHolds.anyOpen());
     }
 
+    @Test
+    void aHoldTransferredAfterCloseAllIsLetGoByTheTransferItself() throws Exception {
+        // The transfer shape, not just the direct add: a packet replayed into a still-open
+        // frame buffer hands its hold to RecordedFrameHolds from the executor's finally
+        // (keepHoldUntilSubmitted), and when the teardown already closed that instance the
+        // transfer itself must let the hold go.
+        FrameCoordinator coordinator = coordinator();
+        coordinator.frameBufferOpen = true;
+        coordinator.recordedHolds.closeAll();
+        FullFrameRenderThread.DeferredFramePacket packet = new FullFrameRenderThread.DeferredFramePacket(1L, 0,
+                coordinator::executeDeferredPacket);
+        packet.addOp(new FullFrameRenderThread.Op(-1));
+        packet.hold = QueuedFrameHolds.open();
+
+        coordinator.executeDeferredPacket(packet);
+
+        assertEquals(0L, packet.hold);
+        assertFalse(QueuedFrameHolds.anyOpen(),
+                "a hold transferred into a closed RecordedFrameHolds is let go at once");
+    }
+
+    @Test
+    void aStalledTeardownDisposesOfTheActivePacketWhole() throws Exception {
+        FrameCoordinator coordinator = coordinator();
+        VulkanGlTexture texture = VulkanGlTexture.uncreatedForTest();
+        FullFrameRenderThread.DeferredFramePacket packet = new FullFrameRenderThread.DeferredFramePacket(1L, 0,
+                ignored -> { });
+        FullFrameRenderThread.Op op = new FullFrameRenderThread.Op(FullFrameRenderThread.OP_TEXTURE_PATCH_BATCH_END);
+        op.patchTexture = texture;
+        packet.addOp(op);
+        packet.hold = QueuedFrameHolds.open();
+        AtomicBoolean retired = new AtomicBoolean();
+        packet.droppedHandler = dropped -> retired.set(true);
+        coordinator.activeDeferredPacket = packet;
+        coordinator.deferredFrameActive = true;
+        texture.noteAsyncPatchBatchQueued();
+
+        coordinator.abandonQueuedFrameHolds();
+
+        assertTrue(retired.get(), "the active packet's groups are retired, not just its hold let go");
+        assertFalse(texture.hasPendingAsyncPatchBatch(),
+                "the active packet's patch batch count is settled by the abandon");
+        assertEquals(0L, packet.hold);
+        assertFalse(QueuedFrameHolds.anyOpen());
+        assertEquals(null, coordinator.activeDeferredPacket);
+        assertFalse(coordinator.deferredFrameActive);
+    }
+
     private FrameCoordinator coordinator() throws ReflectiveOperationException {
         FrameCoordinator coordinator = TestInstances.allocate(FrameCoordinator.class);
         Field thread = FrameCoordinator.class.getDeclaredField("fullFrameRenderThread");
