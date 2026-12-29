@@ -272,6 +272,12 @@ final class FullFrameRenderThreadTest {
                     new FullFrameRenderThread.DeferredFramePacket(2L, 1, p -> { });
             queued.hold = QueuedFrameHolds.open();
             thread.submit(queued);
+            // The executing packet no longer counts against tail-head, so a second queued
+            // packet is what fills the in-flight limit behind the stuck worker.
+            FullFrameRenderThread.DeferredFramePacket queuedSecond =
+                    new FullFrameRenderThread.DeferredFramePacket(4L, -1, p -> { });
+            queuedSecond.hold = QueuedFrameHolds.open();
+            thread.submit(queuedSecond);
             texture.noteAsyncPatchBatchQueued();
             AtomicBoolean parkedExecuted = new AtomicBoolean();
             FullFrameRenderThread.DeferredFramePacket parked =
