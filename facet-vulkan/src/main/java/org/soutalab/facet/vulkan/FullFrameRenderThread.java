@@ -351,6 +351,7 @@ final class FullFrameRenderThread {
                     packet.executor.accept(packet);
                 } finally {
                     QueuedFrameHolds.close(packet.hold);
+                    packet.hold = 0L;
                 }
             }
             return;
