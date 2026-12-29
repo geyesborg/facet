@@ -316,10 +316,14 @@ final class ClsAssets {
      * or unparsable; the caller then unions the tile extents.
      */
     private static int[] gifLogicalScreen(ImageReader reader) {
-        Node descriptor = child(metadataTree(reader.getStreamMetadata(),
-                "javax_imageio_gif_stream_1.0"), "LogicalScreenDescriptor");
-        return new int[] {attribute(descriptor, "logicalScreenWidth"),
-                attribute(descriptor, "logicalScreenHeight")};
+        try {
+            Node descriptor = child(metadataTree(reader.getStreamMetadata(),
+                    "javax_imageio_gif_stream_1.0"), "LogicalScreenDescriptor");
+            return new int[] {attribute(descriptor, "logicalScreenWidth"),
+                    attribute(descriptor, "logicalScreenHeight")};
+        } catch (IOException | RuntimeException unreadable) {
+            return new int[] {0, 0};
+        }
     }
 
     /**
