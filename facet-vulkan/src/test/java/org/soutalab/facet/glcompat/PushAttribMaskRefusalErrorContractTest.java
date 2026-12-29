@@ -13,18 +13,18 @@ import org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry;
 import org.soutalab.facet.vulkan.GlsmAttribStacks;
 
 /**
- * A glPushAttrib mask carrying an undefined bit is GL_INVALID_VALUE
- * with nothing pushed, on both the GLSM seat and the raw capture
- * route. Unguarded, the push landed with the undefined bits in the
- * saved mask (and, on the capture route, in the mask census) and
- * glGetError reported GL_NO_ERROR. The defined bits are the twenty
- * GL_ALL_ATTRIB_BITS groups plus GL_MULTISAMPLE_BIT; mask 0, the
- * all-groups mask, GL_MULTISAMPLE_BIT alone and the -1 all-bits
- * spelling this codebase treats as GL_ALL_ATTRIB_BITS stay valid.
- * A compiled push records silently and errors on replay;
- * compile-and-execute errors at once and again on replay. Argument
- * validation runs before the stack-overflow guard, so an undefined
- * mask on a full stack is GL_INVALID_VALUE, not GL_STACK_OVERFLOW.
+ * A glPushAttrib mask carrying an undefined bit ignores that bit and
+ * pushes the defined groups it names, with no error, on both the
+ * GLSM seat and the raw capture route. The defined bits are the
+ * twenty GL_ALL_ATTRIB_BITS groups plus GL_MULTISAMPLE_BIT; mask 0,
+ * the all-groups mask, GL_MULTISAMPLE_BIT alone and the -1 all-bits
+ * spelling (GL_ALL_ATTRIB_BITS) push as before. A compiled push
+ * records without executing and pushes on replay;
+ * compile-and-execute pushes at once and again on replay. On a full
+ * stack an undefined-bit mask is GL_STACK_OVERFLOW like any other
+ * push, with the stack unchanged. (This contract replaces the
+ * earlier refusal ruling, which recorded GL_INVALID_VALUE and
+ * pushed nothing; every assertion below fails on that code.)
  */
 final class PushAttribMaskRefusalErrorContractTest {
 
@@ -36,7 +36,7 @@ final class PushAttribMaskRefusalErrorContractTest {
     // cache cannot collide.
     private static final int LIST_ID = 780232;
 
-    private static final int[] INVALID_MASKS = {
+    private static final int[] UNDEFINED_BIT_MASKS = {
             0x00100000,                 // first undefined bit above the groups
             0x40000000,                 // undefined high bit
             GL11.GL_ENABLE_BIT | 0x00100000,
@@ -69,26 +69,29 @@ final class PushAttribMaskRefusalErrorContractTest {
     }
 
     @Test
-    void glsmUndefinedMaskBitsRecordInvalidValueAndPushNothingInBothCacheModes() {
+    void glsmUndefinedMaskBitsAreIgnoredAndPushInBothCacheModes() {
         boolean bypassCache = GLStateManager.BYPASS_CACHE;
         assertEquals(0, GLSMAttribStack.getAttribDepth(),
                 "the GLSM attribute stack starts empty");
         try {
             for (boolean bypass : new boolean[] {false, true}) {
                 GLStateManager.BYPASS_CACHE = bypass;
-                for (int mask : INVALID_MASKS) {
+                for (int mask : UNDEFINED_BIT_MASKS) {
                     GLSMAttribStack.glPushAttrib(mask);
-                    assertEquals(GL11.GL_INVALID_VALUE,
+                    assertEquals(GL11.GL_NO_ERROR,
                             DirectGlExecutor.EXECUTOR.getError(),
                             "mask 0x" + Integer.toHexString(mask)
-                                    + " records GL_INVALID_VALUE"
+                                    + " ignores its undefined bits"
                                     + " (BYPASS_CACHE=" + bypass + ")");
+                    assertEquals(1, GLSMAttribStack.getAttribDepth(),
+                            "the push lands"
+                                    + " (BYPASS_CACHE=" + bypass + ")");
+                    GLSMAttribStack.glPopAttrib();
+                    assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                            "the matching pop records no error");
                     assertEquals(0, GLSMAttribStack.getAttribDepth(),
-                            "a refused push leaves the depth unchanged"
-                                    + " (BYPASS_CACHE=" + bypass + ")");
+                            "the matching pop restores the depth");
                 }
-                assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
-                        "the recorded error is read-and-clear");
                 for (int mask : VALID_MASKS) {
                     GLSMAttribStack.glPushAttrib(mask);
                     assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
@@ -110,7 +113,7 @@ final class PushAttribMaskRefusalErrorContractTest {
     }
 
     @Test
-    void captureUndefinedMaskBitsRecordInvalidValueAndPushNothing() throws Exception {
+    void captureUndefinedMaskBitsAreIgnoredAndPush() throws Exception {
         Field installedField = DirectGlCaptureEntry.class.getDeclaredField("installed");
         installedField.setAccessible(true);
         Object previousInstalled = installedField.get(null);
@@ -123,15 +126,21 @@ final class PushAttribMaskRefusalErrorContractTest {
         assertEquals(0, GlsmAttribStacks.current().serverDepth(),
                 "the capture attribute stack starts empty");
         try {
-            for (int mask : INVALID_MASKS) {
+            int expectedPushes = 0;
+            for (int mask : UNDEFINED_BIT_MASKS) {
                 DirectGlCaptureEntry.pushAttrib(mask);
-                assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
+                assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
                         "capture mask 0x" + Integer.toHexString(mask)
-                                + " records GL_INVALID_VALUE");
+                                + " ignores its undefined bits");
+                assertEquals(1, GlsmAttribStacks.current().serverDepth(),
+                        "the capture push lands");
+                assertEquals(++expectedPushes, pushesField.getInt(entry),
+                        "the capture push counts in the census");
+                DirectGlCaptureEntry.popAttrib();
+                assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                        "the matching capture pop records no error");
                 assertEquals(0, GlsmAttribStacks.current().serverDepth(),
-                        "a refused capture push leaves the depth unchanged");
-                assertEquals(0, pushesField.getInt(entry),
-                        "a refused capture push moves no census counter");
+                        "the matching capture pop restores the depth");
             }
             for (int mask : VALID_MASKS) {
                 DirectGlCaptureEntry.pushAttrib(mask);
@@ -156,7 +165,7 @@ final class PushAttribMaskRefusalErrorContractTest {
     }
 
     @Test
-    void compiledUndefinedMaskErrorsOnlyWhenReplayExecutesIt() {
+    void compiledUndefinedMaskPushesOnlyWhenReplayExecutesIt() {
         assertEquals(0, GLSMAttribStack.getAttribDepth(),
                 "the GLSM attribute stack starts empty");
         DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
@@ -168,29 +177,36 @@ final class PushAttribMaskRefusalErrorContractTest {
                 "compiling does not execute the push");
 
         DisplayListManager.glCallList(LIST_ID);
-        assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
-                "replaying the push records GL_INVALID_VALUE");
+        assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                "replaying the push records no error");
+        assertEquals(1, GLSMAttribStack.getAttribDepth(),
+                "replay executes the push");
+        GLSMAttribStack.glPopAttrib();
         assertEquals(0, GLSMAttribStack.getAttribDepth(),
-                "replay leaves the depth unchanged");
+                "the matching pop restores the depth");
 
-        // Compile-and-execute records the push first, then errors at
-        // once; replay re-enters the guard and errors again.
+        // Compile-and-execute records the push and executes it at
+        // once; replay executes the recorded push again.
         DisplayListManager.glNewList(LIST_ID, GL_COMPILE_AND_EXECUTE);
         GLSMAttribStack.glPushAttrib(0x00100000);
-        assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
-                "an undefined-mask push under compile-and-execute errors at once");
-        assertEquals(0, GLSMAttribStack.getAttribDepth(),
-                "compile-and-execute pushes nothing");
+        assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                "an undefined-mask push under compile-and-execute records no error");
+        assertEquals(1, GLSMAttribStack.getAttribDepth(),
+                "compile-and-execute pushes at once");
         DisplayListManager.glEndList();
+        GLSMAttribStack.glPopAttrib();
         DisplayListManager.glCallList(LIST_ID);
-        assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
-                "the refused push was recorded, so replay errors again");
+        assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                "the recorded push replays without error");
+        assertEquals(1, GLSMAttribStack.getAttribDepth(),
+                "replay pushes again");
+        GLSMAttribStack.glPopAttrib();
         assertEquals(0, GLSMAttribStack.getAttribDepth(),
-                "replay still leaves the depth unchanged");
+                "the matching pop restores the depth");
     }
 
     @Test
-    void undefinedMaskOnAFullStackIsInvalidValueNotOverflow() {
+    void undefinedMaskOnAFullStackIsStackOverflow() {
         assertEquals(0, GLSMAttribStack.getAttribDepth(),
                 "the GLSM attribute stack starts empty");
         try {
@@ -199,8 +215,8 @@ final class PushAttribMaskRefusalErrorContractTest {
             }
             DirectGlExecutor.EXECUTOR.getError();
             GLSMAttribStack.glPushAttrib(0x00100000);
-            assertEquals(GL11.GL_INVALID_VALUE, DirectGlExecutor.EXECUTOR.getError(),
-                    "argument validation runs before the overflow guard");
+            assertEquals(GL11.GL_STACK_OVERFLOW, DirectGlExecutor.EXECUTOR.getError(),
+                    "undefined bits are ignored, so a full stack overflows");
             assertEquals(GLStateManager.MAX_ATTRIB_STACK_DEPTH,
                     GLSMAttribStack.getAttribDepth(),
                     "the refused push leaves the full stack unchanged");

@@ -63,6 +63,16 @@ public final class GlsmClientArrayState {
         public int buffer;
         /** The instancing divisor (glVertexAttribDivisor); 0 is GL's per-vertex default. */
         public int divisor;
+        /**
+         * The binding point this attribute reads from
+         * (GL_VERTEX_ATTRIB_BINDING); -1 is GL's initial state, where the
+         * attribute's own index is its binding, until
+         * glVertexAttribBinding (or a pointer call, which rebinds the
+         * attribute to its own index) names one.
+         */
+        public int bindingIndex = -1;
+        /** GL_VERTEX_ATTRIB_RELATIVE_OFFSET; 0 until a format setter names one. */
+        public int relativeOffset;
     }
 
     private static final GlsmClientArrayState CURRENT = new GlsmClientArrayState();
@@ -169,6 +179,20 @@ public final class GlsmClientArrayState {
     /** {@return the currently bound VAO's attribute records}, binding them on first use. */
     public VaoAttrib[] boundAttribs() {
         return boundAttribs(this.boundVertexArray);
+    }
+
+    /** Records a glVertexAttribBinding on the bound VAO's attribute, for the query seats. */
+    public void noteVertexAttribBinding(int index, int bindingIndex) {
+        if (index >= 0 && index < MAX_VERTEX_ATTRIBS) {
+            boundAttribs()[index].bindingIndex = bindingIndex;
+        }
+    }
+
+    /** Records a glVertexAttribFormat/IFormat relative offset on the bound VAO's attribute. */
+    public void noteVertexAttribRelativeOffset(int index, int relativeOffset) {
+        if (index >= 0 && index < MAX_VERTEX_ATTRIBS) {
+            boundAttribs()[index].relativeOffset = relativeOffset;
+        }
     }
 
     public void bindRenderbuffer(int name) { this.boundRenderbuffer = name; this.version++; }

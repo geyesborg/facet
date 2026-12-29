@@ -29,6 +29,8 @@ class DirectGlVertexArrayPrimitiveMapTest {
     private static final int GL_FLOAT = 0x1406;
     private static final int GL_VERTEX_ATTRIB_ARRAY_ENABLED = 0x8622;
     private static final int GL_VERTEX_ATTRIB_ARRAY_SIZE = 0x8623;
+    private static final int GL_VERTEX_ATTRIB_BINDING = 0x82D4;
+    private static final int GL_VERTEX_ATTRIB_RELATIVE_OFFSET = 0x82D5;
 
     private static Object invoke(Object target, String name) throws Exception {
         Method method = target.getClass().getDeclaredMethod(name);
@@ -107,6 +109,33 @@ class DirectGlVertexArrayPrimitiveMapTest {
         assertFalse((Boolean) invoke(assembler, "hasDivisorAttrib"));
         assembler.vertexAttribDivisor(1000, 2);
         assertTrue((Boolean) invoke(assembler, "hasDivisorAttrib"));
+    }
+
+    @Test
+    void bindingAndRelativeOffsetQueriesAnswerTrackedState() {
+        DirectGlRuntime runtime = new DirectGlRuntime();
+        DirectGlDrawAssembler assembler = runtime.drawAssembler;
+        IntBuffer params = IntBuffer.allocate(1);
+
+        // No record yet: GL's initial binding is the attribute's own
+        // index, its initial relative offset 0, and the query creates
+        // nothing.
+        assembler.getVertexAttribi(7, GL_VERTEX_ATTRIB_BINDING, params);
+        assertEquals(7, params.get(0));
+        assembler.getVertexAttribi(7, GL_VERTEX_ATTRIB_RELATIVE_OFFSET, params);
+        assertEquals(0, params.get(0));
+
+        assembler.vertexAttribBinding(7, 3);
+        assembler.vertexAttribFormat(7, 3, GL_FLOAT, false, 12);
+        assembler.getVertexAttribi(7, GL_VERTEX_ATTRIB_BINDING, params);
+        assertEquals(3, params.get(0));
+        assembler.getVertexAttribi(7, GL_VERTEX_ATTRIB_RELATIVE_OFFSET, params);
+        assertEquals(12, params.get(0));
+
+        // A pointer call carries no relative offset of its own.
+        assembler.vertexAttribPointer(7, 3, GL_FLOAT, false, 12, 64);
+        assembler.getVertexAttribi(7, GL_VERTEX_ATTRIB_RELATIVE_OFFSET, params);
+        assertEquals(0, params.get(0));
     }
 
     @Test

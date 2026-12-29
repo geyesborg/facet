@@ -98,17 +98,16 @@ public final class GLSMAttribStack {
 
     /**
      * The defined glPushAttrib mask bits: the twenty GL_ALL_ATTRIB_BITS
-     * groups (0x000FFFFF) plus GL_MULTISAMPLE_BIT. A mask carrying any
-     * other bit is GL_INVALID_VALUE. The all-bits spelling this codebase
-     * already treats as GL_ALL_ATTRIB_BITS (-1, see LegacyAttribSnapshot
-     * and the capture mask census) stays accepted, as does mask 0.
-     * Shared with the capture stack so both routes refuse identically;
-     * records the error and returns true when the mask is refused.
+     * groups (0x000FFFFF) plus GL_MULTISAMPLE_BIT. Bits outside that set
+     * are ignored, not an error: the push proceeds saving exactly the
+     * defined groups the mask names, so -1 (GL_ALL_ATTRIB_BITS) saves
+     * every defined group and mask 0 saves none. Shared with the
+     * capture stack so both routes ignore identically; normalising here
+     * also keeps undefined-bit spellings out of the saved mask, the
+     * StateSet cache key and the capture mask census.
      */
-    public static boolean refusePushAttribMask(int mask) {
-        if (mask == -1 || (mask & ~0x200FFFFF) == 0) return false;
-        EXECUTOR.recordError(GL11.GL_INVALID_VALUE);
-        return true;
+    public static int definedPushAttribMask(int mask) {
+        return mask & 0x200FFFFF;
     }
 
     public static void glPushAttrib(int mask) {
@@ -120,15 +119,12 @@ public final class GLSMAttribStack {
         // recorded, so replay popped an extra level. The guards still
         // sit before the debug group and any state mutation, so a
         // refused push is GL_STACK_OVERFLOW with the stack unchanged
-        // instead of pushStateLive throwing out of the GL call. An
-        // undefined mask bit is GL_INVALID_VALUE, checked before the
-        // overflow guard (argument validation first): unguarded, the
-        // push landed with the undefined bits in the saved mask and
-        // glGetError reported GL_NO_ERROR.
+        // instead of pushStateLive throwing out of the GL call.
+        // Undefined mask bits are ignored (definedPushAttribMask), so
+        // they neither refuse the push nor reach the saved mask; the
+        // recorded command keeps the caller's mask and replay ignores
+        // the same bits again.
         if (compileOnly(() -> DisplayListManager.recordPushAttrib(mask))) {
-            return;
-        }
-        if (refusePushAttribMask(mask)) {
             return;
         }
         if (ctx().attribDepth >= MAX_ATTRIB_STACK_DEPTH) {
@@ -136,7 +132,7 @@ public final class GLSMAttribStack {
             return;
         }
         GLDebug.pushGroup("pushState");
-        GLStateManager.pushState(mask);
+        GLStateManager.pushState(definedPushAttribMask(mask));
     }
 
     public static void glPopAttrib() {

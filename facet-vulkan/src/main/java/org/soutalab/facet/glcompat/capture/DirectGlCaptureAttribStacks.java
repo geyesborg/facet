@@ -69,13 +69,10 @@ final class DirectGlCaptureAttribStacks {
     }
 
     static void pushAttrib(int mask) {
-        // An undefined mask bit is GL_INVALID_VALUE with nothing pushed,
-        // the same guard the GLSM seat applies; checked before the
-        // snapshot, the census and the installed-entry test so a refused
-        // raw push moves no state and still records its error.
-        if (GLSMAttribStack.refusePushAttribMask(mask)) {
-            return;
-        }
+        // Undefined mask bits are ignored, the same normalisation the
+        // GLSM seat applies, so the snapshot and the census only ever
+        // carry defined groups and the push proceeds.
+        mask = GLSMAttribStack.definedPushAttribMask(mask);
         DirectGlCaptureEntry stub = DirectGlCaptureEntry.installed();
         if (stub == null) {
             return;

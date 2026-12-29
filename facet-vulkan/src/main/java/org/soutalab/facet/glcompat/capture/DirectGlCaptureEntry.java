@@ -1441,9 +1441,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * under GL_COMPILE the command is recorded and the live seats stay untouched.
      */
     public static void blendFuncSeparateIndexed(int buf, int srcRgb, int dstRgb, int srcAlpha, int dstAlpha) {
-        if (buf < 0) {
-            return;
-        }
+        // No negative-buffer early return: GLSMBlend records the call
+        // first, then refuses a buffer outside the draw buffers with
+        // GL_INVALID_VALUE, so the capture route errors (and replays)
+        // exactly like the GLSM seat instead of vanishing silently.
         GLSMBlend.glBlendFuncSeparatei(buf, srcRgb, dstRgb, srcAlpha, dstAlpha);
         if (buf != 0 || DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE
                 || !DirectGlStateTracker.isBlendFactor(srcRgb) || !DirectGlStateTracker.isBlendFactor(dstRgb)
@@ -1462,9 +1463,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * {@link #blendFuncSeparateIndexed}, the buffer-0 ledger mirror follows execution only.
      */
     public static void blendEquationIndexed(int buf, int modeRgb, int modeAlpha) {
-        if (buf < 0) {
-            return;
-        }
+        // As blendFuncSeparateIndexed: convergence on GLSMBlend, whose
+        // record-first guard records GL_INVALID_VALUE for a negative
+        // buffer instead of this seat dropping the call silently.
         GLSMBlend.glBlendEquationSeparatei(buf, modeRgb, modeAlpha);
         if (buf != 0 || DisplayListManager.getRecordMode() == DisplayListManager.RecordMode.COMPILE
                 || !DirectGlStateTracker.isBlendEquation(modeRgb)
@@ -4202,6 +4203,10 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         attrib.integer = false;
         attrib.pointerSet = true;
         attrib.buffer = NativeGeometryBuffer.boundId();
+        // A pointer call rebinds the attribute to its own binding point
+        // with no relative offset (the format/binding equivalence).
+        attrib.bindingIndex = 0;
+        attrib.relativeOffset = 0;
     }
 
     /** Attribute 0's per-VAO record is the live legacy pointer after a VAO swap: mirror it back. */
@@ -4231,6 +4236,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         attrib.integer = false;
         attrib.pointerSet = true;
         attrib.buffer = NativeGeometryBuffer.boundId();
+        attrib.bindingIndex = index;
+        attrib.relativeOffset = 0;
         if (index == 0) {
             syncVertexPointerRecord();
         }

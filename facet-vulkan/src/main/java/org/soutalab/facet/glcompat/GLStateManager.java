@@ -3371,9 +3371,9 @@ public class GLStateManager {
     public static void glRenderbufferStorage(int target, int internalformat, int width, int height) { EXECUTOR.renderbufferStorage(target, internalformat, width, height); }
     public static void glRenderbufferStorageMultisample(int target, int samples, int internalformat, int width, int height) { EXECUTOR.renderbufferStorageMultisample(target, samples, internalformat, width, height); }
     public static void glUniformBlockBinding(int program, int blockIndex, int binding) { EXECUTOR.uniformBlockBinding(program, blockIndex, binding); }
-    public static void glVertexAttribBinding(int attribindex, int bindingindex) { EXECUTOR.vertexAttribBinding(attribindex, bindingindex); }
-    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) { EXECUTOR.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset); }
-    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) { EXECUTOR.vertexAttribIFormat(attribindex, size, type, relativeoffset); }
+    public static void glVertexAttribBinding(int attribindex, int bindingindex) { org.soutalab.facet.vulkan.GlsmClientArrayState.current().noteVertexAttribBinding(attribindex, bindingindex); EXECUTOR.vertexAttribBinding(attribindex, bindingindex); }
+    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) { org.soutalab.facet.vulkan.GlsmClientArrayState.current().noteVertexAttribRelativeOffset(attribindex, relativeoffset); EXECUTOR.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset); }
+    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) { org.soutalab.facet.vulkan.GlsmClientArrayState.current().noteVertexAttribRelativeOffset(attribindex, relativeoffset); EXECUTOR.vertexAttribIFormat(attribindex, size, type, relativeoffset); }
 
     // ---- delegations to ExitStateCapture ----
     public static boolean beginExitTextureFilter(boolean nearest) { return ExitStateCapture.anyOpen() && ctx().exitCapture.beginTextureFilter(nearest); }

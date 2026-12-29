@@ -36,6 +36,9 @@ final class VertexArrayQueryRefusalErrorContractTest {
     private static final int GL_ELEMENT_ARRAY_BUFFER_BINDING = 0x8895;
     private static final int GL_VERTEX_ATTRIB_ARRAY_ENABLED = 0x8622;
     private static final int GL_VERTEX_ATTRIB_ARRAY_SIZE = 0x8623;
+    private static final int GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING = 0x889F;
+    private static final int GL_VERTEX_ATTRIB_BINDING = 0x82D4;
+    private static final int GL_VERTEX_ATTRIB_RELATIVE_OFFSET = 0x82D5;
     private static final int GL_VERTEX_BINDING_BUFFER = 0x8F4F;
     private static final int GL_VERTEX_BINDING_OFFSET = 0x82D8;
     private static final int UNDEFINED_PNAME = 0x7FFF;
@@ -205,6 +208,62 @@ final class VertexArrayQueryRefusalErrorContractTest {
         assertError(GL11.GL_NO_ERROR, "glGetVertexArrayIndexed64iv defined pname");
         assertEquals(0L, params64.get(0),
                 "the defined 64-bit pname keeps its historical 0");
+    }
+
+    @Test
+    void bufferBindingBindingAndRelativeOffsetAnswerFromTrackedState() {
+        final int bound = GLStateManager.ctx().boundVAO;
+        GLStateManager.setDrawableGLHolder(Thread.currentThread());
+        DirectGlExecutor.EXECUTOR.getError();
+        final IntBuffer params = directInt();
+        final int buffer = GLSMBuffers.glGenBuffers();
+        final int savedGeneric = GLStateManager.ctx().boundVBO;
+        final var attrib = GLStateManager.ctx().vaos.attrib(15);
+        final int savedVboId = attrib == null ? 0 : attrib.vboId;
+        final int savedSize = attrib == null ? 0 : attrib.size;
+        final int savedType = attrib == null ? 0 : attrib.type;
+        final int savedStride = attrib == null ? 0 : attrib.stride;
+        final long savedOffset = attrib == null ? 0L : attrib.offset;
+        try {
+            // The pointer is set against the bound array buffer; the DSA
+            // getter answers that buffer for the named VAO's attribute.
+            GLSMBuffers.glBindBuffer(0x8892, buffer); // GL_ARRAY_BUFFER
+            GLSMVertexInput.glVertexAttribPointer(15, 3, 0x1406, false, 12, 0L);
+            params.put(0, SENTINEL);
+            GLSMVertexInput.glGetVertexArrayIndexediv(bound, 15,
+                    GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, MemoryUtil.memAddress(params));
+            assertError(GL11.GL_NO_ERROR, "glGetVertexArrayIndexediv buffer binding");
+            assertEquals(buffer, params.get(0),
+                    "GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING answers the pointer's buffer");
+
+            // The binding-model setters feed the same getter.
+            GLSMVertexInput.glVertexAttribBinding(15, 3);
+            GLSMVertexInput.glVertexAttribFormat(15, 3, 0x1406, false, 12);
+            params.put(0, SENTINEL);
+            GLSMVertexInput.glGetVertexArrayIndexediv(bound, 15,
+                    GL_VERTEX_ATTRIB_BINDING, MemoryUtil.memAddress(params));
+            assertError(GL11.GL_NO_ERROR, "glGetVertexArrayIndexediv attrib binding");
+            assertEquals(3, params.get(0), "GL_VERTEX_ATTRIB_BINDING answers the set binding");
+            params.put(0, SENTINEL);
+            GLSMVertexInput.glGetVertexArrayIndexediv(bound, 15,
+                    GL_VERTEX_ATTRIB_RELATIVE_OFFSET, MemoryUtil.memAddress(params));
+            assertError(GL11.GL_NO_ERROR, "glGetVertexArrayIndexediv relative offset");
+            assertEquals(12, params.get(0),
+                    "GL_VERTEX_ATTRIB_RELATIVE_OFFSET answers the format's offset");
+        } finally {
+            GLSMVertexInput.glVertexAttribBinding(15, 15);
+            GLSMVertexInput.glVertexAttribFormat(15, 4, 0x1406, false, 0);
+            if (attrib != null) {
+                attrib.vboId = savedVboId;
+                attrib.size = savedSize;
+                attrib.type = savedType;
+                attrib.stride = savedStride;
+                attrib.offset = savedOffset;
+            }
+            GLSMBuffers.glBindBuffer(0x8892, savedGeneric);
+            GLSMBuffers.glDeleteBuffers(buffer);
+            DirectGlExecutor.EXECUTOR.getError();
+        }
     }
 
     @Test

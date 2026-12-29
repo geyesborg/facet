@@ -351,6 +351,7 @@ final class DirectGlRecords {
         long offset;
         int divisor;
         int bindingIndex = -1; // -1: the attribute index itself is the binding
+        int relativeOffset; // GL_VERTEX_ATTRIB_RELATIVE_OFFSET, apart from the pointer offset
     }
 
     static final class Binding {

@@ -512,22 +512,53 @@ public final class GLSMVertexInput {
     }
 
     /**
-     * GL_VERTEX_ATTRIB_ARRAY_ENABLED reads the named VAO's attrib state;
-     * the other defined attrib/binding pnames answer their historical 0.
+     * GL_VERTEX_ATTRIB_ARRAY_ENABLED and GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING
+     * read the named VAO's attrib state (the buffer the attribute's pointer
+     * was set against, as the capture and executor query seats answer it),
+     * GL_VERTEX_ATTRIB_BINDING / GL_VERTEX_ATTRIB_RELATIVE_OFFSET read the
+     * binding-model record the format/binding setters keep, and the other
+     * defined attrib/binding pnames answer their historical 0.
+     * GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING was missing from the defined
+     * set, so a defined query recorded GL_INVALID_ENUM and wrote nothing.
      */
     public static void glGetVertexArrayIndexediv(int vaobj, int index, int pname, long params) {
         if (refuseAttribArrayIndex(index, "glGetVertexArrayIndexediv")) return;
         if (refuseZeroVaobj(vaobj)) return;
         if (refuseUndefinedVertexArrayPname("glGetVertexArrayIndexediv", pname, switch (pname) {
             // GL_VERTEX_ATTRIB_ARRAY_ENABLED/SIZE/STRIDE/TYPE/NORMALIZED/
-            // INTEGER/DIVISOR/LONG, GL_VERTEX_ATTRIB_RELATIVE_OFFSET,
-            // GL_VERTEX_ATTRIB_BINDING, GL_VERTEX_BINDING_BUFFER/DIVISOR/STRIDE
-            case 0x8622, 0x8623, 0x8624, 0x8625, 0x886A, 0x88FD, 0x88FE, 0x874E,
+            // INTEGER/DIVISOR/LONG/BUFFER_BINDING,
+            // GL_VERTEX_ATTRIB_RELATIVE_OFFSET, GL_VERTEX_ATTRIB_BINDING,
+            // GL_VERTEX_BINDING_BUFFER/DIVISOR/STRIDE
+            case 0x8622, 0x8623, 0x8624, 0x8625, 0x886A, 0x88FD, 0x88FE, 0x874E, 0x889F,
                  0x82D5, 0x82D4, 0x8F4F, 0x82D6, 0x82D7 -> true;
             default -> false;
         })) return;
-        // GL_VERTEX_ATTRIB_ARRAY_ENABLED
-        readVertexArrayInt(vaobj, params, () -> pname == 0x8622 && ctx().vaos.isAttribEnabled(index) ? 1 : 0);
+        readVertexArrayInt(vaobj, params, () -> switch (pname) {
+            case 0x8622 -> ctx().vaos.isAttribEnabled(index) ? 1 : 0; // GL_VERTEX_ATTRIB_ARRAY_ENABLED
+            case 0x889F -> attribArrayBufferBinding(index); // GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING
+            case 0x82D4 -> vertexAttribBindingAnswer(index); // GL_VERTEX_ATTRIB_BINDING
+            case 0x82D5 -> vertexAttribRelativeOffsetAnswer(index); // GL_VERTEX_ATTRIB_RELATIVE_OFFSET
+            default -> 0;
+        });
+    }
+
+    /** The named (currently seated) VAO's buffer for {@code index}, or 0 for a client array. */
+    private static int attribArrayBufferBinding(int index) {
+        if (!ctx().vaos.isInitialized()) return 0;
+        VAOManager.Attrib attrib = ctx().vaos.attrib(index);
+        return attrib == null ? 0 : attrib.vboId;
+    }
+
+    /** GL's initial binding for an attribute is its own index until a binding setter moves it. */
+    private static int vertexAttribBindingAnswer(int index) {
+        int binding = org.soutalab.facet.vulkan.GlsmClientArrayState.current()
+                .boundAttribs()[index].bindingIndex;
+        return binding >= 0 ? binding : index;
+    }
+
+    private static int vertexAttribRelativeOffsetAnswer(int index) {
+        return org.soutalab.facet.vulkan.GlsmClientArrayState.current()
+                .boundAttribs()[index].relativeOffset;
     }
 
     /** GL_VERTEX_BINDING_OFFSET is the only defined pname; it answers its historical 0. */
@@ -606,10 +637,10 @@ public final class GLSMVertexInput {
     public static void glVertexArrayAttribBinding(int vaobj, int attribindex, int bindingindex) { withVertexArray(vaobj, () -> glVertexAttribBinding(attribindex, bindingindex)); }
     public static void glVertexArrayAttribIFormat(int vaobj, int attribindex, int size, int type, int relativeoffset) { withVertexArray(vaobj, () -> glVertexAttribIFormat(attribindex, size, type, relativeoffset)); }
     public static void glVertexArrayVertexBuffer(int vaobj, int bindingindex, int buffer, long offset, int stride) { withVertexArray(vaobj, () -> glBindVertexBuffer(bindingindex, buffer, offset, stride)); }
-    public static void glVertexAttribBinding(int attribindex, int bindingindex) { rejectExitCapture(); EXECUTOR.vertexAttribBinding(attribindex, bindingindex); }
+    public static void glVertexAttribBinding(int attribindex, int bindingindex) { rejectExitCapture(); org.soutalab.facet.vulkan.GlsmClientArrayState.current().noteVertexAttribBinding(attribindex, bindingindex); EXECUTOR.vertexAttribBinding(attribindex, bindingindex); }
     public static void glVertexAttribDivisorARB(int index, int divisor) { glVertexAttribDivisor(index, divisor); }
-    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) { rejectExitCapture(); EXECUTOR.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset); }
-    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) { rejectExitCapture(); EXECUTOR.vertexAttribIFormat(attribindex, size, type, relativeoffset); }
+    public static void glVertexAttribFormat(int attribindex, int size, int type, boolean normalized, int relativeoffset) { rejectExitCapture(); org.soutalab.facet.vulkan.GlsmClientArrayState.current().noteVertexAttribRelativeOffset(attribindex, relativeoffset); EXECUTOR.vertexAttribFormat(attribindex, size, type, normalized, relativeoffset); }
+    public static void glVertexAttribIFormat(int attribindex, int size, int type, int relativeoffset) { rejectExitCapture(); org.soutalab.facet.vulkan.GlsmClientArrayState.current().noteVertexAttribRelativeOffset(attribindex, relativeoffset); EXECUTOR.vertexAttribIFormat(attribindex, size, type, relativeoffset); }
     public static void glVertexAttribIPointer(int index, int size, int type, int stride, IntBuffer pointer) { glVertexAttribIPointer(index, size, type, stride, MemoryUtilities.memByteBuffer(pointer)); }
     public static void glVertexAttribIPointer(int index, int size, int type, int stride, ShortBuffer pointer) { glVertexAttribIPointer(index, size, type, stride, MemoryUtilities.memByteBuffer(pointer)); }
     public static void glVertexAttribPointer(int index, int size, boolean normalized, int stride, FloatBuffer pointer) { GLSMVertexInput.glVertexAttribPointer(index, size, GL11.GL_FLOAT, normalized, stride, pointer); }

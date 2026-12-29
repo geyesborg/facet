@@ -552,25 +552,35 @@ final class DirectGlFramebufferController {
             this.shell.stateTracker.recordError(0x0500); // GL_INVALID_ENUM
             return;
         }
-        setFramebufferParameter(currentFramebuffer(target), pname, param);
+        // The default framebuffer bound to the target is
+        // GL_INVALID_OPERATION for a defined pname; a bound external
+        // name with no internal record keeps the existing silent
+        // no-op, since that framebuffer exists outside this ledger.
+        setFramebufferParameter(currentFramebuffer(target), pname, param,
+                boundFramebufferId(target) == 0);
     }
 
     /** DSA form: the named framebuffer's ledger, bound or not (GL 4.5). */
     public void namedFramebufferParameteri(int framebuffer, int pname, int param) {
-        setFramebufferParameter(this.framebuffers.get(framebuffer), pname, param);
+        // A name with no framebuffer record (zero included) is
+        // GL_INVALID_OPERATION for a defined pname.
+        setFramebufferParameter(this.framebuffers.get(framebuffer), pname, param, true);
     }
 
     // The five defined pnames are the whole table: an undefined pname is
-    // GL_INVALID_ENUM, a negative width/height/layers/samples or a
-    // fixed-sample-locations value other than GL_TRUE/GL_FALSE is
-    // GL_INVALID_VALUE, and a refused call moves no ledger entry.
-    // Validation runs before the record lookup result is used, so the
-    // refusal records its error even when the bound/named framebuffer
-    // has no internal record (default or external name); a valid call
-    // on such a name stays the existing silent no-op. Unguarded, an
-    // undefined pname vanished and a negative size was stored, both
-    // with GL_NO_ERROR.
-    private void setFramebufferParameter(DirectGlRecords.Framebuffer rec, int pname, int param) {
+    // GL_INVALID_ENUM and a negative width/height/layers/samples is
+    // GL_INVALID_VALUE; GL_FRAMEBUFFER_DEFAULT_FIXED_SAMPLE_LOCATIONS is
+    // a boolean, so any nonzero param is GL_TRUE and only its stored
+    // form is normalised. A refused call moves no ledger entry.
+    // Pname/value validation runs first, so those refusals record even
+    // on the default framebuffer / an unknown name; only a defined
+    // pname with a valid value reaches the existence check, where
+    // missingIsError decides GL_INVALID_OPERATION against the silent
+    // no-op a bound external name keeps. Unguarded, a valid call on the
+    // default framebuffer or an unknown name vanished silently and a
+    // boolean param other than 0/1 was refused, both against spec.
+    private void setFramebufferParameter(DirectGlRecords.Framebuffer rec, int pname, int param,
+                                       boolean missingIsError) {
         switch (pname) {
             case 0x9310, 0x9311, 0x9312, 0x9313 -> { // DEFAULT_WIDTH/HEIGHT/LAYERS/SAMPLES
                 if (param < 0) {
@@ -578,11 +588,7 @@ final class DirectGlFramebufferController {
                     return;
                 }
             }
-            case 0x9314 -> { // GL_FRAMEBUFFER_DEFAULT_FIXED_SAMPLE_LOCATIONS
-                if (param != 0 && param != 1) {
-                    this.shell.stateTracker.recordError(0x0501); // GL_INVALID_VALUE
-                    return;
-                }
+            case 0x9314 -> { // GL_FRAMEBUFFER_DEFAULT_FIXED_SAMPLE_LOCATIONS: boolean, any value valid
             }
             default -> {
                 this.shell.stateTracker.recordError(0x0500); // GL_INVALID_ENUM
@@ -590,6 +596,9 @@ final class DirectGlFramebufferController {
             }
         }
         if (rec == null) {
+            if (missingIsError) {
+                this.shell.stateTracker.recordError(0x0502); // GL_INVALID_OPERATION
+            }
             return;
         }
         switch (pname) {
@@ -597,7 +606,7 @@ final class DirectGlFramebufferController {
             case 0x9311 -> rec.defaultHeight = param;
             case 0x9312 -> rec.defaultLayers = param;
             case 0x9313 -> rec.defaultSamples = param;
-            case 0x9314 -> rec.defaultFixedSampleLocations = param;
+            case 0x9314 -> rec.defaultFixedSampleLocations = param != 0 ? 1 : 0;
             default -> { }
         }
     }

@@ -27,6 +27,8 @@ final class VertexAttribQueryRefusalErrorContractTest {
     private static final int GL_CURRENT_VERTEX_ATTRIB = 0x8626;
     private static final int GL_VERTEX_ATTRIB_ARRAY_POINTER = 0x8645;
     private static final int GL_VERTEX_ATTRIB_ARRAY_LONG = 0x874E;
+    private static final int GL_VERTEX_ATTRIB_BINDING = 0x82D4;
+    private static final int GL_VERTEX_ATTRIB_RELATIVE_OFFSET = 0x82D5;
     private static final int UNDEFINED_PNAME = 0x9999;
 
     @Test
@@ -52,6 +54,53 @@ final class VertexAttribQueryRefusalErrorContractTest {
             int last = GlsmClientArrayState.MAX_VERTEX_ATTRIBS - 1;
             DirectGlCaptureVertexAttribQuery.getVertexAttribiv(last, GL_VERTEX_ATTRIB_ARRAY_SIZE, addr);
             assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+            // GL_VERTEX_ATTRIB_BINDING / GL_VERTEX_ATTRIB_RELATIVE_OFFSET
+            // answer the tracked binding-model state on every spelling;
+            // both were refused as undefined before.
+            int previousBinding = attrib.bindingIndex;
+            int previousRelativeOffset = attrib.relativeOffset;
+            GlsmClientArrayState.VaoAttrib fresh =
+                    GlsmClientArrayState.current().boundAttribs()[3];
+            int previousFreshBinding = fresh.bindingIndex;
+            int previousFreshRelativeOffset = fresh.relativeOffset;
+            try {
+                attrib.bindingIndex = 5;
+                attrib.relativeOffset = 24;
+                DirectGlCaptureVertexAttribQuery.getVertexAttribiv(
+                        2, GL_VERTEX_ATTRIB_BINDING, addr);
+                assertEquals(5, MemoryUtil.memGetInt(addr));
+                assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+                DirectGlCaptureVertexAttribQuery.getVertexAttribiv(
+                        2, GL_VERTEX_ATTRIB_RELATIVE_OFFSET, addr);
+                assertEquals(24, MemoryUtil.memGetInt(addr));
+                assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+                DirectGlCaptureVertexAttribQuery.getVertexAttribFloats(
+                        2, GL_VERTEX_ATTRIB_BINDING, addr, false);
+                assertEquals(5.0f, MemoryUtil.memGetFloat(addr));
+                assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+                DirectGlCaptureVertexAttribQuery.getVertexAttribFloats(
+                        2, GL_VERTEX_ATTRIB_RELATIVE_OFFSET, addr, true);
+                assertEquals(24.0, MemoryUtil.memGetDouble(addr));
+                assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+                // GL's initial binding is the attribute's own index and
+                // its initial relative offset is 0.
+                fresh.bindingIndex = -1;
+                fresh.relativeOffset = 0;
+                DirectGlCaptureVertexAttribQuery.getVertexAttribiv(
+                        3, GL_VERTEX_ATTRIB_BINDING, addr);
+                assertEquals(3, MemoryUtil.memGetInt(addr));
+                assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+                DirectGlCaptureVertexAttribQuery.getVertexAttribiv(
+                        3, GL_VERTEX_ATTRIB_RELATIVE_OFFSET, addr);
+                assertEquals(0, MemoryUtil.memGetInt(addr));
+                assertEquals(GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+            } finally {
+                attrib.bindingIndex = previousBinding;
+                attrib.relativeOffset = previousRelativeOffset;
+                fresh.bindingIndex = previousFreshBinding;
+                fresh.relativeOffset = previousFreshRelativeOffset;
+            }
+
             // Defined-but-untracked pnames stay accepted without error.
             MemoryUtil.memPutInt(addr, 77);
             DirectGlCaptureVertexAttribQuery.getVertexAttribiv(2, GL_CURRENT_VERTEX_ATTRIB, addr);

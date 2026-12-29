@@ -41,6 +41,10 @@ final class DirectGlCaptureVertexAttribQuery {
                 return attrib.integer ? 1 : 0;
             case 0x88FE: // GL_VERTEX_ATTRIB_ARRAY_DIVISOR
                 return attrib.divisor;
+            case 0x82D4: // GL_VERTEX_ATTRIB_BINDING (initially the attribute's own index)
+                return attrib.bindingIndex >= 0 ? attrib.bindingIndex : index;
+            case 0x82D5: // GL_VERTEX_ATTRIB_RELATIVE_OFFSET
+                return attrib.relativeOffset;
             default:
                 return 0;
         }
@@ -75,6 +79,8 @@ final class DirectGlCaptureVertexAttribQuery {
                          0x886A, // GL_VERTEX_ATTRIB_ARRAY_NORMALIZED
                          0x88FD, // GL_VERTEX_ATTRIB_ARRAY_INTEGER
                          0x88FE, // GL_VERTEX_ATTRIB_ARRAY_DIVISOR
+                         0x82D4, // GL_VERTEX_ATTRIB_BINDING
+                         0x82D5, // GL_VERTEX_ATTRIB_RELATIVE_OFFSET
                          0x874E -> true; // GL_VERTEX_ATTRIB_ARRAY_LONG (defined, untracked)
                     default -> false;
                 };

@@ -14,10 +14,12 @@ import org.soutalab.facet.vulkan.GlsmBufferState;
  * size still landed the generic target bind, stored the buffer in the
  * indexed slot and recorded the bad range in the executor's ledger,
  * with {@code glGetError} answering {@code GL_NO_ERROR}. GL records
- * {@code GL_INVALID_VALUE} for either and moves no state. Buffer 0 is
- * the unbind form, whose offset/size are ignored, so it stays valid.
- * An indexed buffer bind has no display-list command here (a valid
- * call executes at once, compile included), so the refusal errors at
+ * {@code GL_INVALID_VALUE} for either and moves no state. A negative
+ * offset refuses for buffer 0 too; only the non-positive-size rule
+ * is limited to a nonzero buffer, so buffer 0 with a non-negative
+ * offset stays the valid unbind form whatever its size. An indexed
+ * buffer bind has no display-list command here (a valid call
+ * executes at once, compile included), so the refusal errors at
  * once in every record mode.
  */
 final class IndexedBufferRangeRefusalErrorContractTest {
@@ -114,8 +116,28 @@ final class IndexedBufferRangeRefusalErrorContractTest {
                 assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
                         "the recorded error is read-and-clear");
 
-                // Buffer 0 is the unbind form: offset/size are ignored,
-                // so the common (0, 0, 0) spelling stays valid and unbinds.
+                // Buffer 0 with a negative offset still refuses, and
+                // the refusal does not unbind the seeded buffer.
+                GLSMBuffers.glBindBufferRange(GL_UNIFORM_BUFFER, 3, seeded, 0L, 16L);
+                assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError());
+                for (long size : new long[] {0L, 16L, -1L}) {
+                    GLSMBuffers.glBindBufferRange(GL_UNIFORM_BUFFER, 3, 0, -1L, size);
+                    assertInvalidValue("glBindBufferRange(GL_UNIFORM_BUFFER, 3, 0, -1, "
+                            + size + ")");
+                    assertEquals(seeded, GLSMBuffers.getIndexedBufferBinding(GL_UNIFORM_BUFFER, 3),
+                            "a refused buffer-0 range must not unbind");
+                    assertEquals(seeded, GlsmBufferState.current().bound(GL_UNIFORM_BUFFER),
+                            "a refused buffer-0 range must not move the generic bind");
+                }
+
+                // Buffer 0 with a non-negative offset is the unbind
+                // form and its size is ignored, so the common (0, 0, 0)
+                // spelling and a negative size both stay valid.
+                GLSMBuffers.glBindBufferRange(GL_UNIFORM_BUFFER, 3, 0, 0L, -1L);
+                assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
+                        "unbinding with buffer 0 and an ignored size records no error");
+                assertEquals(0, GLSMBuffers.getIndexedBufferBinding(GL_UNIFORM_BUFFER, 3));
+                GLSMBuffers.glBindBufferRange(GL_UNIFORM_BUFFER, 3, seeded, 0L, 16L);
                 GLSMBuffers.glBindBufferRange(GL_UNIFORM_BUFFER, 3, 0, 0L, 0L);
                 assertEquals(GL11.GL_NO_ERROR, DirectGlExecutor.EXECUTOR.getError(),
                         "unbinding with buffer 0 records no error");
@@ -152,7 +174,17 @@ final class IndexedBufferRangeRefusalErrorContractTest {
             DisplayListManager.glNewList(LIST_ID, GL_COMPILE_AND_EXECUTE);
             GLSMBuffers.glBindBufferRange(GL_UNIFORM_BUFFER, 3, refused, 0L, 0L);
             assertInvalidValue(
-                    "glBindBufferRange(GL_UNIFORM_BUFFER, 3, 0, 0) during GL_COMPILE_AND_EXECUTE");
+                    "glBindBufferRange(GL_UNIFORM_BUFFER, 3, refused, 0, 0) during GL_COMPILE_AND_EXECUTE");
+            DisplayListManager.glEndList();
+            assertEquals(seeded, GLSMBuffers.getIndexedBufferBinding(GL_UNIFORM_BUFFER, 3));
+            assertEquals(seeded, GlsmBufferState.current().bound(GL_UNIFORM_BUFFER));
+
+            // Buffer 0 with a negative offset errors at once in
+            // compile mode too, and does not unbind.
+            DisplayListManager.glNewList(LIST_ID, GL_COMPILE);
+            GLSMBuffers.glBindBufferRange(GL_UNIFORM_BUFFER, 3, 0, -1L, 0L);
+            assertInvalidValue(
+                    "glBindBufferRange(GL_UNIFORM_BUFFER, 3, 0, -1, 0) during GL_COMPILE");
             DisplayListManager.glEndList();
             assertEquals(seeded, GLSMBuffers.getIndexedBufferBinding(GL_UNIFORM_BUFFER, 3));
             assertEquals(seeded, GlsmBufferState.current().bound(GL_UNIFORM_BUFFER));

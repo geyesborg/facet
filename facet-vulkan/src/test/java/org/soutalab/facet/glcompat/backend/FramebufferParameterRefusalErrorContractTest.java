@@ -9,14 +9,13 @@ import org.junit.jupiter.api.Test;
  * contract: exactly five pnames are defined (the
  * ARB_framebuffer_no_attachments default width/height/layers/samples
  * and fixed-sample-locations). An undefined pname is GL_INVALID_ENUM,
- * a negative size/count or a fixed-sample-locations value other than
- * GL_TRUE/GL_FALSE is GL_INVALID_VALUE, and an undefined target is
- * GL_INVALID_ENUM; a refused call moves no ledger entry. Unguarded,
- * an undefined pname vanished silently and a negative size was
- * stored in the ledger, both with GL_NO_ERROR. Validation runs
- * before the record is used, so a refusal records its error even on
- * the default framebuffer / an unknown named framebuffer, while a
- * valid call there stays a silent no-op.
+ * a negative size/count is GL_INVALID_VALUE, an undefined target is
+ * GL_INVALID_ENUM, and a defined pname with a valid value on the
+ * default framebuffer (bound form) or an unknown name (named form)
+ * is GL_INVALID_OPERATION; a refused call moves no ledger entry.
+ * Fixed-sample-locations is a boolean: any nonzero param is GL_TRUE.
+ * Pname/value validation runs before the existence check, so those
+ * refusals record even on the default framebuffer / an unknown name.
  */
 class FramebufferParameterRefusalErrorContractTest {
 
@@ -31,6 +30,7 @@ class FramebufferParameterRefusalErrorContractTest {
     private static final int GL_NO_ERROR = 0;
     private static final int GL_INVALID_ENUM = 0x0500;
     private static final int GL_INVALID_VALUE = 0x0501;
+    private static final int GL_INVALID_OPERATION = 0x0502;
 
     private static final int[] SIZE_PNAMES = {
             GL_FRAMEBUFFER_DEFAULT_WIDTH, GL_FRAMEBUFFER_DEFAULT_HEIGHT,
@@ -91,7 +91,7 @@ class FramebufferParameterRefusalErrorContractTest {
     }
 
     @Test
-    void fixedSampleLocationsAcceptsOnlyTrueAndFalse() {
+    void fixedSampleLocationsIsBooleanAnyNonzeroIsTrue() {
         DirectGlRuntime runtime = new DirectGlRuntime();
         DirectGlFramebufferController controller = runtime.framebufferController;
         int fbo = controller.genFramebuffers();
@@ -100,12 +100,16 @@ class FramebufferParameterRefusalErrorContractTest {
                 "fixed-sample-locations defaults to GL_TRUE");
         for (int param : new int[] {2, -1, Integer.MAX_VALUE}) {
             controller.namedFramebufferParameteri(
+                    fbo, GL_FRAMEBUFFER_DEFAULT_FIXED_SAMPLE_LOCATIONS, 0);
+            assertEquals(GL_NO_ERROR, runtime.stateTracker.getError(),
+                    "GL_FALSE records no error");
+            controller.namedFramebufferParameteri(
                     fbo, GL_FRAMEBUFFER_DEFAULT_FIXED_SAMPLE_LOCATIONS, param);
-            assertEquals(GL_INVALID_VALUE, runtime.stateTracker.getError(),
-                    "param " + param + " is not GL_TRUE/GL_FALSE");
+            assertEquals(GL_NO_ERROR, runtime.stateTracker.getError(),
+                    "nonzero param " + param + " is GL_TRUE, not an error");
             assertEquals(1, controller.getNamedFramebufferParameteri(
                     fbo, GL_FRAMEBUFFER_DEFAULT_FIXED_SAMPLE_LOCATIONS),
-                    "a refused call keeps GL_TRUE");
+                    "a nonzero param reads back as GL_TRUE");
         }
         controller.namedFramebufferParameteri(
                 fbo, GL_FRAMEBUFFER_DEFAULT_FIXED_SAMPLE_LOCATIONS, 0);
@@ -166,13 +170,35 @@ class FramebufferParameterRefusalErrorContractTest {
                 999999, GL_FRAMEBUFFER_DEFAULT_WIDTH, -1);
         assertEquals(GL_INVALID_VALUE, runtime.stateTracker.getError(),
                 "negative size records for an unknown named framebuffer");
+        // A defined pname with a valid value reaches the existence
+        // check: the default framebuffer and an unknown (or zero)
+        // named framebuffer are GL_INVALID_OPERATION, on every target.
+        for (int target : new int[] {
+                GL_FRAMEBUFFER, GL_DRAW_FRAMEBUFFER, GL_READ_FRAMEBUFFER}) {
+            controller.framebufferParameteri(target, GL_FRAMEBUFFER_DEFAULT_WIDTH, 320);
+            assertEquals(GL_INVALID_OPERATION, runtime.stateTracker.getError(),
+                    "a valid call on the default framebuffer records"
+                            + " GL_INVALID_OPERATION (target 0x"
+                            + Integer.toHexString(target) + ")");
+        }
         controller.framebufferParameteri(
-                GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_WIDTH, 320);
+                GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_FIXED_SAMPLE_LOCATIONS, 2);
+        assertEquals(GL_INVALID_OPERATION, runtime.stateTracker.getError(),
+                "a boolean fixed-sample-locations value is valid, so the"
+                        + " default framebuffer records GL_INVALID_OPERATION");
+        for (int name : new int[] {0, 999999}) {
+            controller.namedFramebufferParameteri(
+                    name, GL_FRAMEBUFFER_DEFAULT_WIDTH, 320);
+            assertEquals(GL_INVALID_OPERATION, runtime.stateTracker.getError(),
+                    "a valid call on unknown named framebuffer " + name
+                            + " records GL_INVALID_OPERATION");
+        }
+        // A bound external name has no internal record but is not the
+        // default framebuffer, so it keeps the silent no-op.
+        controller.bindFramebuffer(GL_FRAMEBUFFER, 424242);
+        controller.framebufferParameteri(GL_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_WIDTH, 320);
         assertEquals(GL_NO_ERROR, runtime.stateTracker.getError(),
-                "a valid call on the default framebuffer stays a silent no-op");
-        controller.namedFramebufferParameteri(
-                999999, GL_FRAMEBUFFER_DEFAULT_WIDTH, 320);
-        assertEquals(GL_NO_ERROR, runtime.stateTracker.getError(),
-                "a valid call on an unknown named framebuffer stays a silent no-op");
+                "a valid call on a bound external name stays a silent no-op");
+        controller.bindFramebuffer(GL_FRAMEBUFFER, 0);
     }
 }
