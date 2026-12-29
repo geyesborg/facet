@@ -53,6 +53,7 @@ public final class SlabRegion implements SlabAllocator {
     private long[] pendingSizes = new long[8];
     private long[] pendingTimelines = new long[8];
     private int pendingCount;
+    private long pendingFreeBytes;
     private long usedBytes;
 
     public SlabRegion(long capacityBytes) {
@@ -141,7 +142,7 @@ public final class SlabRegion implements SlabAllocator {
 
     /** Defers the return of a range until the completion currency passes {@code timelineValue}. */
     public void releaseDeferred(long offset, long sizeBytes, long timelineValue) {
-        if (offset < 0L || sizeBytes <= 0L || offset + sizeBytes > capacity) {
+        if (offset < 0L || sizeBytes <= 0L || sizeBytes > capacity - offset) {
             throw new IllegalArgumentException("release range [" + offset + ", +" + sizeBytes
                     + ") is outside the region of " + capacity + " bytes");
         }
@@ -155,6 +156,7 @@ public final class SlabRegion implements SlabAllocator {
         pendingSizes[pendingCount] = sizeBytes;
         pendingTimelines[pendingCount] = timelineValue;
         pendingCount++;
+        pendingFreeBytes += sizeBytes;
     }
 
     /**
@@ -164,7 +166,7 @@ public final class SlabRegion implements SlabAllocator {
      * and amplify the slab fill that refused them.
      */
     public void releaseImmediate(long offset, long sizeBytes) {
-        if (offset < 0L || sizeBytes <= 0L || offset + sizeBytes > capacity) {
+        if (offset < 0L || sizeBytes <= 0L || sizeBytes > capacity - offset) {
             throw new IllegalArgumentException("release range [" + offset + ", +" + sizeBytes
                     + ") is outside the region of " + capacity + " bytes");
         }
@@ -186,6 +188,7 @@ public final class SlabRegion implements SlabAllocator {
                 pendingSizes[i] = pendingSizes[last];
                 pendingTimelines[i] = pendingTimelines[last];
                 usedBytes -= size;
+                pendingFreeBytes -= size;
                 insertRun(offset, size);
             }
         }
@@ -193,6 +196,10 @@ public final class SlabRegion implements SlabAllocator {
 
     public int pendingFreeCount() {
         return pendingCount;
+    }
+
+    public long pendingFreeBytes() {
+        return pendingFreeBytes;
     }
 
     private void insertRun(long offset, long size) {
