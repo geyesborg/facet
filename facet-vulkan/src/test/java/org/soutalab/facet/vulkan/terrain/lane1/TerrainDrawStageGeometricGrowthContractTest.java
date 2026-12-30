@@ -74,6 +74,10 @@ class TerrainDrawStageGeometricGrowthContractTest {
                 "no exact-fit packed growth remains");
         assertFalse(source.contains("new int[Math.max(wordsNeeded, 16)]"),
                 "no exact-fit cached-packed growth remains");
+        assertTrue(source.contains("if (packed.length < capacity * 16)"),
+                "cache-capacity growth never shrinks a larger packed buffer");
+        assertFalse(source.contains("\n                packed = new int[capacity * 16];"),
+                "no unconditional packed reset remains");
     }
 
     private static String read(String repoRelative) throws IOException {
