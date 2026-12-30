@@ -30,6 +30,41 @@ public final class HandLightSupply {
     public static void supply(int mainHandLightLevel, int offHandLightLevel,
             PackDirectives directives) {
         GroupLighting.facet$supplyHandLight(mainHandLightLevel, offHandLightLevel, directives);
+        reportSupply(mainHandLightLevel, offHandLightLevel,
+                GroupLighting.facet$suppliedDynamicHandLight(),
+                GroupLighting.facet$suppliedOldHandLight());
+    }
+
+    // The permanent instrument the #2761 acceptance leg reads (the supply
+    // seat's counterpart to FACET_HAND_LIGHT's static seed pair): one
+    // FACET_HAND_LIGHT_SUPPLY line per distinct supplied tuple, routed
+    // through FacetLogLimiter so the tag stays bounded. The contribution
+    // is the pure core's value for exactly the inputs the payload seat
+    // consumed, so a leg can check (dynamic off or empty hands -> 0,
+    // lit hand -> > 0) from the run log alone.
+    private static String lastReportedSupply;
+
+    private static void reportSupply(int mainHandLightLevel, int offHandLightLevel,
+            boolean dynamicHandLight, boolean oldHandLight) {
+        int contribution = (int) GroupLighting.handLightContribution(
+                mainHandLightLevel, offHandLightLevel, dynamicHandLight, oldHandLight)[0];
+        String line = supplyReportLine(mainHandLightLevel, offHandLightLevel,
+                dynamicHandLight, oldHandLight, contribution);
+        if (line.equals(lastReportedSupply)) {
+            return;
+        }
+        lastReportedSupply = line;
+        FacetLogLimiter.emit(line);
+    }
+
+    /** The one FACET_HAND_LIGHT_SUPPLY line for a supplied tuple and its contribution. */
+    static String supplyReportLine(int mainHandLightLevel, int offHandLightLevel,
+            boolean dynamicHandLight, boolean oldHandLight, int contribution) {
+        return "[Facet] FACET_HAND_LIGHT_SUPPLY main=" + mainHandLightLevel
+                + " off=" + offHandLightLevel
+                + " dynamic=" + dynamicHandLight
+                + " old=" + oldHandLight
+                + " contribution=" + contribution;
     }
 
     /** The main-hand light level of the last supply (0 until the first one). */
