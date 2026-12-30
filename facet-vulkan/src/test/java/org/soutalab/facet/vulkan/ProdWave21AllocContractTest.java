@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Equivalence contracts for the prodwave21 allocation levers (q-facet-v040-0780,
  * DS-PRODWAVE19-OUT candidates 5/6/7): the pooled PointLight carrier keeps the
  * record's value semantics, the lane-1 frontend routes its per-frame segments
- * through the cached mapped() helper, and the backend adapter caches the
+ * through the cached mapped() helper, and the backend adapter ring-caches the
  * per-pass ActiveRenderTargets record keyed on its six defining values.
  *
  * <p>Structural seat: the mapped()-cache routing and adapter cache-key pins
@@ -84,8 +84,10 @@ class ProdWave21AllocContractTest {
     void adapterCachesRenderTargetsAndPoolsLights() throws IOException {
         String source = Files.readString(findRepoFile(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java"));
-        assertTrue(source.contains("this.cachedColorView != colorView"),
-                "the render-target cache is keyed on the color view");
+        assertEquals(2, source.split(java.util.regex.Pattern.quote("this.lane1TargetsCache.getOrCreate("), -1).length - 1,
+                "both terrain seats route through the Lane 1 target ring cache");
+        assertTrue(source.contains("this.colorViews[i] == colorView"),
+                "the render-target ring cache is keyed on the color view");
         assertTrue(source.contains("lights.get(slot).set(x, y, z, radius, red, green, blue, intensity)"),
                 "pooled lights are rewritten in place");
         assertTrue(source.contains("while (lights.size() > slot)"),
