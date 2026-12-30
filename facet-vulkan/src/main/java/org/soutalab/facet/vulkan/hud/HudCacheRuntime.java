@@ -1,8 +1,10 @@
 package org.soutalab.facet.vulkan.hud;
 
 import org.soutalab.facet.core.DebugProps;
+import org.soutalab.facet.vulkan.FacetFramePacing;
 import org.soutalab.facet.vulkan.VulkanContext;
 import org.soutalab.facet.vulkan.VulkanDepthFormat;
+import org.soutalab.facet.vulkan.VulkanSwapchain;
 import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
 
 import java.util.EnumMap;
@@ -104,6 +106,14 @@ public final class HudCacheRuntime {
     // every write still happens under that lock (configure/resetForTest).
     private static volatile boolean enabled;
     private static int refreshHz = 10;
+    /**
+     * The #3410 redraw cap opt-out (config {@code capHudRedrawAtRefresh}, default on):
+     * when off, deferrable cycle starts are uncapped exactly as before the gate.
+     */
+    private static volatile boolean redrawGateEnabled = true;
+    // Test seams for the gate interval selection; null means read production state.
+    private static Boolean redrawGateVsyncOverride;
+    private static Long redrawGateIntervalOverride;
     private static VulkanContext context;
     private static HudCacheTarget target;
     /**
@@ -1034,7 +1044,8 @@ public final class HudCacheRuntime {
             // boundary between the frame's main render and its HUD draws.
             compositeSeat.worldStageReadback();
         }
-        HudPassPartition.Range range = scheduler.beginFrame(Math.max(1, groupCountHint), null);
+        HudPassPartition.Range range = scheduler.beginFrame(Math.max(1, groupCountHint), null,
+                System.nanoTime(), redrawGateIntervalNanos());
         passCaptureFailed = false;
         passInFlight = range != null;
         currentRange = range;
@@ -1324,6 +1335,69 @@ public final class HudCacheRuntime {
         return ridingBypassFrames;
     }
 
+    /** Pushes the #3410 redraw-cap opt-out in from config through the settings bridge. */
+    public static synchronized void setRedrawGateEnabled(boolean enabled) {
+        redrawGateEnabled = enabled;
+    }
+
+    /**
+     * The interval deferrable cycle starts are capped at this frame (#3410), or 0 for
+     * uncapped. The cap applies only where a retained face actually covers the held
+     * frames - cache enabled, a completed front face presentable, a composite seat
+     * wired - and only with vsync off, since vsync on already presents at refresh.
+     * The interval is the SDL-measured refresh only, never the pacing fallback or a
+     * pacing target; unmeasured reads 0 and stays uncapped. Always-Live elements,
+     * user exclusions, the animated/glint HOTBAR and open GUI screens draw straight
+     * to the main target with no retained face and are not gated by this seat.
+     */
+    private static long redrawGateIntervalNanos() {
+        boolean vsync = redrawGateVsyncOverride != null
+                ? redrawGateVsyncOverride.booleanValue()
+                : VulkanSwapchain.vsyncRequested();
+        long measured = redrawGateIntervalOverride != null
+                ? redrawGateIntervalOverride.longValue()
+                : FacetFramePacing.measuredRefreshIntervalNanos();
+        return redrawGateInterval(redrawGateEnabled, vsync, presentable(),
+                compositeSeat != null, measured);
+    }
+
+    /** Pure form of {@link #redrawGateIntervalNanos()} so the contract tests pin every route. */
+    static long redrawGateInterval(boolean gateEnabled, boolean vsync, boolean presentable,
+                                   boolean compositeWired, long measuredIntervalNanos) {
+        if (!gateEnabled || vsync || !presentable || !compositeWired) {
+            return 0L;
+        }
+        return HudRefreshGate.facet$validInterval(measuredIntervalNanos)
+                ? measuredIntervalNanos : 0L;
+    }
+
+    /**
+     * Whether the {@code FACET_HUD_CACHE} census line is due at this GUI-frame count.
+     * With periodic logs opted in the line repeats every 60 GUI frames, as before.
+     * Without that opt-in it still prints at bounded decade counts (60, 600, 6,000,
+     * 60,000 GUI frames per recorder): the Dec 29, 2026 RTX 4080 leg armed only the
+     * harness {@code passSplit} key, which does not enable periodic logs, so both arms
+     * produced no census line at all and gate engagement could not be read from the
+     * log. Four bounded lines let a leg read the counters and their deltas without
+     * turning the census into per-frame log spam; repeats stay opt-in.
+     */
+    public static boolean censusLineDue(long guiFrames, boolean periodicLogs) {
+        if (guiFrames <= 0L) {
+            return false;
+        }
+        if (periodicLogs) {
+            return guiFrames % 60L == 0L;
+        }
+        return guiFrames == 60L || guiFrames == 600L
+                || guiFrames == 6_000L || guiFrames == 60_000L;
+    }
+
+    /** Test seam: pins the gate's vsync/measured-interval inputs; nulls restore production. */
+    static synchronized void setRedrawGateInputsForTest(Boolean vsync, Long intervalNanos) {
+        redrawGateVsyncOverride = vsync;
+        redrawGateIntervalOverride = intervalNanos;
+    }
+
     /**
      * Immediate invalidation from the forge control point (structural or fingerprint).
      * Structural invalidation abandons any in-flight cycle at once: a resize, world, screen or
@@ -1477,7 +1551,10 @@ public final class HudCacheRuntime {
                 + " presentable=" + presentable()
                 + " compositeWired=" + compositeWired()
                 + " riding=" + ridingActive
-                + " ridingBypassFrames=" + ridingBypassFrames;
+                + " ridingBypassFrames=" + ridingBypassFrames
+                + " redrawGateEnabled=" + redrawGateEnabled
+                + " redrawGateIntervalNanos=" + redrawGateIntervalNanos()
+                + " gatedCycleStarts=" + (scheduler == null ? 0L : scheduler.gatedCycleStarts());
     }
 
     // -- test seam (the caller census flag is a process property; tests drive the state directly) --
@@ -1542,6 +1619,9 @@ public final class HudCacheRuntime {
         hotbarTransitionSkips = 0L;
         hotbarLiveAnimated = false;
         hotbarTransitionPending = null;
+        redrawGateEnabled = true;
+        redrawGateVsyncOverride = null;
+        redrawGateIntervalOverride = null;
         INVALIDATIONS.clear();
     }
 }

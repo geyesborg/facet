@@ -94,6 +94,51 @@ class HudCacheRuntimeContractTest {
     }
 
     @Test
+    void redrawGateIntervalSelectionPinsEveryRoute() {
+        long interval = 16_700_000L;
+        assertEquals(interval, HudCacheRuntime.redrawGateInterval(
+                true, false, true, true, interval),
+                "vsync off + presentable + composite wired + measured: capped");
+        assertEquals(0L, HudCacheRuntime.redrawGateInterval(
+                false, false, true, true, interval), "opt-out is uncapped");
+        assertEquals(0L, HudCacheRuntime.redrawGateInterval(
+                true, true, true, true, interval), "vsync on is uncapped");
+        assertEquals(0L, HudCacheRuntime.redrawGateInterval(
+                true, false, false, true, interval),
+                "no presentable face to cover held frames: uncapped");
+        assertEquals(0L, HudCacheRuntime.redrawGateInterval(
+                true, false, true, false, interval),
+                "composite unwired: uncapped");
+        assertEquals(0L, HudCacheRuntime.redrawGateInterval(
+                true, false, true, true, 0L), "unmeasured refresh is uncapped");
+        assertEquals(0L, HudCacheRuntime.redrawGateInterval(
+                true, false, true, true, 5L), "absurd interval is uncapped");
+    }
+
+    @Test
+    void censusLineDueBoundsDefaultLinesAndKeepsPeriodicCadence() {
+        // Without the periodic-logs opt-in (the Dec 29, 2026 leg armed only
+        // passSplit, which does not enable it) the census still prints at bounded
+        // decade GUI-frame counts, so gate engagement is readable from the log.
+        assertTrue(HudCacheRuntime.censusLineDue(60L, false));
+        assertTrue(HudCacheRuntime.censusLineDue(600L, false));
+        assertTrue(HudCacheRuntime.censusLineDue(6_000L, false));
+        assertTrue(HudCacheRuntime.censusLineDue(60_000L, false));
+        assertFalse(HudCacheRuntime.censusLineDue(0L, false));
+        assertFalse(HudCacheRuntime.censusLineDue(59L, false));
+        assertFalse(HudCacheRuntime.censusLineDue(120L, false),
+                "default census must not repeat every 60 frames");
+        assertFalse(HudCacheRuntime.censusLineDue(600_000L, false),
+                "default census stays bounded");
+        // Opted in, the established every-60-GUI-frames cadence is unchanged.
+        assertTrue(HudCacheRuntime.censusLineDue(60L, true));
+        assertTrue(HudCacheRuntime.censusLineDue(120L, true));
+        assertTrue(HudCacheRuntime.censusLineDue(600_000L, true));
+        assertFalse(HudCacheRuntime.censusLineDue(0L, true));
+        assertFalse(HudCacheRuntime.censusLineDue(61L, true));
+    }
+
+    @Test
     void perTickVanillaInvalidationDoesNotStarveAMultiPassCycle() {
         // Fingerprint fields such as air (underwater) and hurt time change on consecutive
         // ticks. At one tick per frame - any frame rate below 20 fps per pass - a hard
