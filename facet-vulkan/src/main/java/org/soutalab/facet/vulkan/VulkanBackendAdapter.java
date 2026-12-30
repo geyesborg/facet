@@ -435,17 +435,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     private final float[] prepareGathered = new float[4 * DynamicLightService.MAX_LIGHTS];
     private final java.util.ArrayList<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight>
             prepareLights = new java.util.ArrayList<>();
-    // facet$lane1DrawLayer target cache: the ActiveRenderTargets record is a pure
-    // function of these six values, so one instance is rebuilt only when one changes
-    // (List.copyOf on the List.of argument returns the same list, so the cached
-    // record is bit-identical to a fresh one).
-    private org.soutalab.facet.core.frame.ActiveRenderTargets cachedTargets;
-    private long cachedColorView;
-    private int cachedColorFormat;
-    private long cachedDepthView;
-    private int cachedDepthFormat;
-    private int cachedTargetWidth;
-    private int cachedTargetHeight;
+    // #1822: the Lane 1 terrain target cache shared by the inline seat
+    // (facet$lane1DrawLayer) and the deferred replay seat (facet$replayLane1Pass).
+    // The ActiveRenderTargets record is a pure function of its six inputs, and the
+    // borrowed swapchain colour view rotates per frame, so the previous single-slot
+    // cache missed on the first terrain pass of nearly every borrowed frame and
+    // rebuilt the record (plus its List.of and two RenderTargetViews) each time.
+    // The ring holds every swapchain borrow view plus the owned fallback at once,
+    // on the same shape as PresentSwapchain.SeatTargetsCache and
+    // FrameCoordinator.MainFramePublicationCache.
+    private final Lane1TargetsCache lane1TargetsCache = new Lane1TargetsCache();
 
     @Override
     public void facet$setTextureCellTable(int[] packedCells) {
@@ -960,29 +959,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             } else {
                 this.frameCoordinator.mainCoalescedHits++;
             }
-            org.soutalab.facet.core.frame.ActiveRenderTargets targets = this.cachedTargets;
-            if (targets == null || this.cachedColorView != colorView || this.cachedColorFormat != colorFormat
-                    || this.cachedDepthView != depthView || this.cachedDepthFormat != depthFormat
-                    || this.cachedTargetWidth != this.funnel.targetWidth
-                    || this.cachedTargetHeight != this.funnel.targetHeight) {
-                targets = new org.soutalab.facet.core.frame.ActiveRenderTargets(
-                        java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
-                                colorView, colorFormat,
-                                org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
-                                org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
-                        new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
-                                depthView, depthFormat,
-                                org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
-                                org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE),
-                        this.funnel.targetWidth, this.funnel.targetHeight);
-                this.cachedTargets = targets;
-                this.cachedColorView = colorView;
-                this.cachedColorFormat = colorFormat;
-                this.cachedDepthView = depthView;
-                this.cachedDepthFormat = depthFormat;
-                this.cachedTargetWidth = this.funnel.targetWidth;
-                this.cachedTargetHeight = this.funnel.targetHeight;
-            }
+            org.soutalab.facet.core.frame.ActiveRenderTargets targets =
+                    this.lane1TargetsCache.getOrCreate(colorView, colorFormat,
+                            depthView, depthFormat, this.funnel.targetWidth, this.funnel.targetHeight);
             org.soutalab.facet.core.shader.TerrainPassKind kind =
                     TERRAIN_PASS_KINDS[layerOrdinal];
             int passSlot = this.funnel.facet$beginNamedPassTimestamp();
@@ -1450,29 +1429,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             } else {
                 this.frameCoordinator.mainCoalescedHits++;
             }
-            org.soutalab.facet.core.frame.ActiveRenderTargets targets = this.cachedTargets;
-            if (targets == null || this.cachedColorView != colorView || this.cachedColorFormat != colorFormat
-                    || this.cachedDepthView != depthView || this.cachedDepthFormat != depthFormat
-                    || this.cachedTargetWidth != op.targetWidth
-                    || this.cachedTargetHeight != op.targetHeight) {
-                targets = new org.soutalab.facet.core.frame.ActiveRenderTargets(
-                        java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
-                                colorView, colorFormat,
-                                org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
-                                org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
-                        new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
-                                depthView, depthFormat,
-                                org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
-                                org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE),
-                        op.targetWidth, op.targetHeight);
-                this.cachedTargets = targets;
-                this.cachedColorView = colorView;
-                this.cachedColorFormat = colorFormat;
-                this.cachedDepthView = depthView;
-                this.cachedDepthFormat = depthFormat;
-                this.cachedTargetWidth = op.targetWidth;
-                this.cachedTargetHeight = op.targetHeight;
-            }
+            org.soutalab.facet.core.frame.ActiveRenderTargets targets =
+                    this.lane1TargetsCache.getOrCreate(colorView, colorFormat,
+                            depthView, depthFormat, op.targetWidth, op.targetHeight);
             int passSlot = this.funnel.facet$beginNamedPassTimestamp();
             String statsPass = Lane2ImmediateRecorder.facet$lane1PassTimingName(op.terrainKind);
             // q-facet-v040-1896: the terrain worker gate, mirrored from the inline seat.
@@ -3328,6 +3287,76 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     @Override
     public void updateTimings() {
         this.frameCoordinator.updateTimings();
+    }
+
+    /**
+     * Small fixed-size associative cache for the Lane 1 terrain
+     * {@link org.soutalab.facet.core.frame.ActiveRenderTargets}, keyed by every
+     * non-constant input {@code (colorView, colorFormat, depthView, depthFormat,
+     * width, height)}; the load/store ops are the constant LOAD/STORE pair both
+     * terrain seats record with. Holds all swapchain borrow views plus the owned
+     * fallback view across frames; any resize, swapchain rebuild, format change,
+     * or handle replacement misses and builds a fresh immutable record, exactly as
+     * the single-slot cache it replaces did. An entry is only ever returned when
+     * its whole key equals the handles the caller just read live from the frame
+     * target, and the record is a pure function of that key, so a retained entry
+     * can never resurrect a retired view: a dead handle is never asked for, and a
+     * reused handle value with the same formats and extent names the identical
+     * record a fresh build would produce. Not thread-safe, on the same terms as
+     * the single-slot cache and the two sibling caches: the inline seat runs on
+     * the client thread and the replay seat on the render thread, and a deferred
+     * frame either captures the layer (never reaching this cache) or flushes and
+     * awaits the render thread idle before drawing inline.
+     */
+    static final class Lane1TargetsCache {
+        static final int CAPACITY = 8;
+
+        private final long[] colorViews = new long[CAPACITY];
+        private final int[] colorFormats = new int[CAPACITY];
+        private final long[] depthViews = new long[CAPACITY];
+        private final int[] depthFormats = new int[CAPACITY];
+        private final int[] widths = new int[CAPACITY];
+        private final int[] heights = new int[CAPACITY];
+        private final org.soutalab.facet.core.frame.ActiveRenderTargets[] values =
+                new org.soutalab.facet.core.frame.ActiveRenderTargets[CAPACITY];
+        private int count;
+        private int cursor;
+
+        org.soutalab.facet.core.frame.ActiveRenderTargets getOrCreate(
+                long colorView, int colorFormat, long depthView, int depthFormat,
+                int width, int height) {
+            for (int i = 0; i < this.count; i++) {
+                if (this.colorViews[i] == colorView
+                        && this.depthViews[i] == depthView
+                        && this.widths[i] == width
+                        && this.heights[i] == height
+                        && this.colorFormats[i] == colorFormat
+                        && this.depthFormats[i] == depthFormat) {
+                    return this.values[i];
+                }
+            }
+            org.soutalab.facet.core.frame.ActiveRenderTargets created =
+                    new org.soutalab.facet.core.frame.ActiveRenderTargets(
+                            java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                    colorView, colorFormat,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
+                            new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                    depthView, depthFormat,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE),
+                            width, height);
+            int slot = this.count < CAPACITY ? this.count++ : this.cursor;
+            this.cursor = (slot + 1) % CAPACITY;
+            this.colorViews[slot] = colorView;
+            this.colorFormats[slot] = colorFormat;
+            this.depthViews[slot] = depthView;
+            this.depthFormats[slot] = depthFormat;
+            this.widths[slot] = width;
+            this.heights[slot] = height;
+            this.values[slot] = created;
+            return created;
+        }
     }
 
 }
