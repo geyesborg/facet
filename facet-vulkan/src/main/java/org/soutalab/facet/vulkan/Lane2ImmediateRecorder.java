@@ -27463,10 +27463,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 }
                 long vertexBuffer = this.context.facet$frameLinearRing().buffer(this.frame.frameSlot);
                 long indexBuffer = this.context.sharedQuadIndexBuffer().buffer();
-                // The segment's draws record here, not at capture: the drain loop issued each
-                // captured group's viewport/scissor/bias/blend/stencil into whatever buffer and
-                // pass were open when the group was captured, and bindState dedups against the
-                // trackers those capture-time issues left. Anything between capture and this
+                // The segment's draws record here, not at capture, and bindState dedups against
+                // trackers that describe whatever drew before the segment. Anything between capture and this
                 // execution that switched the buffer or bound a pipeline declaring fewer
                 // dynamic states (a clear, a composite, an aux splice the drain-head reset in
                 // #2567 cannot see, because it already ran) leaves the trackers describing
@@ -27611,35 +27609,35 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         p.stateCount = stateCount;
         for (int s = 0; s < stateCount; s++) {
             ImmediateGroup donor = this.batchStateDonors.get(s);
-            int[] vp = donor.viewportValues;
-            if (vp != null && vp.length >= 4) {
-                int[] rect = facet$viewportScissorRectInto(vp, donor.scissorBox, donor.scissorEnabled,
-                        areaW, areaH, this.viewportRectScratch);
-                int vx = rect[0];
-                int vy = rect[1];
-                int vw = rect[2];
-                int vh = rect[3];
-                int sx = rect[4];
-                int sy = rect[5];
-                int sw = rect[6];
-                int sh = rect[7];
-                if (targetFlipped) {
-                    vy = PresentFlip.flipViewportY(areaH, vy);
-                    vh = -vh;
-                    sy = PresentFlip.flipY(areaH, sy, sh);
-                }
-                p.stateHasViewport[s] = true;
-                p.stateVpX[s] = vx;
-                p.stateVpY[s] = vy;
-                p.stateVpW[s] = vw;
-                p.stateVpH[s] = vh;
-                p.stateScX[s] = sx;
-                p.stateScY[s] = sy;
-                p.stateScW[s] = sw;
-                p.stateScH[s] = sh;
-            } else {
-                p.stateHasViewport[s] = false;
+            // A donor with no viewport of its own still owns a scissor and a depth
+            // range: snapshot the full pass area the inline seat would issue, so the
+            // worker never inherits the previous state's rectangle or clip.
+            int[] vp = facet$viewportOrArea(donor.viewportValues, areaW, areaH,
+                    this.fullAreaViewportScratch);
+            int[] rect = facet$viewportScissorRectInto(vp, donor.scissorBox, donor.scissorEnabled,
+                    areaW, areaH, this.viewportRectScratch);
+            int vx = rect[0];
+            int vy = rect[1];
+            int vw = rect[2];
+            int vh = rect[3];
+            int sx = rect[4];
+            int sy = rect[5];
+            int sw = rect[6];
+            int sh = rect[7];
+            if (targetFlipped) {
+                vy = PresentFlip.flipViewportY(areaH, vy);
+                vh = -vh;
+                sy = PresentFlip.flipY(areaH, sy, sh);
             }
+            p.stateHasViewport[s] = true;
+            p.stateVpX[s] = vx;
+            p.stateVpY[s] = vy;
+            p.stateVpW[s] = vw;
+            p.stateVpH[s] = vh;
+            p.stateScX[s] = sx;
+            p.stateScY[s] = sy;
+            p.stateScW[s] = sw;
+            p.stateScH[s] = sh;
             boolean particle = donor.formatId == VulkanImmediateFormats.PARTICLE;
             int[] st = donor.state;
             int compareOp = (st != null && st.length > 7) ? facet$vkCompareOp(st[7]) : VK_COMPARE_OP_LESS_OR_EQUAL;
@@ -29153,7 +29151,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     /**
-     * One group's blend constants and stencil state (#1822), the drain loop's two seats in one call:
+     * One group's blend constants and stencil state (#1822), the fallback seat's two issuers in one call:
      * drawPendingImmediateForTarget has run over HugeMethodLimit before, so its seats call out
      * rather than spell the four colour reads inline.
      */
@@ -30617,13 +30615,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         eligibilityPrepared = prepared;
                         if (!batchEligible) {
                             // This group will not be captured (the draw site decides finally, after the probe
-                            // borrow): a segment open in front of it executes here, before this group's own
-                            // viewport issuance, so no command state has to be re-issued after it.
+                            // borrow): a segment open in front of it executes here, before the fallback seat
+                            // issues this group's own state below.
                             facet$flushBatchSegment();
                         }
                     }
-                    facet$setGroupViewport(groupStack, group, this.passAreaWidth, this.passAreaHeight);
-                    // After the viewport and before the draw: the read-back records what the command will actually fetch
+                    // No dynamic state is issued here. A captured group is re-issued by the segment's
+                    // bindState (inline) or the offload packet's state table (worker) in the buffer its
+                    // draws record into, after the execution seat resets the trackers; a refused group
+                    // is issued unconditionally at the fallback seat below. Issuing here as well was
+                    // dead JNI on every route - the captured route overwrote it before any draw read
+                    // it, and the fallback re-issued it - and it left the trackers describing a group
+                    // that had not drawn yet.
+                    // Before the draw: the read-back records what the command will actually fetch
                     // from the group's slice, which is the one fact the accept-time reads cannot supply.
                     this.highlightProbe.facet$probeReadBack(group, mesh);
                     // The #1608 draw-record read-back (q-facet-v040-1712) shares this seat: the push block
@@ -30633,29 +30637,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 this.frame.frameId);
                     }
                     prepared = this.highlightProbe.facet$probeBorrowPipeline(group, prepared);
-                    // BH-11: GL's polygon offset, applied as this group's depth bias. It is command state - one
-                    // pipeline serves every offset the game sets, which is why the pipelines declare
-                    // VK_DYNAMIC_STATE_DEPTH_BIAS and depthBiasEnable. The two names are swapped between the APIs: GL's
-                    // units is Vulkan's constant factor and GL's factor is Vulkan's slope factor, with the sign carrying
-                    // across unchanged (smaller is nearer in both). Block entities and the break overlay are the callers:
-                    // with the offset dropped, the TESR and the block face it sits on z-fight. Issued only when the game
-                    // has actually called glPolygonOffset, so a scene that never uses it pays one branch.
-                    // The group's own captured offset, not the live record: vanilla enables the offset around the break
-                    // overlay's draws and disables it immediately after, so a group flushed later used to read the
-                    // disabled state and draw the overlay with no bias at all (measured: 62 glPolygonOffset calls, the
-                    // overlay in the frame, and immediateDepthBiasedGroups=0).
-                    facet$issueGroupDepthBias(group);
-                    // #1822: the group's blend constants, beside the bias - every
-                    // immediate pipeline declares them dynamic, so the first group of
-                    // a buffer must issue (the NaN tracker) and a group whose colour
-                    // moved re-issues; a batch-captured group is re-issued by the
-                    // segment's bindState at its state change.
-                    // The group's stencil state rides the same call (#1822), on the same terms
-                    // (resolved against the open pass's depth format).
-                    facet$issueGroupBlendStencil(group);
-                    // R-155: the group's line width, beside the bias - the line pipeline declares it
-                    // dynamic, and the direct draws below run under the state issued here.
-                    facet$issueGroupLineWidth(group, prepared);
                     // Merging a run of consecutive groups into one draw was the last structural idea for this loop and it
                     // is not available: every group pushes its own matrices, so two groups only share a draw when their
                     // push-constant blocks are byte-identical, which in the world window means groups that share a
@@ -30679,8 +30660,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     boolean fallbackDrawn = false;
                     if (!batchCaptured) {
                         facet$flushBatchSegment();
-                        // This group's own state, issued above before the capture attempt, is issued
-                        // again unconditionally - not only when the flush just executed a segment.
+                        // This group's own state is issued here unconditionally - not only when the
+                        // flush just executed a segment.
                         // The capture itself flushes the open segment at its refusal seats (record
                         // store full, ordered-kind switch, capture retry, 257th interned state) and
                         // then still returns false; the flush here then finds an empty segment and
@@ -30688,8 +30669,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         // trackers - and, when the segment offloaded, spliced recording into a fresh
                         // auxiliary command buffer where none of the four states was ever issued
                         // (VUID-07831/07832/07834/07847 at the first inventory frame, #2547). The
-                        // issuers dedup against the trackers, so when nothing flushed this emits
-                        // nothing.
+                        // issuers dedup against the trackers, so a state the previous draw already
+                        // issued emits nothing.
                         facet$setGroupViewport(groupStack, group, this.passAreaWidth, this.passAreaHeight);
                         facet$issueGroupDepthBias(group);
                         facet$issueGroupBlendStencil(group);
