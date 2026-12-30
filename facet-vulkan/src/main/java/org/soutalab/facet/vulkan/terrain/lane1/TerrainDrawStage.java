@@ -1064,7 +1064,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 cacheCentroids = Arrays.copyOf(cacheCentroids, capacity);
                 cacheCoplanar = Arrays.copyOf(cacheCoplanar, capacity);
                 cacheVisMask = Arrays.copyOf(cacheVisMask, capacity);
-                packed = new int[capacity * 16];
+                // Keep a larger packed buffer grown for translucent plan splits:
+                // replacing it here would shrink retained capacity and force the
+                // geometric regrowth below to repeat on the next such pass.
+                if (packed.length < capacity * 16) {
+                    packed = new int[capacity * 16];
+                }
             }
             int count = 0;
             translucentVisibleCount = 0;
@@ -1384,7 +1389,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             ensureTranslucentOrder(sort, pose, translucentGeneration);
             if (tdsBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsEmitPlanCopy");
             // The packed array is sized for two commands per cached section; plans split
-            // a section's ranges into runs, so grow it to this pass's exact command total
+            // a section's ranges into runs, so grow it geometrically past this pass's
+            // exact command total
             // (plan commands plus at most two range commands per unplanned entry). The
             // exact total costs a walk over every entry, so it only runs when the cheap
             // upper bound (plan commands plus two per entry) does not already fit: when
