@@ -1327,7 +1327,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 cacheLayerEmissionCount[TerrainSectionStore.LAYER_CUTOUT] = 0;
                 if (!translucentOnly && count > 0) {
                     if (cacheLayerEmission[0] == null || cacheLayerEmission[0].length < count) {
-                        int capacity = Math.max(count, 16);
+                        int capacity = grownCapacity(
+                                cacheLayerEmission[0] == null ? 0 : cacheLayerEmission[0].length,
+                                count);
                         cacheLayerEmission[0] = new int[capacity];
                         cacheLayerEmission[1] = new int[capacity];
                     }
@@ -1399,14 +1401,15 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     }
                 }
                 if (packed.length < needed * 4) {
-                    packed = Arrays.copyOf(packed, needed * 4);
+                    packed = Arrays.copyOf(packed, grownCapacity(packed.length, needed * 4));
                 }
             }
             if (tdsBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsEmitPlanCopy");
         }
         int generalBase = cacheCount * 3;
         if (groupStreams && packed.length < (generalBase + cacheCount) * 4) {
-            packed = Arrays.copyOf(packed, (generalBase + cacheCount) * 4);
+            packed = Arrays.copyOf(packed,
+                    grownCapacity(packed.length, (generalBase + cacheCount) * 4));
         }
         int count = 0;
         int generalCount = 0;
@@ -1617,7 +1620,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         if (translucent && !anyWatched && !useTranslucentCache) {
             int wordsNeeded = count * 4;
             if (sort.cachedPacked.length < wordsNeeded) {
-                sort.cachedPacked = new int[Math.max(wordsNeeded, 16)];
+                sort.cachedPacked = new int[grownCapacity(sort.cachedPacked.length, wordsNeeded)];
             }
             if (wordsNeeded > 0) {
                 System.arraycopy(packed, 0, sort.cachedPacked, 0, wordsNeeded);
@@ -1963,6 +1966,25 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             opaquePlan[li] = new int[0];
         }
         opaquePlanBuilt[li] = true;
+    }
+
+    /**
+     * Geometric capacity for the draw stage's retained int buffers (#1822): the
+     * neighbouring cache/order/plan arrays already double, but the emission lists,
+     * the packed command buffer and the cached translucent packed copy grew
+     * exact-fit, so streaming into denser terrain reallocated and copied them on
+     * every increment. Doubling bounds reallocations to O(log n) over a growth
+     * sequence; a single jump past double still allocates exactly the needed size,
+     * and capacity never shrinks. Contents and counts are untouched - callers
+     * overwrite or copy exactly as before, only the retained capacity differs.
+     */
+    static int grownCapacity(int current, int needed) {
+        if (needed <= current) {
+            return current;
+        }
+        int doubled = current > (Integer.MAX_VALUE - 8) / 2
+                ? Integer.MAX_VALUE - 8 : current * 2;
+        return Math.max(needed, Math.max(16, doubled));
     }
 
     private int planEmit(int layer, int index, int quadCount, int firstQuad, int slot, int stream) {
