@@ -220,6 +220,14 @@ class MixinInitialiserShapeContractTest {
         while (i < s.length() && depth >= 1) {
             char c = s.charAt(i);
             if (c == '{') {
+                if (depth == 1 && parensFrom(s, memberStart, i) > 0) {
+                    // A '{' inside parentheses is an annotation array value
+                    // (@Inject(method = {...})), not a member block: skip the array
+                    // without splitting the member, or the member's tail is later
+                    // misread as a field declaration.
+                    i = skipBlock(s, i);
+                    continue;
+                }
                 if (depth == 1 && !hasTopLevelEquals(s, memberStart, i)) {
                     // Method / initializer block: skip to its close; the member ends there.
                     i = skipBlock(s, i);
@@ -306,6 +314,20 @@ class MixinInitialiserShapeContractTest {
         }
         String oneLine = declaration.replaceAll("\\s+", " ");
         fields.add(new InitField(isStatic, oneLine.length() > 80 ? oneLine.substring(0, 80) + "..." : oneLine, line));
+    }
+
+    /** Parenthesis depth over the member text in [from, to). */
+    private static int parensFrom(String s, int from, int to) {
+        int parens = 0;
+        for (int k = from; k < to; k++) {
+            char c = s.charAt(k);
+            if (c == '(') {
+                parens++;
+            } else if (c == ')') {
+                parens--;
+            }
+        }
+        return parens;
     }
 
     /** Whether the member text in [from, to) holds an '=' outside any parentheses. */

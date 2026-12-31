@@ -350,10 +350,12 @@ CLASSIFIED = {
         'literal': [('getDeclaredMethod', 'calcGuiScales')],
     },
     'forge122/src/main/java/org/soutalab/facet/impl/profile/GameLoopTiming.java': {
-        'category': 'jdk', 'reason': 'JDK-internal wrapper fields read by caller-supplied name '
-            '(FutureTask.callable, Executors$RunnableAdapter.task) for the slow scheduled-task '
-            'instrument; JDK field names are never SRG-remapped',
-        'variable': [('getDeclaredField', 'name')],
+        'category': 'jdk/vanilla-paired', 'reason': 'findField walks caller-supplied paired MCP/SRG '
+            'names (scheduledTasks/field_71432_I) against the vanilla Minecraft class, and readField '
+            'reads JDK-internal wrapper fields by caller-supplied name (FutureTask.callable, '
+            'Executors$RunnableAdapter.task) for the slow scheduled-task instrument; the vanilla '
+            'names arrive already paired and JDK field names are never SRG-remapped',
+        'variable': [('getDeclaredField', 'name'), ('getDeclaredField', 'name')],
     },
     # Reversed-receiver sites the widened route now records: every one
     # compares a program/option/uniform/class/package name, never a
