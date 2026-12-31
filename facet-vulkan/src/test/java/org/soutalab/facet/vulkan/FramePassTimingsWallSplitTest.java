@@ -172,6 +172,80 @@ class FramePassTimingsWallSplitTest {
     }
 
     @Test
+    void tickSummaryReportsP50BesideP95AndSkipsPlainFrames() {
+        boolean[] isTick = {false, true, true, true, true};
+        long[][] rows = new long[5][];
+        for (int i = 0; i < 5; i++) {
+            rows[i] = new long[256];
+        }
+        rows[0][0] = 999_000_000L;
+        for (int i = 1; i < 5; i++) {
+            rows[i][0] = (long) i * 10_000_000L;
+        }
+        String body = FramePassTimings.tickPassSummaryBody(rows, isTick, 5);
+        assertTrue(body.startsWith("tickFrames=4"), body);
+        // Tick values are 10/20/30/40 ms: p50 rank 4/2=2 -> 30 ms, p95 rank 3 -> 40 ms.
+        assertTrue(body.contains(" frame=30000/40000"), body);
+        assertTrue(body.contains(" world=0/0"), body);
+        String p95 = FramePassTimings.tickP95Body(rows, isTick, 5);
+        assertTrue(p95.startsWith("tickFrames=4"), p95);
+        assertTrue(p95.contains(" frame=40000"), p95);
+    }
+
+    @Test
+    void tickSummaryOfEmptyPopulationIsUnmeasured() {
+        boolean[] isTick = {false, false};
+        long[][] rows = new long[2][];
+        for (int i = 0; i < 2; i++) {
+            rows[i] = new long[256];
+        }
+        assertEquals("tickFrames=0 (us; tick p50/p95, all brackets) unmeasured",
+                FramePassTimings.tickPassSummaryBody(rows, isTick, 2));
+    }
+
+    @Test
+    void interFrameBreakdownSplitsIntervalAndClosesMeans() {
+        boolean[] isTick = {true, true, false, false};
+        long[][] rows = new long[4][];
+        for (int i = 0; i < 4; i++) {
+            rows[i] = new long[256];
+        }
+        // Tick frames: inter 6 ms = tick 4 ms + present 1 ms + residual 1 ms.
+        for (int i = 0; i < 2; i++) {
+            rows[i][FramePassTimings.WALL_COLUMN_INTER] = 6_000_000L;
+            rows[i][FramePassTimings.WALL_COLUMN_INTER_TICK] = 4_000_000L;
+            rows[i][FramePassTimings.WALL_COLUMN_INTER_PRESENT] = 1_000_000L;
+        }
+        // Plain frames: inter 2 ms = present 1.5 ms + residual 0.5 ms, no tick.
+        for (int i = 2; i < 4; i++) {
+            rows[i][FramePassTimings.WALL_COLUMN_INTER] = 2_000_000L;
+            rows[i][FramePassTimings.WALL_COLUMN_INTER_PRESENT] = 1_500_000L;
+        }
+        String body = FramePassTimings.interFrameBreakdownSummaryBody(rows, isTick, 4);
+        // All frames: means inter 4000 = tick 2000 + present 1250 + residual 750.
+        assertTrue(body.contains(
+                "breakdownMean[interFrameWall=4000 tickExec=2000 presentWait=1250 residual=750]"), body);
+        // Tick class closes on its own: 6000 = 4000 + 1000 + 1000.
+        assertTrue(body.contains(
+                "breakdownMean[interFrameWall=6000 tickExec=4000 presentWait=1000 residual=1000]"), body);
+        // Plain class: 2000 = 0 + 1500 + 500.
+        assertTrue(body.contains(
+                "breakdownMean[interFrameWall=2000 tickExec=0 presentWait=1500 residual=500]"), body);
+        assertTrue(body.contains("tickExec[p50=4000 p95=4000]"), body);
+    }
+
+    @Test
+    void interFrameBreakdownOfEmptyClassIsUnmeasured() {
+        boolean[] isTick = {true, true};
+        long[][] rows = new long[2][];
+        for (int i = 0; i < 2; i++) {
+            rows[i] = new long[256];
+        }
+        String body = FramePassTimings.interFrameBreakdownSummaryBody(rows, isTick, 2);
+        assertTrue(body.contains("plain frames=0 (us; inter-frame breakdown, plain frames) unmeasured"), body);
+    }
+
+    @Test
     void plainSummaryOfEmptyPopulationIsUnmeasured() {
         boolean[] isTick = {true, true};
         long[][] rows = new long[2][];
