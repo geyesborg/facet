@@ -14768,6 +14768,17 @@ public final class ValidationClient {
             report.addProperty("frameBlitMillisPerLoop", Long.valueOf(loops == 0L ? 0L : blitTotalMillis / loops));
             report.addProperty("fpsSyncMillisTotal", Long.valueOf(syncTotalMillis));
             report.addProperty("fpsSyncMillisPerLoop", Long.valueOf(loops == 0L ? 0L : syncTotalMillis / loops));
+            // The scheduledTasks budget deferral totals as their own properties (q-facet-v040-2809): the
+            // gate2803 leg could not read the deferred amount back because the only record was the bounded
+            // FACET_SCHED_BUDGET_DEFER log line, which that run's log held 0 of. The same totals also ride
+            // gameTickSummary above; these properties let a leg judge the deferral without parsing it.
+            report.addProperty("scheduledTasksDeferred",
+                    Long.valueOf(((Number) timing.getMethod("scheduledTasksDeferred").invoke(null)).longValue()));
+            report.addProperty("scheduledBudgetDeferEvents",
+                    Long.valueOf(((Number) timing.getMethod("scheduledBudgetDeferEvents").invoke(null)).longValue()));
+            report.addProperty("scheduledBudgetDeferredDrainMillisTotal",
+                    Long.valueOf(((Number) timing.getMethod("scheduledBudgetDeferredDrainMillis").invoke(null))
+                            .longValue()));
             if (worldFrames > 0) {
                 report.addProperty("gameLoopMillisPerFrame", Long.valueOf(loopTotalMillis / worldFrames));
             }

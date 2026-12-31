@@ -377,8 +377,39 @@ public final class GameLoopTiming {
     private static final java.util.concurrent.atomic.AtomicInteger budgetDeferLogLines =
             new java.util.concurrent.atomic.AtomicInteger();
 
-    /** Total tasks deferred by the budget over the run (main thread only, like the other loop accumulators). */
-    private static long scheduledTasksDeferredTotal;
+    /**
+     * The budget deferral totals over the run, promoted to permanent summary instruments
+     * (q-facet-v040-2809): the gate2803 leg found {@code FACET_SCHED_BUDGET_DEFER} lines 0 times in its log,
+     * so the deferred amount could not be read back at all - the bounded log line (cap
+     * {@link #SCHEDULED_BUDGET_LOG_CAP}) is not a readout. These atomics are the readout: {@link #summary()}
+     * (which the validation fixture files into {@code facet-validation.json} as {@code gameTickSummary}) and
+     * {@link #summaryDelta()} both carry them, so a leg reads the deferral count and the drain time spent at
+     * deferral points whether or not any log line survived. Atomic, unlike the loop-local accumulators,
+     * because the fixture reads them from its own thread at report time.
+     */
+    private static final java.util.concurrent.atomic.AtomicLong scheduledTasksDeferredTotal =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** How many loops deferred at least one task over the run. */
+    private static final java.util.concurrent.atomic.AtomicLong scheduledBudgetDeferEvents =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** Drain time accumulated inside the loops that deferred, in nanoseconds, sampled at each deferral. */
+    private static final java.util.concurrent.atomic.AtomicLong scheduledBudgetDeferredDrainNanos =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** {@return how many scheduled tasks the frame budget has deferred over the run}. */
+    public static long scheduledTasksDeferred() {
+        return scheduledTasksDeferredTotal.get();
+    }
+
+    /** {@return how many loops have deferred at least one scheduled task over the run}. */
+    public static long scheduledBudgetDeferEvents() {
+        return scheduledBudgetDeferEvents.get();
+    }
+
+    /** {@return the drain time of the deferring loops, in milliseconds, sampled at each deferral}. */
+    public static long scheduledBudgetDeferredDrainMillis() {
+        return scheduledBudgetDeferredDrainNanos.get() / 1_000_000L;
+    }
 
     /**
      * The budget decision, pure so a contract test can pin it: defer only once at least one task has run in this
@@ -486,15 +517,23 @@ public final class GameLoopTiming {
         return null;
     }
 
-    /** Records one budget deferral: total count plus a bounded log line naming the spent drain time. */
+    /**
+     * Records one budget deferral: the permanent totals above plus a bounded log line naming the spent
+     * drain time. A non-positive count records nothing - a caller that held no task did not defer.
+     */
     public static void noteScheduledTasksDeferred(int deferred) {
-        scheduledTasksDeferredTotal += deferred;
+        if (deferred <= 0) {
+            return;
+        }
+        long total = scheduledTasksDeferredTotal.addAndGet(deferred);
+        scheduledBudgetDeferEvents.incrementAndGet();
+        scheduledBudgetDeferredDrainNanos.addAndGet(scheduledInsideLoop);
         if (budgetDeferLogLines.incrementAndGet() <= SCHEDULED_BUDGET_LOG_CAP) {
             System.out.println("[Facet] FACET_SCHED_BUDGET_DEFER deferred=" + deferred
                     + " drainMs=" + String.format(java.util.Locale.ROOT, "%.2f", scheduledInsideLoop / 1_000_000.0)
                     + " budgetMs=" + String.format(java.util.Locale.ROOT, "%.2f",
                             SCHEDULED_TASK_BUDGET_NANOS / 1_000_000.0)
-                    + " totalDeferred=" + scheduledTasksDeferredTotal);
+                    + " totalDeferred=" + total);
         }
     }
 
@@ -690,7 +729,7 @@ public final class GameLoopTiming {
     // 1.9 ms tick and a 1.0 ms tick both printed as "tickMean=1" and the KPI's warm window could not be split at all.
     private static long deltaTickCount, deltaTickNanos, deltaLoopCount, deltaLoopNanos, deltaDisplayNanos,
             deltaBlitNanos, deltaSyncNanos, deltaRenderNanos, deltaSchedNanos, deltaWrapperNanos,
-            deltaToastNanos, deltaFmlNanos;
+            deltaToastNanos, deltaFmlNanos, deltaSchedDeferred, deltaSchedDeferEvents, deltaSchedDeferredDrainNanos;
 
     /**
      * {@return the loop's shares for the frames since the previous call}, which is the steady state: the run-wide
@@ -710,6 +749,9 @@ public final class GameLoopTiming {
         long wrapperNow = renderWrapperNanos.get();
         long toastNow = toastNanos.get();
         long fmlNow = fmlTickNanos.get();
+        long deferredNow = scheduledTasksDeferredTotal.get();
+        long deferEventsNow = scheduledBudgetDeferEvents.get();
+        long deferredDrainNow = scheduledBudgetDeferredDrainNanos.get();
         long frames = loopCountNow - deltaLoopCount;
         long tickFrames = tickCountNow - deltaTickCount;
         String line = "frames=" + frames
@@ -720,9 +762,16 @@ public final class GameLoopTiming {
                 + " syncMean=" + meanMillis(syncNow - deltaSyncNanos, frames)
                 + " renderMean=" + meanMillis(renderNow - deltaRenderNanos, frames)
                 + " schedMean=" + meanMillis(schedNow - deltaSchedNanos, frames)
+                + " schedDeferred=" + (deferredNow - deltaSchedDeferred)
+                + " schedDeferEvents=" + (deferEventsNow - deltaSchedDeferEvents)
+                + " schedDeferredDrainMean=" + meanMillis(deferredDrainNow - deltaSchedDeferredDrainNanos,
+                        deferEventsNow - deltaSchedDeferEvents)
                 + " wrapperMean=" + meanMillis(wrapperNow - deltaWrapperNanos, frames)
                 + " toastMean=" + meanMillis(toastNow - deltaToastNanos, frames)
                 + " fmlMean=" + meanMillis(fmlNow - deltaFmlNanos, frames);
+        deltaSchedDeferred = deferredNow;
+        deltaSchedDeferEvents = deferEventsNow;
+        deltaSchedDeferredDrainNanos = deferredDrainNow;
         deltaTickCount = tickCountNow;
         deltaLoopCount = loopCountNow;
         deltaTickNanos = tickNanosNow;
@@ -775,6 +824,10 @@ public final class GameLoopTiming {
         long schedTotal = scheduledNanos.get() / 1_000_000L;
         long schedMean = loops == 0L ? 0L : schedTotal / loops;
         long schedCount = scheduledCount.get();
+        long schedDeferred = scheduledTasksDeferredTotal.get();
+        long schedDeferEvents = scheduledBudgetDeferEvents.get();
+        long schedDeferredDrainTotal = scheduledBudgetDeferredDrainMillis();
+        long schedDeferredDrainMean = schedDeferEvents == 0L ? 0L : schedDeferredDrainTotal / schedDeferEvents;
         long wrapperTotal = renderWrapperNanos.get() / 1_000_000L;
         long wrapperMean = loops == 0L ? 0L : wrapperTotal / loops;
         long toastTotal = toastNanos.get() / 1_000_000L;
@@ -796,6 +849,10 @@ public final class GameLoopTiming {
                 + " renderMillisTotal=" + renderTotal + " renderMillisMean=" + renderMean
                 + " scheduledTasks=" + schedCount + " scheduledMillisTotal=" + schedTotal
                 + " scheduledMillisMean=" + schedMean
+                + " scheduledTasksDeferred=" + schedDeferred
+                + " scheduledBudgetDeferEvents=" + schedDeferEvents
+                + " scheduledBudgetDeferredDrainMillisTotal=" + schedDeferredDrainTotal
+                + " scheduledBudgetDeferredDrainMillisMean=" + schedDeferredDrainMean
                 + " renderWrapperMillisTotal=" + wrapperTotal + " renderWrapperMillisMean=" + wrapperMean
                 + " toastMillisTotal=" + toastTotal + " toastMillisMean=" + toastMean
                 + " fmlTickMillisTotal=" + fmlTotal + " fmlTickMillisMean=" + fmlMean
