@@ -458,6 +458,7 @@ class FacetLogLimiterTest {
     @Test
     void linesThatRepeatWhilePlayingAreBounded() throws IOException {
         assertTrue(FacetLogLimiter.isBounded("FACET_HAND_LIGHT"));
+        assertTrue(FacetLogLimiter.isBounded("FACET_HAND_LIGHT_SUPPLY"));
         assertTrue(FacetLogLimiter.isBounded("FACET_SHADER_PROGRAM_REFUSED"));
         String recorder = Files.readString(source("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/"
                 + "Lane2ImmediateRecorder.java"));
@@ -465,6 +466,10 @@ class FacetLogLimiterTest {
         String hand = Files.readString(source("forge122/src/main/java/org/soutalab/facet/forge/mixin/core/"
                 + "EntityRendererMixin.java"));
         assertTrue(hand.contains("FacetLogLimiter.emit(\"[Facet] FACET_HAND_LIGHT"));
+        String supply = Files.readString(source("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/"
+                + "HandLightSupply.java"));
+        assertTrue(supply.contains("FacetLogLimiter.emit(line)"));
+        assertTrue(supply.contains("\"[Facet] FACET_HAND_LIGHT_SUPPLY main=\""));
     }
 
     /** The model mesh tag was on the list, yet 96 of its lines reached the log: they were printed past the limiter. */
