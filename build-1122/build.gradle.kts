@@ -47,6 +47,12 @@ allprojects {
 // The facet-remapper plugin is a separate build and carries the same block in its own build file.
 allprojects {
     tasks.withType<Test>().configureEach {
+        // Contract tests may execute production code that reads JDK-internal fields reflectively
+        // (GameLoopTiming.describeScheduledTask unwraps FutureTask.callable / the executors'
+        // RunnableAdapter.task to name slow scheduled tasks). That access is legal on the game's
+        // JDK 8 runtime but the test JVM (JDK 25) seals java.base, so open the one package the
+        // production unwrap reads. Test JVM only; the shipped jar is unchanged.
+        jvmArgs("--add-opens", "java.base/java.util.concurrent=ALL-UNNAMED")
         val summaryProject = project.name
         val summaryTask = name
         addTestListener(object : TestListener {

@@ -324,11 +324,68 @@ public final class GameLoopTiming {
 
     /** Called after a {@code Util.runTask} returns inside the drain. */
     public static void scheduledTaskEnded(long started) {
+        scheduledTaskEnded(started, null);
+    }
+
+    /** Slow-task threshold for the drain instrument: one task at or above this is named in the log. */
+    static final long SLOW_SCHEDULED_TASK_NANOS = 4_000_000L;
+
+    /** Cap on slow-task log lines per run, so a pathological drain cannot flood the log it is measuring. */
+    static final int SLOW_SCHEDULED_TASK_LOG_CAP = 200;
+
+    private static final java.util.concurrent.atomic.AtomicInteger slowScheduledTaskLines =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * Called after a {@code Util.runTask} returns inside the drain, with the task itself so a slow task can be
+     * named. gateleg16 (2026-12-31) showed a 146.2ms scheduledTasks burst over tick 570..574 that the aggregate
+     * schedMean could not attribute: vanilla/mod packet work and Facet-side hooks both drain through here. A task
+     * at or above {@link #SLOW_SCHEDULED_TASK_NANOS} is logged once with its unwrapped class name and elapsed
+     * milliseconds, which is the evidence that separates the two.
+     */
+    public static void scheduledTaskEnded(long started, Object task) {
         if (started == 0L) {
             return;
         }
-        scheduledInsideLoop += System.nanoTime() - started;
+        long elapsed = System.nanoTime() - started;
+        scheduledInsideLoop += elapsed;
         scheduledTasksInsideLoop++;
+        if (task != null && elapsed >= SLOW_SCHEDULED_TASK_NANOS
+                && slowScheduledTaskLines.incrementAndGet() <= SLOW_SCHEDULED_TASK_LOG_CAP) {
+            System.out.println("[Facet] FACET_SCHED_TASK_SLOW task=" + describeScheduledTask(task)
+                    + " elapsedMs=" + String.format(java.util.Locale.ROOT, "%.2f", elapsed / 1_000_000.0)
+                    + " drainIndex=" + scheduledTasksInsideLoop);
+        }
+    }
+
+    /**
+     * Names the work inside a scheduled task: {@code FutureTask} and the executors' runnable adapter hide the
+     * real class, so unwrap {@code callable} / {@code task} reflectively (best effort, never throws). Pure and
+     * static so a contract test can pin the unwrapping without a running game.
+     */
+    static String describeScheduledTask(Object task) {
+        Object current = task;
+        for (int depth = 0; depth < 4 && current != null; depth++) {
+            Object inner = readField(current, "callable");
+            if (inner == null) {
+                inner = readField(current, "task");
+            }
+            if (inner == null || inner == current) {
+                break;
+            }
+            current = inner;
+        }
+        return current == null ? "null" : current.getClass().getName();
+    }
+
+    private static Object readField(Object target, String name) {
+        try {
+            java.lang.reflect.Field field = target.getClass().getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(target);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     /**

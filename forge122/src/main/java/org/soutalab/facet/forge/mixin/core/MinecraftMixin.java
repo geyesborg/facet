@@ -240,7 +240,7 @@ public class MinecraftMixin {
         try {
             return net.minecraft.util.Util.runTask(task, logger);
         } finally {
-            GameLoopTiming.scheduledTaskEnded(started);
+            GameLoopTiming.scheduledTaskEnded(started, task);
         }
     }
 
