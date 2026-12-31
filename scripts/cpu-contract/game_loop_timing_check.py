@@ -74,7 +74,9 @@ class GameLoopTimingCheck {
         stub = Path(tmp) / "org/soutalab/facet/vulkan/FramePassTimings.java"
         stub.parent.mkdir(parents=True)
         stub.write_text("package org.soutalab.facet.vulkan; public final class FramePassTimings "
-                        "{ public static void noteTick() {} }")
+                        "{ public static void noteTick() {} "
+                        "public static void noteInterFrameTick(long nanos) {} "
+                        "public static void noteInterFramePresent(long nanos) {} }")
         # GameLoopTiming files the display tail of the loop span into the frame budget report
         # (q-facet-v040-0713); a stand-in keeps this check off the Vulkan module's classpath.
         budget = Path(tmp) / "org/soutalab/facet/vulkan/FrameBudgetTimings.java"
