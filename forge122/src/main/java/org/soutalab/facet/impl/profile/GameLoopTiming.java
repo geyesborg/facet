@@ -223,6 +223,10 @@ public final class GameLoopTiming {
         tickCount.incrementAndGet();
         worstTickNanos.accumulateAndGet(elapsed, Math::max);
         org.soutalab.facet.vulkan.FramePassTimings.noteTick();
+        // The inter-frame breakdown (q-facet-v040-2802): this tick ran between the
+        // previous frame's end and the next frame's begin, so its execution time is
+        // the tick part of that frame's interFrameWall.
+        org.soutalab.facet.vulkan.FramePassTimings.noteInterFrameTick(elapsed);
         if (openLoopNanos != 0L) {
             tickInsideLoop += elapsed;
         }
@@ -368,7 +372,12 @@ public final class GameLoopTiming {
             return;
         }
         openDisplayNanos = 0L;
-        displayInsideLoop += System.nanoTime() - started;
+        long displayElapsed = System.nanoTime() - started;
+        displayInsideLoop += displayElapsed;
+        // The inter-frame breakdown (q-facet-v040-2802): the display update presents
+        // the previous frame after its frame bracket has closed, so its time is the
+        // present part of the next frame's interFrameWall.
+        org.soutalab.facet.vulkan.FramePassTimings.noteInterFramePresent(displayElapsed);
         // The loop span's display part (q-facet-v040-0713): the span from this display update's present
         // mark to here is the update's share of the outside interval. Filed here because this hook owns
         // the re-entry depth and loop-open guards the measurement needs.
