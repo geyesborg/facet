@@ -154,16 +154,25 @@ class LineWidthHonourContractTest {
                 "the group carries its width, defaulting to 1.0");
     }
 
-    // The issue seats: the drain sets the group's width for the direct draws (and again after a
-    // segment flush, whose execution ends on its own last entry's state), and the batch sink sets
-    // it at state changes and re-issues it when a line twin binds.
+    // The issue seats: the drain sets the group's width once, at the fallback seat - after the
+    // batch capture attempt and after the segment flush that seat performs, whose execution ends
+    // on its own last entry's state - so the direct draws that follow read this group's width.
+    // A captured group never reaches that seat: the batch sink sets its width at state changes
+    // and re-issues it when a line twin binds, and the offload packet carries the width to the
+    // worker's sink. The drain used to also issue before the capture attempt; no draw read that
+    // issuance (the captured route re-issues in its own buffer, the fallback re-issues after the
+    // flush), so #1822 removed it and this test now pins the single fallback issuance.
     @Test
     void widthIsIssuedAtTheDrainAndInTheBatchSink() throws IOException {
         String recorder = read(VULKAN + "Lane2ImmediateRecorder.java");
         assertTrue(occurrences(recorder, "vkCmdSetLineWidth") >= 3,
                 "the width is set at the drain helper and at the sink's two seats");
-        assertEquals(2, occurrences(recorder, "facet$issueGroupLineWidth(group, prepared);"),
-                "the drain issues the width before the direct draws and again after a segment flush");
+        assertEquals(1, occurrences(recorder, "facet$issueGroupLineWidth(group, prepared);"),
+                "the drain issues the width once, at the fallback seat after the segment flush");
+        int capture = recorder.indexOf("batchCaptured = facet$tryCaptureBatchGroup(");
+        int fallbackIssue = recorder.indexOf("facet$issueGroupLineWidth(group, prepared);");
+        assertTrue(capture >= 0 && fallbackIssue > capture,
+                "the drain's only width issuance sits after the capture attempt, at the fallback seat");
         assertTrue(recorder.contains("if (this.twin.lines && this.boundStateKey >= 0)"),
                 "a line twin's bind re-issues the current state's width");
     }
