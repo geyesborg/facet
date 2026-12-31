@@ -7199,6 +7199,42 @@ public final class ValidationClient {
         }
     }
 
+    /** Reflective handles to {@code FramePassTimings} warm summaries by method name, resolved once each. */
+    private static final java.util.Map<String, java.lang.reflect.Method> facet$framePassNamedMethods =
+            new java.util.HashMap<String, java.lang.reflect.Method>();
+    private static final java.util.Set<String> facet$framePassNamedResolved =
+            new java.util.HashSet<String>();
+
+    /**
+     * {@return one named warm-window summary of {@code FramePassTimings}, or a marker
+     * when it cannot be read}. Reflective for the same reason as
+     * {@link #facet$warmSummary}: a baseline leg ships no facet-vulkan classes.
+     */
+    private static String facet$framePassNamedSummary(String methodName) {
+        try {
+            java.lang.reflect.Method method;
+            synchronized (facet$framePassNamedMethods) {
+                if (facet$framePassNamedResolved.add(methodName)) {
+                    try {
+                        facet$framePassNamedMethods.put(methodName,
+                                Class.forName("org.soutalab.facet.vulkan.FramePassTimings")
+                                        .getMethod(methodName));
+                    } catch (Throwable ignored) {
+                        // Absent on this renderer: the marker below says so.
+                    }
+                }
+                method = facet$framePassNamedMethods.get(methodName);
+            }
+            if (method == null) {
+                return "no-renderer";
+            }
+            Object summary = method.invoke(null);
+            return summary == null ? "empty" : summary.toString();
+        } catch (Throwable error) {
+            return "unreadable:" + error.getClass().getSimpleName();
+        }
+    }
+
     /**
      * {@return one of the swapchain's present readings (the chosen present mode, or the
      * per-stage present costs), or a marker when it cannot be read}.
@@ -9244,6 +9280,18 @@ public final class ValidationClient {
         // report time, not a warm-window reading, and presentStageSummaryScope says so in the
         // artifact itself.
         report.addProperty("frameIntervalWarmWallClassSummary", facet$wallClassSummary());
+        // The tick-frame pass split and the inter-frame breakdown (q-facet-v040-2802):
+        // gateleg15 to gateleg16's tail worsening sat on tick frames while only the
+        // plain population had a pass bracket here, and the inter-frame part of the
+        // tick frames had no inside split at all (facet-watch-20261231-1542
+        // ATTR-RESULT sections 3 and 5). Both readings need the renderer's
+        // tickPercentiles instrument, like the plain split above.
+        report.addProperty("frameIntervalWarmTickPassSummary",
+                facet$framePassNamedSummary("warmTickPassSummary"));
+        report.addProperty("frameIntervalWarmTickPassP95",
+                facet$framePassNamedSummary("warmTickPassP95Summary"));
+        report.addProperty("frameIntervalWarmInterFrameBreakdown",
+                facet$framePassNamedSummary("warmInterFrameBreakdownSummary"));
         report.addProperty("presentMode", facet$presentSummary(false));
         report.addProperty("presentStageSummary", facet$presentSummary(true));
         report.addProperty("presentStageSummaryScope",

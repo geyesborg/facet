@@ -781,7 +781,16 @@ public final class FramePassTimings {
     // class-split summary close each class exactly instead of borrowing the class's own
     // frameWall mean for a term that is not its own (see wallClassSummaryBody).
     static final int WALL_COLUMN_PREV_FRAME = PERCENTILE_COLUMNS + 3;
-    private static final int ROW_COLUMNS = PERCENTILE_COLUMNS + 4;
+    // The inter-frame breakdown (q-facet-v040-2802): the two named sub-spans of the
+    // interFrameWall filed with the frame that closes the interval - the client tick
+    // execution and the present/display update that ran between the previous frame's
+    // end and this frame's begin, noted by GameLoopTiming through
+    // noteInterFrameTick / noteInterFramePresent. The remainder (interFrameWall minus
+    // the two, clamped at zero) is computed by the breakdown summary, never filed, so
+    // the three parts close against the interval by construction.
+    static final int WALL_COLUMN_INTER_TICK = PERCENTILE_COLUMNS + 4;
+    static final int WALL_COLUMN_INTER_PRESENT = PERCENTILE_COLUMNS + 5;
+    private static final int ROW_COLUMNS = PERCENTILE_COLUMNS + 6;
     /** The frame being filed's wall spans, set by {@link #endFrame()} before the filing below runs. */
     private static long currentFrameWall;
     private static long currentInterFrameWall;
@@ -789,6 +798,39 @@ public final class FramePassTimings {
     private static long currentPrevFrameWall;
     /** The most recently filed frame's frameWall; the next frame's {@link #WALL_COLUMN_PREV_FRAME}. */
     private static long previousFrameWall;
+    /** Inter-frame sub-spans accumulated since the last frame ended, filed with the next frame. */
+    private static long pendingInterFrameTickNanos;
+    private static long pendingInterFramePresentNanos;
+    /** The inter-frame sub-spans of the frame being filed, captured at its {@link #beginFrame()}. */
+    private static long currentInterFrameTickNanos;
+    private static long currentInterFramePresentNanos;
+
+    /**
+     * Notes one client tick's execution time into the open inter-frame interval
+     * (called by {@code GameLoopTiming.tickEnded}, beside {@link #noteTick()}).
+     * Notes taken while a frame is open, or before the first frame has ended, are
+     * dropped: they do not belong to any filed frame's interFrameWall. Gated on
+     * {@link #TICK_PERCENTILES} because the warm filing that carries the breakdown
+     * only runs while that instrument is on.
+     */
+    public static void noteInterFrameTick(long nanos) {
+        if (!TICK_PERCENTILES || frameStartWallNanos != 0L || lastEndWallNanos == 0L) {
+            return;
+        }
+        pendingInterFrameTickNanos += Math.max(0L, nanos);
+    }
+
+    /**
+     * Notes one present/display update's time into the open inter-frame interval
+     * (called by {@code GameLoopTiming.displayUpdateEnded}); the same drop rules as
+     * {@link #noteInterFrameTick(long)} apply.
+     */
+    public static void noteInterFramePresent(long nanos) {
+        if (!TICK_PERCENTILES || frameStartWallNanos != 0L || lastEndWallNanos == 0L) {
+            return;
+        }
+        pendingInterFramePresentNanos += Math.max(0L, nanos);
+    }
     private static long[][] percentileRows;
     private static boolean[] percentileIsTick;
     private static int percentileCount;
@@ -814,6 +856,13 @@ public final class FramePassTimings {
         row[WALL_COLUMN_INTER] = currentInterFrameWall;
         row[WALL_COLUMN_INTERVAL] = currentFrameIntervalWall;
         row[WALL_COLUMN_PREV_FRAME] = currentPrevFrameWall;
+        // Clamped to the interval itself: the two noted spans are disjoint parts of
+        // it, so a sum above it can only be a foreign note, and filing the clamped
+        // values keeps the breakdown's remainder non-negative per frame.
+        long interTick = Math.min(currentInterFrameTickNanos, currentInterFrameWall);
+        long interPresent = Math.min(currentInterFramePresentNanos, currentInterFrameWall - interTick);
+        row[WALL_COLUMN_INTER_TICK] = interTick;
+        row[WALL_COLUMN_INTER_PRESENT] = interPresent;
         percentileIsTick[percentileCount] = tickSinceLastFrame;
         fileWarmPercentileRow(row, tickSinceLastFrame);
         if (++percentileCount < PERCENTILE_FRAMES) {
@@ -1056,6 +1105,219 @@ public final class FramePassTimings {
     }
 
     /**
+     * {@return {@code tickFrames=N (us; tick p95, all brackets)} followed by every bracket's
+     * tick p95}. The tick mirror of {@link #plainP95Body}: gateleg15 to gateleg16's tail
+     * worsening sat on tick frames (p99 +13.272 ms) while only the plain population had a
+     * pass bracket in {@code facet-validation.json}, so the tick tail's inside was
+     * unreadable from the KPI artifact (facet-watch-20261231-1542 ATTR-RESULT section 3).
+     */
+    static String tickP95Body(long[][] rows, boolean[] isTick, int count) {
+        int tickCount = 0;
+        for (int i = 0; i < count; i++) {
+            if (isTick[i]) tickCount++;
+        }
+        StringBuilder text = new StringBuilder("tickFrames=").append(tickCount)
+                .append(" (us; tick p95, all brackets)");
+        if (tickCount == 0) {
+            return text.append(" unmeasured").toString();
+        }
+        long[] tickValues = new long[tickCount];
+        for (int k = 0; k < PERCENTILE_COLUMNS; k++) {
+            int t = 0;
+            for (int i = 0; i < count; i++) {
+                if (isTick[i]) tickValues[t++] = rows[i][k];
+            }
+            Arrays.sort(tickValues);
+            long tickP95 = tickValues[Math.min(tickCount - 1, tickCount * 95 / 100)] / 1000L;
+            String name = k == 0 ? "frame"
+                    : k <= TOP_LEVEL.length ? TOP_LEVEL[k - 1] : INSIDE[k - 1 - TOP_LEVEL.length];
+            text.append(' ').append(name).append('=').append(tickP95);
+        }
+        return text.toString();
+    }
+
+    /**
+     * {@return {@code tickFrames=N (us; tick p50/p95, all brackets)} followed by every
+     * bracket's tick p50 and p95 as {@code name=p50/p95}}; the tick mirror of
+     * {@link #plainPassSummaryBody}, with the same rank shapes.
+     */
+    static String tickPassSummaryBody(long[][] rows, boolean[] isTick, int count) {
+        int tickCount = 0;
+        for (int i = 0; i < count; i++) {
+            if (isTick[i]) tickCount++;
+        }
+        StringBuilder text = new StringBuilder("tickFrames=").append(tickCount)
+                .append(" (us; tick p50/p95, all brackets)");
+        if (tickCount == 0) {
+            return text.append(" unmeasured").toString();
+        }
+        long[] tickValues = new long[tickCount];
+        for (int k = 0; k < PERCENTILE_COLUMNS; k++) {
+            int t = 0;
+            for (int i = 0; i < count; i++) {
+                if (isTick[i]) tickValues[t++] = rows[i][k];
+            }
+            Arrays.sort(tickValues);
+            long tickP50 = tickValues[tickCount / 2] / 1000L;
+            long tickP95 = tickValues[Math.min(tickCount - 1, tickCount * 95 / 100)] / 1000L;
+            String name = k == 0 ? "frame"
+                    : k <= TOP_LEVEL.length ? TOP_LEVEL[k - 1] : INSIDE[k - 1 - TOP_LEVEL.length];
+            text.append(' ').append(name).append('=').append(tickP50).append('/').append(tickP95);
+        }
+        return text.toString();
+    }
+
+    /**
+     * {@return the warm window's tick-frame p95 per bracket, in {@link #tickP95Body}
+     * shape}. Read reflectively by the validation fixture and carried into
+     * {@code facet-validation.json} beside {@link #warmPlainPassP95Summary()}, whose
+     * window and unmeasured convention this shares.
+     */
+    public static String warmTickPassP95Summary() {
+        long[][] rows;
+        boolean[] isTick;
+        synchronized (warmPercentileRows) {
+            int n = warmPercentileRows.size();
+            if (n == 0) {
+                return "unmeasured (no percentile rows filed in the warm window)";
+            }
+            rows = warmPercentileRows.toArray(new long[n][]);
+            isTick = new boolean[n];
+            for (int i = 0; i < n; i++) {
+                isTick[i] = warmPercentileIsTick.get(i).booleanValue();
+            }
+        }
+        return tickP95Body(rows, isTick, rows.length);
+    }
+
+    /**
+     * {@return the warm window's tick-frame p50 and p95 per bracket, in
+     * {@link #tickPassSummaryBody} shape}. Read reflectively by the validation fixture
+     * and carried into {@code facet-validation.json} beside
+     * {@link #warmPlainPassSummary()}, whose window and unmeasured convention this
+     * shares.
+     */
+    public static String warmTickPassSummary() {
+        long[][] rows;
+        boolean[] isTick;
+        synchronized (warmPercentileRows) {
+            int n = warmPercentileRows.size();
+            if (n == 0) {
+                return "unmeasured (no percentile rows filed in the warm window)";
+            }
+            rows = warmPercentileRows.toArray(new long[n][]);
+            isTick = new boolean[n];
+            for (int i = 0; i < n; i++) {
+                isTick[i] = warmPercentileIsTick.get(i).booleanValue();
+            }
+        }
+        return tickPassSummaryBody(rows, isTick, rows.length);
+    }
+
+    /**
+     * {@return one population's inter-frame breakdown: the interFrameWall's p50/p95 and
+     * the p50/p95 of its three parts - the noted tick execution, the noted
+     * present/display update, and the remainder - plus the four means}.
+     * <p>
+     * The remainder is computed per frame as the interval minus its two filed parts
+     * (each already clamped to the interval at filing), so the printed means close
+     * exactly: {@code mean[interFrameWall] == mean[tickExec] + mean[presentWait] +
+     * mean[residual]} up to the per-mean truncation the string's own values carry.
+     * Percentile ranks use the same index shapes as {@link #plainP95Body}; percentiles
+     * of different parts are percentiles of different frames and do not add.
+     */
+    private static String interFrameBreakdownBody(long[][] rows, int count, String scope) {
+        StringBuilder text = new StringBuilder("frames=").append(count)
+                .append(" (us; inter-frame breakdown, ").append(scope).append(')');
+        if (count == 0) {
+            return text.append(" unmeasured").toString();
+        }
+        String[] names = {"interFrameWall", "tickExec", "presentWait", "residual"};
+        long[][] parts = new long[4][count];
+        for (int i = 0; i < count; i++) {
+            long inter = rows[i].length > WALL_COLUMN_INTER ? rows[i][WALL_COLUMN_INTER] : 0L;
+            long tick = rows[i].length > WALL_COLUMN_INTER_TICK ? rows[i][WALL_COLUMN_INTER_TICK] : 0L;
+            long present = rows[i].length > WALL_COLUMN_INTER_PRESENT ? rows[i][WALL_COLUMN_INTER_PRESENT] : 0L;
+            parts[0][i] = inter;
+            parts[1][i] = tick;
+            parts[2][i] = present;
+            parts[3][i] = Math.max(0L, inter - tick - present);
+        }
+        long[] means = new long[4];
+        for (int c = 0; c < 4; c++) {
+            long sum = 0L;
+            for (int i = 0; i < count; i++) {
+                sum += parts[c][i];
+            }
+            means[c] = sum / count / 1000L;
+            Arrays.sort(parts[c]);
+            long p50 = parts[c][count / 2] / 1000L;
+            long p95 = parts[c][Math.min(count - 1, count * 95 / 100)] / 1000L;
+            text.append(' ').append(names[c]).append("[p50=").append(p50)
+                    .append(" p95=").append(p95).append(']');
+        }
+        text.append(" breakdownMean[interFrameWall=").append(means[0])
+                .append(" tickExec=").append(means[1])
+                .append(" presentWait=").append(means[2])
+                .append(" residual=").append(means[3]).append(']');
+        return text.toString();
+    }
+
+    /**
+     * {@return the warm window's inter-frame breakdown for all frames, then separated
+     * into tick and plain frames, each in {@link #interFrameBreakdownBody} shape}.
+     * <p>
+     * Read reflectively by the validation fixture and carried into
+     * {@code facet-validation.json} beside {@link #warmWallClassSummary()}: the class
+     * split is what separates a tick frame's inter-frame span (the tick itself, now
+     * named by {@code tickExec}) from a plain frame's (the present path's wait). Rows
+     * filed before the breakdown columns existed read their parts as zero, so their
+     * whole interval lands in the remainder. The window and the unmeasured convention
+     * are the same as {@link #warmPlainPassP95Summary()}.
+     */
+    static String interFrameBreakdownSummaryBody(long[][] rows, boolean[] isTick, int count) {
+        int tickCount = 0;
+        for (int i = 0; i < count; i++) {
+            if (isTick[i]) tickCount++;
+        }
+        long[][] tickRows = new long[tickCount][];
+        long[][] plainRows = new long[count - tickCount][];
+        int t = 0;
+        int p = 0;
+        for (int i = 0; i < count; i++) {
+            if (isTick[i]) {
+                tickRows[t++] = rows[i];
+            } else {
+                plainRows[p++] = rows[i];
+            }
+        }
+        return interFrameBreakdownBody(rows, count, "all frames")
+                + " | tick " + interFrameBreakdownBody(tickRows, tickCount, "tick frames")
+                + " | plain " + interFrameBreakdownBody(plainRows, plainRows.length, "plain frames");
+    }
+
+    /**
+     * {@return the warm window's inter-frame breakdown, in
+     * {@link #interFrameBreakdownSummaryBody} shape}. See that method for the contract.
+     */
+    public static String warmInterFrameBreakdownSummary() {
+        long[][] rows;
+        boolean[] isTick;
+        synchronized (warmPercentileRows) {
+            int n = warmPercentileRows.size();
+            if (n == 0) {
+                return "unmeasured (no percentile rows filed in the warm window)";
+            }
+            rows = warmPercentileRows.toArray(new long[n][]);
+            isTick = new boolean[n];
+            for (int i = 0; i < n; i++) {
+                isTick[i] = warmPercentileIsTick.get(i).booleanValue();
+            }
+        }
+        return interFrameBreakdownSummaryBody(rows, isTick, rows.length);
+    }
+
+    /**
      * {@return {@code frames=N (us; warm wall split, all frames)} followed by the three wall
      * spans' p50, p95 and worst in {@link #summary()}'s wall shape, and their means}.
      * <p>
@@ -1284,6 +1546,10 @@ public final class FramePassTimings {
         pendingInterFrameWall = lastEndWallNanos == 0L ? 0L : Math.max(0L, frameStartWallNanos - lastEndWallNanos);
         pendingFrameIntervalWall = lastBeginWallNanos == 0L ? 0L : Math.max(0L, frameStartWallNanos - lastBeginWallNanos);
         lastBeginWallNanos = frameStartWallNanos;
+        currentInterFrameTickNanos = pendingInterFrameTickNanos;
+        currentInterFramePresentNanos = pendingInterFramePresentNanos;
+        pendingInterFrameTickNanos = 0L;
+        pendingInterFramePresentNanos = 0L;
     }
 
     /** Closes the frame bracket and files the frame's record. */
