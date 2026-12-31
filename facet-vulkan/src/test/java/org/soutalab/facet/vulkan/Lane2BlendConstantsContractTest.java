@@ -92,7 +92,16 @@ class Lane2BlendConstantsContractTest {
     }
 
     private static ImmediateGroup group() {
+        // Blend on, blending against the constant colour: the colour is live
+        // command state for this group, so the equivalence must discriminate it.
+        // (The gated-off cases live in SameBatchStateNormalizationContractTest.)
+        int[] state = new int[16];
+        state[0] = 1;
+        state[1] = VK10.VK_BLEND_FACTOR_CONSTANT_COLOR;
+        state[2] = VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        state[9] = VK10.VK_BLEND_FACTOR_ONE;
+        state[10] = VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         return ImmediateGroup.obtain(null, new float[16], new float[16],
-                VulkanImmediateFormats.POSITION_COLOR, 0, 0L, new int[16], 0L);
+                VulkanImmediateFormats.POSITION_COLOR, 0, 0L, state, 0L);
     }
 }
