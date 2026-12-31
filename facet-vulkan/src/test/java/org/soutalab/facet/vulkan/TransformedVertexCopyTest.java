@@ -6,6 +6,8 @@ import org.lwjgl.system.MemoryUtil;
 import java.nio.ByteBuffer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The staged transform in {@code VulkanDynamicMesh.facet$copyTransformedVertices} (issue #1561):
@@ -116,6 +118,120 @@ class TransformedVertexCopyTest {
         } finally {
             MemoryUtil.memFree(source);
             MemoryUtil.memFree(target);
+        }
+    }
+
+    private static float[] axisMatrix(float sx, float sy, float sz, float tx, float ty, float tz) {
+        float[] modelView = new float[16];
+        modelView[0] = sx;
+        modelView[5] = sy;
+        modelView[10] = sz;
+        modelView[15] = 1.0f;
+        modelView[12] = tx;
+        modelView[13] = ty;
+        modelView[14] = tz;
+        return modelView;
+    }
+
+    @Test
+    void directTierEligibility() {
+        long bytes = 64L * 24;
+        assertTrue(VulkanDynamicMesh.facet$directTransformEligible(0x10000L, 0x20000L, 24, 64, bytes));
+        assertTrue(VulkanDynamicMesh.facet$directTransformEligible(0x10000L, 0x10000L, 12, 4, 48L));
+        assertFalse(VulkanDynamicMesh.facet$directTransformEligible(0x10000L, 0x20000L, 24, 65, 65L * 24));
+        assertFalse(VulkanDynamicMesh.facet$directTransformEligible(0x10000L, 0x20000L, 16, 4, 64L));
+        // Shifted partial overlap keeps the staged form.
+        assertFalse(VulkanDynamicMesh.facet$directTransformEligible(0x10000L, 0x10000L + 24, 24, 4, 96L));
+    }
+
+    @Test
+    void directSmallBatchBitExactAllStridesAndSums() {
+        for (int stride : new int[] {12, 20, 24, 28}) {
+            int count = 4;
+            ByteBuffer source = MemoryUtil.memAlloc(count * stride);
+            ByteBuffer target = MemoryUtil.memAlloc(count * stride);
+            try {
+                for (int i = 0; i < count; i++) {
+                    long vertex = MemoryUtil.memAddress(source) + (long) i * stride;
+                    MemoryUtil.memPutFloat(vertex, i - 1.5f);
+                    MemoryUtil.memPutFloat(vertex + 4, 10.0f + i);
+                    // z is left alone by the matrix: -0.0 and a NaN payload must survive as bits.
+                    MemoryUtil.memPutInt(vertex + 8, i == 0 ? 0x80000000 : 0x7fc00001 + i);
+                    for (int tail = 12; tail < stride; tail++) {
+                        MemoryUtil.memPutByte(vertex + tail, (byte) (i * 7 + tail));
+                    }
+                }
+                double[] sums = new double[3];
+                // GUI shape: scale+translate x/y, z untouched.
+                VulkanDynamicMesh.facet$copyTransformedVertices(MemoryUtil.memAddress(source),
+                        MemoryUtil.memAddress(target), stride, count,
+                        axisMatrix(2.0f, 0.5f, 1.0f, 3.0f, -4.0f, 0.0f), sums);
+                double sumX = 0.0;
+                double sumY = 0.0;
+                for (int i = 0; i < count; i++) {
+                    long vertex = MemoryUtil.memAddress(target) + (long) i * stride;
+                    float expectedX = 2.0f * (i - 1.5f) + 3.0f;
+                    float expectedY = 0.5f * (10.0f + i) - 4.0f;
+                    assertEquals(Float.floatToRawIntBits(expectedX), MemoryUtil.memGetInt(vertex));
+                    assertEquals(Float.floatToRawIntBits(expectedY), MemoryUtil.memGetInt(vertex + 4));
+                    assertEquals(i == 0 ? 0x80000000 : 0x7fc00001 + i, MemoryUtil.memGetInt(vertex + 8));
+                    for (int tail = 12; tail < stride; tail++) {
+                        assertEquals((byte) (i * 7 + tail), MemoryUtil.memGetByte(vertex + tail));
+                    }
+                    sumX += expectedX;
+                    sumY += expectedY;
+                }
+                assertEquals(sumX, sums[0]);
+                assertEquals(sumY, sums[1]);
+                assertTrue(Double.isNaN(sums[2]));
+            } finally {
+                MemoryUtil.memFree(source);
+                MemoryUtil.memFree(target);
+            }
+        }
+    }
+
+    @Test
+    void directSmallFullMatrixAliasedAndShiftedOverlapStaged() {
+        int count = 4;
+        ByteBuffer buffer = vertices(count + 1);
+        try {
+            float[] modelView = new float[16];
+            modelView[0] = 0.0f;
+            modelView[1] = 1.0f;
+            modelView[4] = -1.0f;
+            modelView[5] = 0.0f;
+            modelView[10] = 2.0f;
+            modelView[15] = 1.0f;
+            modelView[12] = 1.5f;
+            modelView[13] = 2.5f;
+            modelView[14] = -0.5f;
+            long address = MemoryUtil.memAddress(buffer);
+            // Exact alias rides the direct tier.
+            VulkanDynamicMesh.facet$copyTransformedVertices(address, address, STRIDE, count, modelView);
+            for (int i = 0; i < count; i++) {
+                float x = i * 0.5f - 3.0f;
+                float y = 100.0f - i;
+                float z = -2000.0f + i * 0.25f;
+                assertVertex(address, i, -y + 1.5f, x + 2.5f, 2.0f * z - 0.5f);
+            }
+        } finally {
+            MemoryUtil.memFree(buffer);
+        }
+
+        // Shifted overlap is refused by the direct tier and staged from the original bytes.
+        ByteBuffer shifted = vertices(count + 1);
+        try {
+            long address = MemoryUtil.memAddress(shifted);
+            VulkanDynamicMesh.facet$copyTransformedVertices(address, address + STRIDE, STRIDE, count,
+                    axisMatrix(2.0f, 2.0f, 2.0f, 1.0f, 1.0f, 1.0f));
+            for (int i = 0; i < count; i++) {
+                long vertex = address + (long) (i + 1) * STRIDE;
+                assertEquals(2.0f * (i * 0.5f - 3.0f) + 1.0f, MemoryUtil.memGetFloat(vertex));
+                assertEquals(2.0f * (100.0f - i) + 1.0f, MemoryUtil.memGetFloat(vertex + 4));
+            }
+        } finally {
+            MemoryUtil.memFree(shifted);
         }
     }
 }
