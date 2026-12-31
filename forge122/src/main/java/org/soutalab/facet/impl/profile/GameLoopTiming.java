@@ -354,6 +354,146 @@ public final class GameLoopTiming {
         }
     }
 
+    // ---- scheduledTasks frame budget (q-facet-v040-2805) ----
+
+    /**
+     * Per-frame budget for the {@code scheduledTasks} drain, in nanoseconds: {@code -Dfacet.scheduledTaskBudgetMs}
+     * (default 3, the middle of the 2-4ms band the gateleg16 seat analysis prescribed; 0 or negative disables the
+     * budget and restores the vanilla unlimited drain). gateleg16's seat was vanilla's unbounded drain executing
+     * 26-141 SPacketChunkData tasks in one frame (71-155ms spikes, 80.3% of samples inside vanilla Chunk.read,
+     * 0% in Facet code): capping the drain per frame removes the spike structurally instead of making any single
+     * task cheaper.
+     */
+    static final long SCHEDULED_TASK_BUDGET_NANOS =
+            org.soutalab.facet.core.DebugProps.integer("facet.scheduledTaskBudgetMs", 3) * 1_000_000L;
+
+    /** Cap on budget-deferral log lines per run, same anti-flood rule as the slow-task instrument. */
+    static final int SCHEDULED_BUDGET_LOG_CAP = 200;
+
+    private static final java.util.concurrent.atomic.AtomicInteger budgetDeferLogLines =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Total tasks deferred by the budget over the run (main thread only, like the other loop accumulators). */
+    private static long scheduledTasksDeferredTotal;
+
+    /**
+     * The budget decision, pure so a contract test can pin it: defer only once at least one task has run in this
+     * loop (a single task always runs, however long it takes - the budget never starves the queue head) and the
+     * drain's accumulated time has reached the budget. A disabled budget (0) never defers.
+     */
+    static boolean budgetExceeded(long drainNanos, int tasksRun, long budgetNanos) {
+        return budgetNanos > 0L && tasksRun >= 1 && drainNanos >= budgetNanos;
+    }
+
+    /** Whether the drain for the loop currently open has spent its frame budget. */
+    public static boolean scheduledTaskBudgetExceeded() {
+        return budgetExceeded(scheduledInsideLoop, scheduledTasksInsideLoop, SCHEDULED_TASK_BUDGET_NANOS);
+    }
+
+    /**
+     * Moves {@code current} (already polled by the vanilla drain loop) and every task still queued into
+     * {@code hold}, preserving FIFO order, and returns how many were held. The vanilla loop then sees an empty
+     * queue and exits; the held tasks run next frame instead of bursting this one. Pure queue surgery so a
+     * contract test can pin the ordering without a running game.
+     */
+    public static int holdRemainingScheduledTasks(java.util.Queue<java.util.concurrent.FutureTask<?>> queue,
+            java.util.Deque<java.util.concurrent.FutureTask<?>> hold,
+            java.util.concurrent.FutureTask<?> current) {
+        int held = 0;
+        if (current != null) {
+            hold.addLast(current);
+            held++;
+        }
+        java.util.concurrent.FutureTask<?> queued;
+        while ((queued = queue.poll()) != null) {
+            hold.addLast(queued);
+            held++;
+        }
+        return held;
+    }
+
+    /**
+     * Puts held tasks back at the head of {@code queue}, ahead of anything enqueued while they were held (they
+     * arrived earlier, so FIFO demands they run first), and clears {@code hold}. No-op when nothing is held.
+     */
+    public static void restoreHeldScheduledTasks(java.util.Deque<java.util.concurrent.FutureTask<?>> hold,
+            java.util.Queue<java.util.concurrent.FutureTask<?>> queue) {
+        if (hold.isEmpty()) {
+            return;
+        }
+        if (queue instanceof java.util.Deque) {
+            java.util.Deque<java.util.concurrent.FutureTask<?>> deque =
+                    (java.util.Deque<java.util.concurrent.FutureTask<?>>) queue;
+            java.util.Iterator<java.util.concurrent.FutureTask<?>> reverse = hold.descendingIterator();
+            while (reverse.hasNext()) {
+                deque.addFirst(reverse.next());
+            }
+        } else {
+            java.util.List<java.util.concurrent.FutureTask<?>> later =
+                    new java.util.ArrayList<>(queue);
+            queue.clear();
+            for (java.util.concurrent.FutureTask<?> task : hold) {
+                queue.add(task);
+            }
+            queue.addAll(later);
+        }
+        hold.clear();
+    }
+
+    private static java.lang.reflect.Field scheduledTasksField;
+    private static boolean scheduledTasksFieldUnavailable;
+
+    /**
+     * Resolves {@code Minecraft.scheduledTasks} (MCP name, or {@code field_71432_I} in SRG form) on the given
+     * Minecraft instance, best effort: returns null when the field cannot be found or read, in which case the
+     * caller must run the task rather than defer it - a lost task is worse than an over-budget frame.
+     */
+    @SuppressWarnings("unchecked")
+    public static java.util.Queue<java.util.concurrent.FutureTask<?>> scheduledTasksQueue(Object minecraft) {
+        if (minecraft == null || scheduledTasksFieldUnavailable) {
+            return null;
+        }
+        try {
+            if (scheduledTasksField == null) {
+                scheduledTasksField = findField(minecraft.getClass(), "scheduledTasks", "field_71432_I");
+                if (scheduledTasksField == null) {
+                    scheduledTasksFieldUnavailable = true;
+                    return null;
+                }
+                scheduledTasksField.setAccessible(true);
+            }
+            return (java.util.Queue<java.util.concurrent.FutureTask<?>>) scheduledTasksField.get(minecraft);
+        } catch (Throwable ignored) {
+            scheduledTasksFieldUnavailable = true;
+            return null;
+        }
+    }
+
+    private static java.lang.reflect.Field findField(Class<?> type, String... names) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            for (String name : names) {
+                try {
+                    return current.getDeclaredField(name);
+                } catch (NoSuchFieldException ignored) {
+                    // try the next name / superclass
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Records one budget deferral: total count plus a bounded log line naming the spent drain time. */
+    public static void noteScheduledTasksDeferred(int deferred) {
+        scheduledTasksDeferredTotal += deferred;
+        if (budgetDeferLogLines.incrementAndGet() <= SCHEDULED_BUDGET_LOG_CAP) {
+            System.out.println("[Facet] FACET_SCHED_BUDGET_DEFER deferred=" + deferred
+                    + " drainMs=" + String.format(java.util.Locale.ROOT, "%.2f", scheduledInsideLoop / 1_000_000.0)
+                    + " budgetMs=" + String.format(java.util.Locale.ROOT, "%.2f",
+                            SCHEDULED_TASK_BUDGET_NANOS / 1_000_000.0)
+                    + " totalDeferred=" + scheduledTasksDeferredTotal);
+        }
+    }
+
     /**
      * Names the work inside a scheduled task: {@code FutureTask} and the executors' runnable adapter hide the
      * real class, so unwrap {@code callable} / {@code task} reflectively (best effort, never throws). Pure and

@@ -162,6 +162,7 @@ public final class FacetDebugFlags {
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
             "facet.releaseTextureCpuData.exclude",
+            "facet.scheduledTaskBudgetMs",
             "facet.vulkan.asyncCompute",
             "facet.vulkan.crashBreadcrumbs",
             "facet.vulkan.asyncPresent",

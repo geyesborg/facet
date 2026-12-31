@@ -109,7 +109,53 @@ public class MinecraftMixin {
      */
     @Inject(method = {"runGameLoop", "func_71411_J"}, at = @At("HEAD"), require = 0)
     private void facet$loopStarted(CallbackInfo ci) {
+        facet$restoreHeldScheduledTasks();
         GameLoopTiming.loopStarted();
+    }
+
+    /**
+     * Scheduled tasks held back by the frame budget (q-facet-v040-2805): the vanilla drain loop polled them, the
+     * budget refused to run them this frame, and they wait here - in FIFO order - for the head of the next loop,
+     * where {@link #facet$restoreHeldScheduledTasks()} puts them back ahead of anything enqueued since.
+     */
+    @Unique
+    private java.util.ArrayDeque<java.util.concurrent.FutureTask<?>> facet$heldScheduledTasks;
+
+    /** Puts last frame's budget-held tasks back at the head of the scheduled-task queue before the drain runs. */
+    @Unique
+    private void facet$restoreHeldScheduledTasks() {
+        if (facet$heldScheduledTasks == null || facet$heldScheduledTasks.isEmpty()) {
+            return;
+        }
+        java.util.Queue<java.util.concurrent.FutureTask<?>> queue =
+                GameLoopTiming.scheduledTasksQueue((Object) this);
+        if (queue == null) {
+            return; // keep holding; retry next frame rather than drop tasks
+        }
+        GameLoopTiming.restoreHeldScheduledTasks(facet$heldScheduledTasks, queue);
+    }
+
+    /**
+     * Defers one polled task and everything still queued behind it to the next frame: the drain loop has already
+     * removed {@code task} from the queue, so holding it plus the queue's remainder (FIFO, via
+     * {@link GameLoopTiming#holdRemainingScheduledTasks}) leaves the queue empty and the vanilla loop exits on
+     * its own. When the queue cannot be reached, the task runs here instead - deferral must never lose work.
+     */
+    @Unique
+    private void facet$deferScheduledTask(java.util.concurrent.FutureTask<Object> task,
+            org.apache.logging.log4j.Logger logger) {
+        java.util.Queue<java.util.concurrent.FutureTask<?>> queue =
+                GameLoopTiming.scheduledTasksQueue((Object) this);
+        if (queue == null) {
+            net.minecraft.util.Util.runTask(task, logger);
+            return;
+        }
+        if (facet$heldScheduledTasks == null) {
+            facet$heldScheduledTasks = new java.util.ArrayDeque<>();
+        }
+        int held = GameLoopTiming.holdRemainingScheduledTasks(queue, facet$heldScheduledTasks,
+                (java.util.concurrent.FutureTask<?>) task);
+        GameLoopTiming.noteScheduledTasksDeferred(held);
     }
 
     @Inject(method = {"runGameLoop", "func_71411_J"}, at = @At("RETURN"), require = 0)
@@ -236,6 +282,13 @@ public class MinecraftMixin {
             require = 0)
     private Object facet$timedScheduledTask(java.util.concurrent.FutureTask<Object> task,
             org.apache.logging.log4j.Logger logger) {
+        // Frame budget (q-facet-v040-2805): once this frame's drain has spent its budget, the remaining tasks
+        // wait for the next frame instead of bursting - gateleg16's 71-155ms spikes were this loop draining
+        // 26-141 chunk packets at once. At least one task always runs per frame, and order is preserved.
+        if (GameLoopTiming.scheduledTaskBudgetExceeded()) {
+            facet$deferScheduledTask(task, logger);
+            return null;
+        }
         long started = GameLoopTiming.scheduledTaskStarted();
         try {
             return net.minecraft.util.Util.runTask(task, logger);
