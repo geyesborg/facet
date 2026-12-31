@@ -899,6 +899,15 @@ public final class VulkanDynamicMesh {
             if (sums != null) {
                 facet$addPositions(sourceAddress, stride, count, sums);
             }
+        } else if (facet$directTransformEligible(sourceAddress, vertexTarget, stride, count, addedVertices)) {
+            // Small batches (the GUI/HUD quad shape) skip the stage round-trip: read each
+            // source vertex once and write the target once, sequentially, never reading the
+            // target. That is not the pre-#1561 read-modify-write on mapped memory - no
+            // target read happens - and it drops two bulk-copy setups plus a second pass
+            // over the bytes through cached scratch. Larger batches keep the staged form,
+            // whose bulk copies win once the batch is big enough to amortise them.
+            facet$copyTransformedDirect(sourceAddress, vertexTarget, stride, count,
+                    m00, m01, m02, tx, m10, m11, m12, ty, m20, m21, m22, tz, axisAligned, sums);
         } else {
             // Stage each chunk in cached memory, transform it there, and bulk-copy it into the target.
             // The target is host-visible device memory (the memory profile prefers DEVICE_LOCAL |
@@ -954,6 +963,93 @@ public final class VulkanDynamicMesh {
             }
         }
         AppendCensus.endXform(censusStart, count, addedVertices, identity);
+    }
+
+    /** Largest batch the direct write-only transform takes; larger batches stage. */
+    static final int DIRECT_TRANSFORM_MAX_VERTICES = 64;
+
+    /**
+     * Whether the direct tier may take this batch: a small count, one of the production
+     * strides the tail copy is specialised for, and source/target either identical or
+     * disjoint. A shifted partial overlap keeps the staged form, whose chunk snapshot
+     * is what makes it correct.
+     */
+    static boolean facet$directTransformEligible(long sourceAddress, long vertexTarget, int stride, int count,
+            long addedVertices) {
+        if (count > DIRECT_TRANSFORM_MAX_VERTICES
+                || (stride != 12 && stride != 20 && stride != 24 && stride != 28)) {
+            return false;
+        }
+        return sourceAddress == vertexTarget
+                || sourceAddress + addedVertices <= vertexTarget
+                || vertexTarget + addedVertices <= sourceAddress;
+    }
+
+    /**
+     * The direct form of {@link #facet$copyTransformedVertices} for small batches: each
+     * vertex is read from the source once and written to the target once, in order, with
+     * no target read and no staging copy. Bytes are identical to the staged form: the
+     * same float expressions, components the matrix leaves alone copied as raw bits
+     * (so -0.0 and NaN payloads survive), tail bytes verbatim, and position sums
+     * accumulated from the written floats in vertex order.
+     */
+    private static void facet$copyTransformedDirect(long sourceAddress, long vertexTarget, int stride, int count,
+            float m00, float m01, float m02, float tx,
+            float m10, float m11, float m12, float ty,
+            float m20, float m21, float m22, float tz,
+            boolean axisAligned, double[] sums) {
+        boolean writeX = !axisAligned || m00 != 1.0f || tx != 0.0f;
+        boolean writeY = !axisAligned || m11 != 1.0f || ty != 0.0f;
+        boolean writeZ = !axisAligned || m22 != 1.0f || tz != 0.0f;
+        for (int i = 0; i < count; i++) {
+            long source = sourceAddress + (long) i * stride;
+            long target = vertexTarget + (long) i * stride;
+            float x = MemoryUtil.memGetFloat(source);
+            float y = MemoryUtil.memGetFloat(source + 4);
+            float z = MemoryUtil.memGetFloat(source + 8);
+            float outX;
+            float outY;
+            float outZ;
+            if (axisAligned) {
+                outX = writeX ? m00 * x + tx : x;
+                outY = writeY ? m11 * y + ty : y;
+                outZ = writeZ ? m22 * z + tz : z;
+            } else {
+                outX = (m00 * x) + (m01 * y) + (m02 * z) + tx;
+                outY = (m10 * x) + (m11 * y) + (m12 * z) + ty;
+                outZ = (m20 * x) + (m21 * y) + (m22 * z) + tz;
+            }
+            if (writeX) {
+                MemoryUtil.memPutFloat(target, outX);
+            } else {
+                MemoryUtil.memPutInt(target, MemoryUtil.memGetInt(source));
+            }
+            if (writeY) {
+                MemoryUtil.memPutFloat(target + 4, outY);
+            } else {
+                MemoryUtil.memPutInt(target + 4, MemoryUtil.memGetInt(source + 4));
+            }
+            if (writeZ) {
+                MemoryUtil.memPutFloat(target + 8, outZ);
+            } else {
+                MemoryUtil.memPutInt(target + 8, MemoryUtil.memGetInt(source + 8));
+            }
+            // Tail attributes verbatim, wide copies sized by the production strides.
+            if (stride == 20) {
+                MemoryUtil.memPutLong(target + 12, MemoryUtil.memGetLong(source + 12));
+            } else if (stride == 24) {
+                MemoryUtil.memPutLong(target + 12, MemoryUtil.memGetLong(source + 12));
+                MemoryUtil.memPutInt(target + 20, MemoryUtil.memGetInt(source + 20));
+            } else if (stride == 28) {
+                MemoryUtil.memPutLong(target + 12, MemoryUtil.memGetLong(source + 12));
+                MemoryUtil.memPutLong(target + 20, MemoryUtil.memGetLong(source + 20));
+            }
+            if (sums != null) {
+                sums[0] += outX;
+                sums[1] += outY;
+                sums[2] += outZ;
+            }
+        }
     }
 
     /** Bytes of cached scratch {@link #facet$copyTransformedVertices} stages one chunk through. */
