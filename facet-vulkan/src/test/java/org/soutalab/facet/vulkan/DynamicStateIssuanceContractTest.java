@@ -359,8 +359,8 @@ class DynamicStateIssuanceContractTest {
                         + " (VUID-07831/07832/07834/07847)");
     }
 
-    // #2547, capture-flush half: the drain issues a group's state, then offers the group
-    // to the batch capture, and only then draws it directly when the capture refused. The
+    // #2547, capture-flush half: the drain offers a group to the batch capture and only
+    // then draws it directly when the capture refused. The
     // capture flushes the open segment at its own refusal seats (record store full,
     // ordered-kind switch, capture retry, 257th interned state) before returning false;
     // that flush resets the trackers and, on the offload arm, splices recording into a
@@ -393,6 +393,57 @@ class DynamicStateIssuanceContractTest {
         assertTrue(bias > reissue && blendStencil > reissue && fallback > blendStencil,
                 "depth bias and blend/stencil must re-issue with the viewport, before the"
                         + " direct fallback draw");
+    }
+
+    // The drain used to issue every group's viewport/scissor, depth bias, blend
+    // constants, stencil and line width before offering it to the batch capture.
+    // No draw reads that issuance: a captured group is re-issued by bindState
+    // (inline, after the execution seat resets the trackers) or by the offload
+    // packet's state table (worker), and a refused group is issued at the
+    // fallback seat below the capture. The pre-capture issuance was dead JNI on
+    // every route and left the trackers describing a group that had not drawn.
+    // Each issuer must appear exactly once in the drain - the fallback seat -
+    // and bindState must keep owning the captured route's issuance.
+    @Test
+    void drainIssuesGroupStateOnlyAtTheFallbackSeat() throws IOException {
+        String source = read(VULKAN + "Lane2ImmediateRecorder.java");
+        String body = methodBody(source, "void drawPendingImmediateForTarget(long target)");
+        for (String issuer : new String[] {"facet$setGroupViewport(groupStack, group,",
+                "facet$issueGroupDepthBias(group)", "facet$issueGroupBlendStencil(group)",
+                "facet$issueGroupLineWidth(group, prepared)"}) {
+            int first = body.indexOf(issuer);
+            assertTrue(first >= 0, () -> "the fallback seat still issues via " + issuer);
+            assertEquals(-1, body.indexOf(issuer, first + 1),
+                    () -> issuer + " must be issued once in the drain, at the fallback seat"
+                            + " - a pre-capture issue is overwritten by bindState or the"
+                            + " fallback before any draw reads it");
+            int capture = body.indexOf("batchCaptured = facet$tryCaptureBatchGroup(");
+            assertTrue(first > capture,
+                    () -> issuer + " must sit after the capture attempt, not before it");
+        }
+        String bindState = methodBody(source, "void bindState(int stateKey)");
+        for (String issuer : new String[] {"facet$setGroupViewport(this.stack, donor,",
+                "facet$issueGroupDynamicState(donor,", "vkCmdSetDepthBias(",
+                "facet$issueBlendConstants(donor.", "facet$issueStencil(donor.stencil)",
+                "vkCmdSetLineWidth("}) {
+            assertTrue(bindState.contains(issuer),
+                    () -> "bindState must keep issuing the captured state's " + issuer);
+        }
+    }
+
+    // The offload packet's state table is the worker route's bindState: a donor
+    // with no viewport of its own still owns a scissor and a depth range, so the
+    // snapshot must carry the full pass area the inline seat issues instead of
+    // marking the state viewport-less and letting the worker inherit the
+    // previous state's rectangle, clip and range.
+    @Test
+    void offloadSnapshotCarriesTheAreaViewportForViewportlessDonors() throws IOException {
+        String source = read(VULKAN + "Lane2ImmediateRecorder.java");
+        String body = methodBody(source, "private boolean facet$tryOffloadBatchSegment(");
+        assertTrue(body.contains("facet$viewportOrArea(donor.viewportValues, areaW, areaH,"),
+                "the offload snapshot must resolve a viewport-less donor to the pass area");
+        assertTrue(!body.contains("p.stateHasViewport[s] = false;"),
+                "no captured state may reach the worker without a viewport/scissor");
     }
 
     // The pairing census: for every pipeline-creation seat that declares the front face
