@@ -28461,18 +28461,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     static boolean facet$sameBatchState(ImmediateGroup a, ImmediateGroup b) {
+        // #1822 normalization: a field no draw of either group can read does not split
+        // the key. Each gate below is itself part of the comparison (or, for the blend
+        // factors and the line topology, a per-group property both sides must lack),
+        // so a group that does read the field never shares a key interned from a donor
+        // whose value differs - bindState and the offload packet issue the donor's
+        // tuple, and every group under the key is one the donor's tuple draws
+        // correctly. This is the stencil term's enable gate, applied to the four
+        // fields that were still compared ungated: a disabled scissor's box, a
+        // disabled polygon offset's factor/units, blend constants neither group's
+        // factors name, and a line width neither group draws lines at. Distinct
+        // values in those fields used to intern distinct states (and split MDI
+        // runs at every state change) for state no fragment could observe.
         return a.scissorEnabled == b.scissorEnabled
-                && (a.scissorBox == b.scissorBox || java.util.Arrays.equals(a.scissorBox, b.scissorBox))
+                && (!a.scissorEnabled
+                        || a.scissorBox == b.scissorBox
+                        || java.util.Arrays.equals(a.scissorBox, b.scissorBox))
                 && (a.viewportValues == b.viewportValues || java.util.Arrays.equals(a.viewportValues, b.viewportValues))
-                && a.polygonOffsetEnabled == b.polygonOffsetEnabled
-                && a.polygonOffsetFactor == b.polygonOffsetFactor
-                && a.polygonOffsetUnits == b.polygonOffsetUnits
+                && !facet$polygonOffsetSplits(a.polygonOffsetEnabled, a.polygonOffsetFactor,
+                        a.polygonOffsetUnits, b.polygonOffsetEnabled, b.polygonOffsetFactor,
+                        b.polygonOffsetUnits)
                 // #1822: the blend constants are command state the key names (bindState
-                // and the offload packet issue them), on the line width's terms below.
-                && a.blendColorR == b.blendColorR
-                && a.blendColorG == b.blendColorG
-                && a.blendColorB == b.blendColorB
-                && a.blendColorA == b.blendColorA
+                // and the offload packet issue them), gated on either group's factors
+                // naming a constant, as in facet$blendColorMoved.
+                && facet$sameBlendConstants(a, b)
                 // #1822: the stencil state likewise (bindState and the offload packet issue
                 // it). Captures of a disabled test are all DISABLED, so disabled-state values
                 // never split the key - the enable is the gate.
@@ -28483,10 +28495,62 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && a.depthRangeFar == b.depthRangeFar
                 && facet$sameDynamicRasterState(a, b)
                 // R-155: the line width is command state the key names (bindState issues it), so two
-                // groups the executor would draw at different widths must not share a state key - a
-                // shared key is only re-issued at its change points, and the second group's width
-                // would never be set.
-                && a.lineWidth == b.lineWidth;
+                // line groups the executor would draw at different widths must not share a state key -
+                // a shared key is only re-issued at its change points, and the second group's width
+                // would never be set. A group that draws no lines never reads the width (only the
+                // line twin declares it dynamic), so it does not split the key either.
+                && facet$sameLineWidth(a, b);
+    }
+
+    /**
+     * Whether two groups' blend constants must match for a shared state key: only when
+     * at least one group's captured factors name a constant (the merge predicates' gate,
+     * {@link #facet$blendColorMoved}). A group whose state is missing or too short to
+     * name its factors is treated as reading the constants, so an unknown state keeps
+     * the exact comparison rather than sharing a donor's colour on a guess.
+     */
+    static boolean facet$sameBlendConstants(ImmediateGroup a, ImmediateGroup b) {
+        if (!facet$blendConstantsRead(a) && !facet$blendConstantsRead(b)) {
+            return true;
+        }
+        return a.blendColorR == b.blendColorR
+                && a.blendColorG == b.blendColorG
+                && a.blendColorB == b.blendColorB
+                && a.blendColorA == b.blendColorA;
+    }
+
+    /** Whether this group's draw can read the blend constants, from its captured state. */
+    static boolean facet$blendConstantsRead(ImmediateGroup group) {
+        int[] st = group.state;
+        if (st == null || st.length <= 10) {
+            return true;
+        }
+        return st[0] != 0
+                && (facet$blendFactorUsesConstant(st[1]) || facet$blendFactorUsesConstant(st[2])
+                        || facet$blendFactorUsesConstant(st[9])
+                        || facet$blendFactorUsesConstant(st[10]));
+    }
+
+    /**
+     * Whether two groups' line widths must match for a shared state key: only when at
+     * least one of them draws lines. The line topology is the state key's
+     * {@link #LINE_KEY_BIT} (the bit the prepare path picks the line twin by); the GL
+     * draw mode is read as well so a group stamped with a line mode compares its width
+     * even if its key somehow lacks the bit.
+     */
+    static boolean facet$sameLineWidth(ImmediateGroup a, ImmediateGroup b) {
+        if (!facet$drawsLines(a) && !facet$drawsLines(b)) {
+            return true;
+        }
+        return a.lineWidth == b.lineWidth;
+    }
+
+    /** Whether this group's draw reads the line width. */
+    static boolean facet$drawsLines(ImmediateGroup group) {
+        return (group.stateKey & LINE_KEY_BIT) != 0
+                || group.drawMode == org.lwjgl.opengl.GL11.GL_LINES
+                || group.drawMode == org.lwjgl.opengl.GL11.GL_LINE_STRIP
+                || group.drawMode == org.lwjgl.opengl.GL11.GL_LINE_LOOP;
     }
 
 
