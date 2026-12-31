@@ -90,6 +90,10 @@ class GameLoopTimingCheck {
                          "public static boolean bool(String name, boolean defaultValue) "
                          "{ return defaultValue; } "
                          "public static boolean parse(String raw, boolean defaultValue) "
+                         "{ return defaultValue; } "
+                         "public static int integer(String name, int defaultValue) "
+                         "{ return defaultValue; } "
+                         "public static long longValue(String name, long defaultValue) "
                          "{ return defaultValue; } }")
         flags = Path(tmp) / "org/soutalab/facet/core/FacetDebugFlags.java"
         flags.write_text("package org.soutalab.facet.core; public final class FacetDebugFlags "
