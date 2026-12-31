@@ -223,6 +223,47 @@ public final class ValidationClient {
     private double facet$flightLastX;
     private int facet$flightServerTick = -1;
     /**
+     * Scout-thread confound gate (gateleg15/16 re-attribution, 2026-12-31): in gateleg16 the Thaumcraft/JEI
+     * {@code Scout} thread stayed alive across the whole warm window [400,650) while in gateleg15 it had finished
+     * by tick 328, so the two runs' warm windows are not comparable. When {@code scoutGate=true} (harness key,
+     * default off so existing legs are unchanged), flight - and with it the warm window, which the leg reads
+     * relative to the reported {@code flightStartTick} - does not start while a Scout thread is alive, up to
+     * {@link #SCOUT_GATE_MAX_WAIT_TICKS} ticks past {@code flightFromTick}. The report carries
+     * {@code scoutGateWaitTicks} / {@code scoutGateTimedOut} / {@code flightStartTick} so a gated run is never
+     * silently compared against an ungated one.
+     */
+    private final boolean facet$scoutGate = Boolean.parseBoolean(HarnessConfig.string("scoutGate", "false"));
+    static final int SCOUT_GATE_MAX_WAIT_TICKS = 1200;
+    private int facet$flightStartTick = -1;
+    private boolean facet$scoutGateTimedOut;
+
+    /** Whether any live thread is a Scout thread (name contains "Scout", e.g. the TC6/JEI scout thread). */
+    static boolean facet$scoutThreadAlive() {
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (thread.isAlive() && thread.getName() != null && thread.getName().contains("Scout")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Releases flight once the Scout gate is satisfied. With the gate off this releases at the first call, exactly
+     * as before. Records the actual start tick on release.
+     */
+    private boolean facet$scoutGateReleased() {
+        if (facet$flightStartTick >= 0) {
+            return true;
+        }
+        if (facet$scoutGate && facet$scoutThreadAlive()
+                && worldTicks < facet$flightFromTick + SCOUT_GATE_MAX_WAIT_TICKS) {
+            return false;
+        }
+        facet$scoutGateTimedOut = facet$scoutGate && facet$scoutThreadAlive();
+        facet$flightStartTick = worldTicks;
+        return true;
+    }
+    /**
      * The {@link #SLOW_FRAME_MAX} slowest frames of the whole run, with the renderer's own report of what the frame
      * did: {@code worldTick=<n> <ms>ms <phase evidence> upload[thisFrameMs=... submitWaitMillis=... submitWaits=...
      * queueWaitMillis=...]}.
@@ -9189,6 +9230,12 @@ public final class ValidationClient {
         report.addProperty("cameraSweepLastYaw", facet$cameraSweepLastYaw);
         report.addProperty("flightBlocksPerSecond", facet$flightSpeed);
         report.addProperty("flightFromTick", facet$flightFromTick);
+        report.addProperty("flightStartTick", facet$flightStartTick);
+        report.addProperty("scoutGate", facet$scoutGate);
+        report.addProperty("scoutGateWaitTicks",
+                facet$flightStartTick < 0 ? -1 : Math.max(0, facet$flightStartTick - facet$flightFromTick));
+        report.addProperty("scoutGateTimedOut", facet$scoutGateTimedOut);
+        report.addProperty("scoutThreadAliveAtReport", facet$scoutThreadAlive());
         report.addProperty("flightFrames", facet$flightFrames);
         report.addProperty("flightLastX", facet$flightLastX);
         if (report.has("frameIntervalSampleCount")) {
@@ -16091,11 +16138,13 @@ public final class ValidationClient {
             facet$cameraSweepLastYaw = yaw;
         }
         if (facet$flightSpeed != 0.0D && facet$pictureVerdictTaken && mc.player != null && mc.world != null
-                && worldTicks >= facet$flightFromTick) {
+                && worldTicks >= facet$flightFromTick && facet$scoutGateReleased()) {
             // Positions are absolute in time like the sweep's yaw, so a slow frame does not shorten the path; the
             // previous-tick fields are set with it so the frame is drawn exactly here instead of interpolated back.
+            // The anchor is the gate-released start tick, so a Scout-gated run flies the same path, only later;
+            // with no Scout thread alive the start tick is flightFromTick itself and nothing changes.
             double x = facet$pose.x + facet$flightSpeed
-                    * (worldTicks - facet$flightFromTick + mc.getRenderPartialTicks()) / 20.0D;
+                    * (worldTicks - facet$flightStartTick + mc.getRenderPartialTicks()) / 20.0D;
             mc.player.capabilities.isFlying = true;
             mc.player.motionX = mc.player.motionY = mc.player.motionZ = 0.0D;
             mc.player.setPosition(x, facet$pose.y, facet$pose.z);
