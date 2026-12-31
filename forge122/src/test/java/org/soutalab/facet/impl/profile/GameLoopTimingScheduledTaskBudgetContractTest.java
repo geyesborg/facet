@@ -102,4 +102,34 @@ class GameLoopTimingScheduledTaskBudgetContractTest {
 
         assertEquals(wave, new ArrayList<>(queue));
     }
+
+    @Test
+    void deferralsAreReadableFromTheSummariesWithoutTheLog() {
+        // q-facet-v040-2809: the gate2803 leg held 0 FACET_SCHED_BUDGET_DEFER log lines, so the deferred
+        // amount was unreadable. The totals are permanent instruments now: baselines are captured first
+        // because the accumulators are run-wide statics shared with the other cases in this class.
+        long deferredBefore = GameLoopTiming.scheduledTasksDeferred();
+        long eventsBefore = GameLoopTiming.scheduledBudgetDeferEvents();
+        long drainBefore = GameLoopTiming.scheduledBudgetDeferredDrainMillis();
+        GameLoopTiming.summaryDelta();
+
+        GameLoopTiming.noteScheduledTasksDeferred(7);
+        GameLoopTiming.noteScheduledTasksDeferred(5);
+        GameLoopTiming.noteScheduledTasksDeferred(0);
+
+        assertEquals(deferredBefore + 12, GameLoopTiming.scheduledTasksDeferred());
+        assertEquals(eventsBefore + 2, GameLoopTiming.scheduledBudgetDeferEvents());
+        assertTrue(GameLoopTiming.scheduledBudgetDeferredDrainMillis() >= drainBefore);
+
+        String summary = GameLoopTiming.summary();
+        assertTrue(summary.contains("scheduledTasksDeferred=" + (deferredBefore + 12)), summary);
+        assertTrue(summary.contains("scheduledBudgetDeferEvents=" + (eventsBefore + 2)), summary);
+        assertTrue(summary.contains("scheduledBudgetDeferredDrainMillisTotal="), summary);
+        assertTrue(summary.contains("scheduledBudgetDeferredDrainMillisMean="), summary);
+
+        String delta = GameLoopTiming.summaryDelta();
+        assertTrue(delta.contains("schedDeferred=12"), delta);
+        assertTrue(delta.contains("schedDeferEvents=2"), delta);
+        assertTrue(delta.contains("schedDeferredDrainMean="), delta);
+    }
 }
