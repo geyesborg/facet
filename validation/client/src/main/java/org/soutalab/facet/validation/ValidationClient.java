@@ -9318,6 +9318,14 @@ public final class ValidationClient {
         // the residual at p50 and the p95 band's split are judged from this artifact instead of a
         // console ring window. A renderer without the instrument reports the marker, as above.
         report.addProperty("frameIntervalWarmPlainPassSummary", facet$framePassExtraSummary(false));
+        // The gui reading's capture / non-capture split (PREREG-STEP-B2 section 3,
+        // q-facet-v040-2817): Step B's all-frames gui p95 was decided by the ~18.7%
+        // capture frames, so the Step B2 verdict reads gui p50/p95 for all, capture
+        // and non-capture plain frames plus captureFrameRatio from this field. A
+        // renderer without the instrument (the Step B control build) reports the
+        // marker, and its split is by definition all = non-capture, capture empty.
+        report.addProperty("frameIntervalWarmPlainPassGuiSplitSummary",
+                facet$framePassNamedSummary("warmPlainPassGuiSplitSummary"));
         report.addProperty("frameIntervalWarmWallSummary", facet$framePassExtraSummary(true));
         // The class-separated wall split (q-facet-v040-2591): the all-frames split above cannot
         // tell the tick frames' inter-frame part (the client tick itself) from the plain frames'

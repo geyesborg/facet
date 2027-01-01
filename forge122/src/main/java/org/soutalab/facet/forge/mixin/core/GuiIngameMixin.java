@@ -56,15 +56,27 @@ public abstract class GuiIngameMixin {
      * missed and the census filed under NONE (75,057 groups, all
      * {@code MiniMapOverlayHandler@EVENTBUS_OVERLAY}, facet-4564census-leg-0523).
      */
-    @Inject(method = "pre", at = @At("HEAD"), remap = false, require = 0)
+    @Inject(method = "pre", at = @At("HEAD"), cancellable = true, remap = false, require = 0)
     private void facet$hudCachePreSurroundBegin(RenderGameOverlayEvent.ElementType type,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> info) {
+        if (type == RenderGameOverlayEvent.ElementType.ALL) {
+            if (org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.shouldSkipPreAll()) {
+                info.setReturnValue(false);
+                return;
+            }
+            org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.overlayDispatchBegin(type);
+            org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.beforePreAll();
+            return;
+        }
         org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.overlayDispatchBegin(type);
     }
 
     @Inject(method = "pre", at = @At("RETURN"), remap = false, require = 0)
     private void facet$hudCachePreSurroundEnd(RenderGameOverlayEvent.ElementType type,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> info) {
+        if (type == RenderGameOverlayEvent.ElementType.ALL) {
+            org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.afterPreAll();
+        }
         org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.overlayDispatchEnd(type);
     }
 
