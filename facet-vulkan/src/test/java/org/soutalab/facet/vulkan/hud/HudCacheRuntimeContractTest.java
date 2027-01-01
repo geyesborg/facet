@@ -707,6 +707,9 @@ class HudCacheRuntimeContractTest {
         HudCacheRuntime.notePostAllSkipped();
         HudCacheRuntime.notePostAllCaptured();
         HudCacheRuntime.notePostAllLiveDraw();
+        HudCacheRuntime.notePreAllSkipped();
+        HudCacheRuntime.notePreAllCaptured();
+        HudCacheRuntime.notePreAllLiveDraw();
         HudCacheRuntime.noteHotbarLiveState(true, Boolean.FALSE);
 
         assertEquals(2L, HudCacheRuntime.liveElementDraws());
@@ -714,6 +717,9 @@ class HudCacheRuntimeContractTest {
         assertEquals(3L, HudCacheRuntime.cachedElementSkips());
         assertEquals(1L, HudCacheRuntime.gatedElementSkips());
         assertEquals(1L, HudCacheRuntime.hotbarTransitionSkips());
+        assertEquals(1L, HudCacheRuntime.preAllSkipped());
+        assertEquals(1L, HudCacheRuntime.preAllCaptured());
+        assertEquals(1L, HudCacheRuntime.preAllLiveDraws());
         assertEquals(1L, HudCacheRuntime.postAllSkipped());
         assertEquals(1L, HudCacheRuntime.postAllCaptured());
         assertEquals(1L, HudCacheRuntime.postAllLiveDraws());
@@ -728,6 +734,9 @@ class HudCacheRuntimeContractTest {
         assertTrue(line.contains("cachedElementSkips=3"), line);
         assertTrue(line.contains("gatedElementSkips=1"), line);
         assertTrue(line.contains("hotbarTransitionSkips=1"), line);
+        assertTrue(line.contains("preAllSkipped=1"), line);
+        assertTrue(line.contains("preAllCaptured=1"), line);
+        assertTrue(line.contains("preAllLiveDraws=1"), line);
         assertTrue(line.contains("postAllLiveDraws=1"), line);
         assertTrue(line.contains("hotbarLiveAnimated=true"), line);
         assertTrue(line.contains("hotbarTransitionPending=false"), line);
@@ -739,6 +748,9 @@ class HudCacheRuntimeContractTest {
         assertEquals(0L, HudCacheRuntime.cachedElementSkips());
         assertEquals(0L, HudCacheRuntime.gatedElementSkips());
         assertEquals(0L, HudCacheRuntime.hotbarTransitionSkips());
+        assertEquals(0L, HudCacheRuntime.preAllSkipped());
+        assertEquals(0L, HudCacheRuntime.preAllCaptured());
+        assertEquals(0L, HudCacheRuntime.preAllLiveDraws());
         assertEquals(0L, HudCacheRuntime.postAllSkipped());
         assertEquals(0L, HudCacheRuntime.postAllCaptured());
         assertEquals(0L, HudCacheRuntime.postAllLiveDraws());

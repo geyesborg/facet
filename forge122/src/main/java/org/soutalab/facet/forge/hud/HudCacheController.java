@@ -90,6 +90,12 @@ public final class HudCacheController {
         void noteCachedElementSkip();
         void noteGatedElementSkip();
         void noteHotbarTransitionSkip();
+        default void notePreAllSkipped() {
+        }
+        default void notePreAllCaptured() {
+        }
+        default void notePreAllLiveDraw() {
+        }
         void notePostAllSkipped();
         void notePostAllCaptured();
         void notePostAllLiveDraw();
@@ -224,6 +230,21 @@ public final class HudCacheController {
         }
 
         @Override
+        public void notePreAllSkipped() {
+            HudCacheRuntime.notePreAllSkipped();
+        }
+
+        @Override
+        public void notePreAllCaptured() {
+            HudCacheRuntime.notePreAllCaptured();
+        }
+
+        @Override
+        public void notePreAllLiveDraw() {
+            HudCacheRuntime.notePreAllLiveDraw();
+        }
+
+        @Override
         public void notePostAllSkipped() {
             HudCacheRuntime.notePostAllSkipped();
         }
@@ -268,11 +289,14 @@ public final class HudCacheController {
             RenderGameOverlayEvent.ElementType.POTION_ICONS,
             RenderGameOverlayEvent.ElementType.SUBTITLES);
 
-    /** The capture slot of the {@code Post(ALL)} bus post: the last slot of every cycle. */
+    /** The capture slot of the {@code Post(ALL)} bus post. */
     static final int POST_ALL_SLOT = CAPTURE_SLOTS.size();
 
-    /** How many capture slots one cycle is partitioned over, Post(ALL) included. */
-    static final int CAPTURE_SLOT_COUNT = POST_ALL_SLOT + 1;
+    /** The capture slot of the {@code Pre(ALL)} bus post (JourneyMap et al., q-facet-v040-2815). */
+    static final int PRE_ALL_SLOT = POST_ALL_SLOT + 1;
+
+    /** How many capture slots one cycle is partitioned over, Post(ALL) and Pre(ALL) included. */
+    static final int CAPTURE_SLOT_COUNT = PRE_ALL_SLOT + 1;
 
     /** {@return the capture slot of {@code type}, or -1 when the type holds no slot}. */
     static int captureSlot(RenderGameOverlayEvent.ElementType type) {
@@ -416,6 +440,7 @@ public final class HudCacheController {
         canonical.remove(RenderGameOverlayEvent.ElementType.HOTBAR.name());
         if (canonical.remove("ALL")) {
             canonical.add("POST_ALL");
+            canonical.add("PRE_ALL");
         }
         return canonical;
     }
@@ -445,6 +470,8 @@ public final class HudCacheController {
     private boolean active;
     /** A later listener cancelled Pre(ALL): Forge skipped the whole overlay this frame. */
     private boolean frameAborted;
+    /** True when the previous active frame was aborted by a Pre(ALL) cancellation. */
+    private boolean lastFrameAborted;
     private int lastWidth = -1;
     private int lastHeight = -1;
     private int lastScale = -1;
@@ -511,6 +538,16 @@ public final class HudCacheController {
 
     public boolean isPostAllCached() {
         return isPostAllCached(LIVE_BY_NAME);
+    }
+
+    /** Pre(ALL) is Cached by default; only an explicit PRE_ALL / ALL exclusion makes it Live (q-facet-v040-2815). */
+    static boolean isPreAllCached(Set<String> userExclusions) {
+        return userExclusions == null || userExclusions.isEmpty()
+                || (!userExclusions.contains("PRE_ALL") && !userExclusions.contains("ALL"));
+    }
+
+    public boolean isPreAllCached() {
+        return isPreAllCached(LIVE_BY_NAME);
     }
 
     boolean hotbarLiveAnimated() {
@@ -771,6 +808,59 @@ public final class HudCacheController {
         }
         HudPassPartition.Range range = this.bridge.currentPassRange();
         return range != null && !range.contains(slot);
+    }
+
+    /**
+     * True when the {@code Pre(ALL)} bus post may be skipped on a HIT or pass-gated frame
+     * (q-facet-v040-2815): {@code GuiIngameMixin} returns {@code false} from
+     * {@code GuiIngameForge.pre(ALL)} before posting to the event bus, so Pre(ALL) overlay
+     * listeners (JourneyMap's {@code MiniMapOverlayHandler} et al.) pay zero Java CPU and
+     * zero GPU draws on cached frames while Live vanilla elements still execute normally.
+     * Never skips if the previous active frame was aborted by a Pre(ALL) cancellation
+     * (whole-HUD-hide mod).
+     */
+    public boolean shouldSkipPreAll() {
+        if (!this.active || this.lastFrameAborted || !isPreAllCached()) {
+            return false;
+        }
+        boolean skip = this.bridge.canSkipCachedElements() || slotGatedOut(PRE_ALL_SLOT);
+        if (skip) {
+            this.bridge.notePreAllSkipped();
+        }
+        return skip;
+    }
+
+    /**
+     * Called by {@code GuiIngameMixin} immediately before a non-skipped {@code Pre(ALL)} bus
+     * post: on a MISS pass owning {@link #PRE_ALL_SLOT}, redirects into the back face so
+     * Pre(ALL) listeners drawing to main are captured; otherwise draws live on main.
+     */
+    public void beforePreAll() {
+        if (!this.active) {
+            return;
+        }
+        this.frameAborted = false;
+        this.bridge.noteCurrentElement(
+                RenderGameOverlayEvent.ElementType.ALL.ordinal(),
+                RenderGameOverlayEvent.ElementType.ALL.name());
+        boolean capture = isPreAllCached() && this.bridge.rebuilding() && !slotGatedOut(PRE_ALL_SLOT);
+        if (capture) {
+            this.bridge.notePreAllCaptured();
+        } else {
+            this.bridge.notePreAllLiveDraw();
+        }
+        this.bridge.setRedirectToBackFace(capture);
+    }
+
+    /**
+     * Called by {@code GuiIngameMixin} when a non-skipped {@code Pre(ALL)} bus post returns:
+     * restores main-target recording before subsequent Live elements or pre-element draws run.
+     */
+    public void afterPreAll() {
+        if (!this.active) {
+            return;
+        }
+        this.bridge.setRedirectToBackFace(false);
     }
 
     public boolean shouldSkipPostAll() {
@@ -1220,6 +1310,7 @@ public final class HudCacheController {
             // Post, and a throwing composite must not skip the reset: never let
             // draw depth, the animated flag, the abort mark, or active leak
             // into the next frame.
+            this.lastFrameAborted = this.active && this.frameAborted;
             this.frameAborted = false;
             this.barOffsets.discard();
             this.hotbarDrawDepth = 0;

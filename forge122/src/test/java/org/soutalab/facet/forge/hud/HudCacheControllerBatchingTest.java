@@ -61,6 +61,9 @@ class HudCacheControllerBatchingTest {
         int cachedSkips;
         int gatedSkips;
         int transitionSkips;
+        int preAllSkips;
+        int preAllCaptures;
+        int preAllLiveDraws;
         int postAllSkips;
         int postAllCaptures;
         int postAllLiveDraws;
@@ -145,6 +148,9 @@ class HudCacheControllerBatchingTest {
         @Override public void noteCachedElementSkip() { this.cachedSkips++; }
         @Override public void noteGatedElementSkip() { this.gatedSkips++; }
         @Override public void noteHotbarTransitionSkip() { this.transitionSkips++; }
+        @Override public void notePreAllSkipped() { this.preAllSkips++; }
+        @Override public void notePreAllCaptured() { this.preAllCaptures++; }
+        @Override public void notePreAllLiveDraw() { this.preAllLiveDraws++; }
         @Override public void notePostAllSkipped() { this.postAllSkips++; }
         @Override public void notePostAllCaptured() { this.postAllCaptures++; }
         @Override public void notePostAllLiveDraw() { this.postAllLiveDraws++; }
@@ -1097,22 +1103,25 @@ class HudCacheControllerBatchingTest {
         assertEquals(2, bridge.structuralInvalidations,
                 "unchanged re-push must not invalidate");
 
-        // Post(ALL) add invalidates; swapping its POST_ALL/ALL spellings is
-        // the same classification and must not.
+        // Post(ALL) + Pre(ALL) add invalidates; swapping (POST_ALL, PRE_ALL) and ALL
+        // is the same classification and must not.
         controller.applyLiveExclusionsOverride(List.of("HEALTH", "POST_ALL"));
         assertEquals(3, bridge.structuralInvalidations,
                 "adding a POST_ALL exclusion must invalidate");
+        controller.applyLiveExclusionsOverride(List.of("HEALTH", "POST_ALL", "PRE_ALL"));
+        assertEquals(4, bridge.structuralInvalidations,
+                "adding a PRE_ALL exclusion must invalidate");
         controller.applyLiveExclusionsOverride(List.of("HEALTH", "ALL"));
-        assertEquals(3, bridge.structuralInvalidations,
-                "POST_ALL -> ALL is the same Post(ALL) classification");
+        assertEquals(4, bridge.structuralInvalidations,
+                "POST_ALL + PRE_ALL -> ALL is the same classification");
 
         // HOTBAR-only changes keep the transition seat: no invalidation here
         // (beginHotbarTransitionFrame spends its own, covered above).
         controller.applyLiveExclusionsOverride(List.of("HEALTH", "ALL", "HOTBAR"));
-        assertEquals(3, bridge.structuralInvalidations,
+        assertEquals(4, bridge.structuralInvalidations,
                 "HOTBAR-only add must not invalidate in the setter");
         controller.applyLiveExclusionsOverride(List.of("HEALTH", "ALL"));
-        assertEquals(3, bridge.structuralInvalidations,
+        assertEquals(4, bridge.structuralInvalidations,
                 "HOTBAR-only remove must not invalidate in the setter");
 
         // Mid-cycle with no presentable face yet (first cycle): the in-flight
@@ -1122,7 +1131,7 @@ class HudCacheControllerBatchingTest {
         bridge.rebuilding = true;
         bridge.cycleActive = true;
         controller.applyLiveExclusionsOverride(null);
-        assertEquals(4, bridge.structuralInvalidations,
+        assertEquals(5, bridge.structuralInvalidations,
                 "change during a rebuild must abandon the mixed-classification cycle");
 
         // Between pass frames of that first cycle: no pass is in flight
@@ -1132,14 +1141,14 @@ class HudCacheControllerBatchingTest {
         // flipped face presents the captured element under its live draw.
         bridge.rebuilding = false;
         controller.applyLiveExclusionsOverride(List.of("HEALTH"));
-        assertEquals(5, bridge.structuralInvalidations,
+        assertEquals(6, bridge.structuralInvalidations,
                 "change between pass frames of an active cycle must abandon it");
 
         // No face and no active cycle (a merely pending cycle builds under
         // the new set): still no invalidation.
         bridge.cycleActive = false;
         controller.applyLiveExclusionsOverride(null);
-        assertEquals(5, bridge.structuralInvalidations,
+        assertEquals(6, bridge.structuralInvalidations,
                 "change with no face and no active cycle must not invalidate");
     }
 
@@ -1315,5 +1324,95 @@ class HudCacheControllerBatchingTest {
         controller.onOverlayPost(post(ElementType.HOTBAR));
         assertEquals(null, controller.pendingHotbarLive(),
                 "depth must be cleared even when composite throws");
+    }
+
+    @Test
+    void preAllSkipAndCaptureFollowTheDefaultAndExclusionContract() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        // Default (no exclusion): HIT skips Pre(ALL), MISS captures into back face,
+        // and afterPreAll restores main-target recording.
+        bridge.canSkip = true;
+        assertTrue(controller.shouldSkipPreAll(), "HIT frame must skip Pre(ALL) by default");
+        assertEquals(1, bridge.preAllSkips);
+
+        bridge.canSkip = false;
+        bridge.rebuilding = true;
+        assertFalse(controller.shouldSkipPreAll());
+        controller.beforePreAll();
+        assertTrue(bridge.redirectActive, "MISS frame must capture Pre(ALL) into back face");
+        assertEquals(1, bridge.preAllCaptures);
+        controller.afterPreAll();
+        assertFalse(bridge.redirectActive, "afterPreAll must restore main-target recording");
+
+        // Excluded via PRE_ALL: Live - never skipped, draws on main.
+        HudCacheController.setLiveExclusionsOverride(List.of("PRE_ALL"));
+        bridge.canSkip = true;
+        assertFalse(controller.shouldSkipPreAll(), "PRE_ALL exclusion must not skip");
+        bridge.canSkip = false;
+        bridge.rebuilding = true;
+        controller.beforePreAll();
+        assertFalse(bridge.redirectActive, "PRE_ALL exclusion must draw live on main");
+        assertEquals(1, bridge.preAllLiveDraws);
+
+        // Excluded via ALL: also Live.
+        HudCacheController.setLiveExclusionsOverride(List.of("ALL"));
+        bridge.canSkip = true;
+        assertFalse(controller.shouldSkipPreAll(), "ALL exclusion must not skip Pre(ALL)");
+        assertFalse(controller.isPreAllCached());
+    }
+
+    @Test
+    void preAllMultiPassGatingSkipsOutsideSlotAndCapturesInside() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(
+                0, HudCacheController.POST_ALL_SLOT);
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        assertTrue(controller.shouldSkipPreAll(),
+                "Pre(ALL) outside current pass range must be gated-skipped");
+        assertEquals(1, bridge.preAllSkips);
+
+        bridge.range = new org.soutalab.facet.vulkan.hud.HudPassPartition.Range(
+                HudCacheController.POST_ALL_SLOT, HudCacheController.CAPTURE_SLOT_COUNT);
+        assertFalse(controller.shouldSkipPreAll(),
+                "Pre(ALL) inside current pass range must not be skipped");
+        controller.beforePreAll();
+        assertTrue(bridge.redirectActive, "Pre(ALL) inside range must capture into back face");
+        assertEquals(1, bridge.preAllCaptures);
+        controller.afterPreAll();
+        assertFalse(bridge.redirectActive);
+    }
+
+    @Test
+    void preAllAbortSuppressesSkipOnNextFrameUntilUnaborted() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        // Frame 1: another mod cancels Pre(ALL) (whole-HUD-hide).
+        RenderGameOverlayEvent.Pre cancelled = pre(ElementType.ALL);
+        cancelled.setCanceled(true);
+        controller.onOverlayPreAllCancelled(cancelled);
+        controller.frameEnd(10L);
+        assertEquals(1, bridge.abandons);
+
+        // Frame 2: even on a HIT frame, shouldSkipPreAll must stay false so the
+        // hiding mod gets to run Pre(ALL) again without 10Hz latency.
+        controller.setActiveForTest(true);
+        bridge.canSkip = true;
+        assertFalse(controller.shouldSkipPreAll(),
+                "previous-frame Pre(ALL) abort must suppress skipping on the next frame");
+
+        // Frame 2 finishes without abort -> Frame 3 resumes skipping.
+        controller.frameEnd(10L);
+        controller.setActiveForTest(true);
+        assertTrue(controller.shouldSkipPreAll(),
+                "after an unaborted frame, Pre(ALL) skipping must resume");
     }
 }

@@ -792,6 +792,9 @@ public final class HudCacheRuntime {
      * category's count left the {@code Long.valueOf} cache.
      */
     private static final long[] GROUP_CLASSES = new long[HudGroupClass.Category.values().length];
+    private static long preAllSkipped;
+    private static long preAllCaptured;
+    private static long preAllLiveDraws;
     private static long postAllSkipped;
     private static long postAllCaptured;
     private static long postAllLiveDraws;
@@ -804,6 +807,33 @@ public final class HudCacheRuntime {
     private static long hotbarTransitionSkips;
     private static boolean hotbarLiveAnimated;
     private static Boolean hotbarTransitionPending;
+
+    /** The forge controller's feed: one HIT/gated frame skipped the Pre(ALL) bus post (q-facet-v040-2815). */
+    public static synchronized void notePreAllSkipped() {
+        preAllSkipped++;
+    }
+
+    /** The forge controller's feed: one MISS frame captured Pre(ALL) into the back face. */
+    public static synchronized void notePreAllCaptured() {
+        preAllCaptured++;
+    }
+
+    /** The forge controller's feed: one active frame drew Pre(ALL) live on main. */
+    public static synchronized void notePreAllLiveDraw() {
+        preAllLiveDraws++;
+    }
+
+    public static synchronized long preAllSkipped() {
+        return preAllSkipped;
+    }
+
+    public static synchronized long preAllCaptured() {
+        return preAllCaptured;
+    }
+
+    public static synchronized long preAllLiveDraws() {
+        return preAllLiveDraws;
+    }
 
     /** The forge controller's feed: one HIT frame skipped the Post(ALL) bus post (item 18 instrument). */
     public static synchronized void notePostAllSkipped() {
@@ -1530,6 +1560,9 @@ public final class HudCacheRuntime {
                 + " groupsTarget=" + GROUP_CLASSES[HudGroupClass.Category.TARGET.ordinal()]
                 + " groupsBlend=" + GROUP_CLASSES[HudGroupClass.Category.BLEND.ordinal()]
                 + " groupsNoState=" + GROUP_CLASSES[HudGroupClass.Category.NO_STATE.ordinal()]
+                + " preAllSkipped=" + preAllSkipped
+                + " preAllCaptured=" + preAllCaptured
+                + " preAllLiveDraws=" + preAllLiveDraws
                 + " postAllSkipped=" + postAllSkipped
                 + " postAllCaptured=" + postAllCaptured
                 + " postAllLiveDraws=" + postAllLiveDraws
@@ -1608,6 +1641,9 @@ public final class HudCacheRuntime {
         ELEMENT_NAMES[NO_ELEMENT] = "NONE";
         currentElement = NO_ELEMENT;
         java.util.Arrays.fill(GROUP_CLASSES, 0L);
+        preAllSkipped = 0L;
+        preAllCaptured = 0L;
+        preAllLiveDraws = 0L;
         postAllSkipped = 0L;
         postAllCaptured = 0L;
         postAllLiveDraws = 0L;
