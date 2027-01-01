@@ -1427,7 +1427,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
-     * The replay's own projection cache. Distinct from {@code lastSharedProjection}, which the close path feeds with a
+     * The replay's own projection cache. Distinct from {@code sharedProjectionRing}, which the close path feeds with a
      * depth-remapped copy - sharing one field would hand a remapped array to a caller that already remapped and vice
      * versa.
      */
@@ -1442,7 +1442,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * hand, sky, and GUI projections across model replays.
      */
     float[] facet$shareProjection(float[] source) {
-        int next = facet$findProjectionSlot(this.replayProjectionRing, this.replayProjectionCursor, source);
+        int next = facet$findMatrixSlot(this.replayProjectionRing, this.replayProjectionCursor, source);
         if (next >= 0) {
             return this.replayProjectionRing[next];
         }
@@ -1452,7 +1452,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         return fresh;
     }
 
-    static int facet$findProjectionSlot(float[][] ring, int cursor, float[] source) {
+    static int facet$findMatrixSlot(float[][] ring, int cursor, float[] source) {
         int mask = ring.length - 1;
         for (int i = 0; i < ring.length; i++) {
             int idx = (cursor - 1 - i) & mask;
@@ -22770,9 +22770,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     final float[] closeProjectionScratch = new float[16];
 
-    float[] lastSharedProjection;
+    /**
+     * The close path's shared-matrix rings, one per seat: the last four distinct projections
+     * (depth-remapped, fed only by the close path) and model views (close path and model
+     * replay) handed out. A single slot missed whenever two transforms alternated - world,
+     * hand, sky and GUI groups interleave every frame - and paid a fresh {@code float[16]}
+     * clone per group; the ring keeps the alternating set resident, mirroring
+     * {@link #replayProjectionRing}. Snapshots are never written after handout, so a group
+     * holding an evicted snapshot keeps its values.
+     */
+    static final int SHARED_MATRIX_SLOTS = 4;
 
-    float[] lastSharedModelView;
+    final float[][] sharedProjectionRing = new float[SHARED_MATRIX_SLOTS][];
+
+    int sharedProjectionCursor;
+
+    final float[][] sharedModelViewRing = new float[SHARED_MATRIX_SLOTS][];
+
+    int sharedModelViewCursor;
 
 
     /** {@return the previous clip rectangle when {@code values} equals it, else a new copy that becomes the previous}. */
@@ -22787,17 +22802,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
 
-    /** {@return the last queued group's array when {@code values} equals it, else a new copy that becomes the last}. */
+    /**
+     * {@return a recent queued group's array when {@code values} equals one of the seat's
+     * last four snapshots, else a new copy that joins the ring}. The two seats never share
+     * a ring: the projection seat is fed depth-remapped arrays, the model-view seat is not.
+     */
     float[] facet$shareMatrix(float[] values, boolean projection) {
-        float[] last = projection ? this.lastSharedProjection : this.lastSharedModelView;
-        if (last != null && java.util.Arrays.equals(last, values)) {
-            return last;
+        float[][] ring = projection ? this.sharedProjectionRing : this.sharedModelViewRing;
+        int cursor = projection ? this.sharedProjectionCursor : this.sharedModelViewCursor;
+        int slot = facet$findMatrixSlot(ring, cursor, values);
+        if (slot >= 0) {
+            return ring[slot];
         }
         float[] copy = values.clone();
+        ring[cursor] = copy;
+        int next = (cursor + 1) & (SHARED_MATRIX_SLOTS - 1);
         if (projection) {
-            this.lastSharedProjection = copy;
+            this.sharedProjectionCursor = next;
         } else {
-            this.lastSharedModelView = copy;
+            this.sharedModelViewCursor = next;
         }
         return copy;
     }
