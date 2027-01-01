@@ -146,8 +146,8 @@ class LineWidthHonourContractTest {
                 "the split predicate compares the width");
         assertTrue(recorder.contains("group.lineWidth = this.currentGroupLineWidth;"),
                 "the close stamps the width onto the group");
-        assertTrue(recorder.contains("&& a.lineWidth == b.lineWidth;"),
-                "the batch state tuple compares the width");
+        assertTrue(recorder.contains("&& facet$sameLineWidth(a, b);"),
+                "the batch state tuple compares the width for line groups");
 
         String group = read(VULKAN + "ImmediateGroup.java");
         assertTrue(group.contains("public float lineWidth = 1.0f;"),
