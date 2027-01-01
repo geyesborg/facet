@@ -114,6 +114,48 @@ final class ModelReplayModelViewShareContractTest {
     }
 
     @Test
+    void alternatingModelViewsStayResidentInTheRing() {
+        Lane2ImmediateRecorder recorder = recorder();
+        float[] world = recorder.facet$shareMatrix(matrix(1.0f), false);
+        float[] hand = recorder.facet$shareMatrix(matrix(50.0f), false);
+        float[] sky = recorder.facet$shareMatrix(matrix(100.0f), false);
+        float[] gui = recorder.facet$shareMatrix(matrix(150.0f), false);
+        assertSame(world, recorder.facet$shareMatrix(matrix(1.0f), false),
+                "an alternating set of four must not re-clone on every return");
+        assertSame(hand, recorder.facet$shareMatrix(matrix(50.0f), false));
+        assertSame(sky, recorder.facet$shareMatrix(matrix(100.0f), false));
+        assertSame(gui, recorder.facet$shareMatrix(matrix(150.0f), false));
+    }
+
+    @Test
+    void aFifthDistinctModelViewEvictsTheOldestWithoutMovingIt() {
+        Lane2ImmediateRecorder recorder = recorder();
+        float[] oldest = recorder.facet$shareMatrix(matrix(1.0f), false);
+        recorder.facet$shareMatrix(matrix(50.0f), false);
+        recorder.facet$shareMatrix(matrix(100.0f), false);
+        recorder.facet$shareMatrix(matrix(150.0f), false);
+        recorder.facet$shareMatrix(matrix(200.0f), false);
+        float[] again = recorder.facet$shareMatrix(matrix(1.0f), false);
+        assertNotSame(oldest, again,
+                "the fifth distinct matrix evicts the oldest slot, so it is copied afresh");
+        assertArrayEquals(matrix(1.0f), oldest,
+                "eviction must not move the snapshot a queued group still holds");
+        assertArrayEquals(matrix(1.0f), again);
+    }
+
+    @Test
+    void alternatingProjectionsStayResidentAndOffTheModelViewSeat() {
+        Lane2ImmediateRecorder recorder = recorder();
+        float[] world = recorder.facet$shareMatrix(matrix(1.0f), true);
+        float[] gui = recorder.facet$shareMatrix(matrix(50.0f), true);
+        assertSame(world, recorder.facet$shareMatrix(matrix(1.0f), true),
+                "alternating projections must share through the ring, not re-clone");
+        assertSame(gui, recorder.facet$shareMatrix(matrix(50.0f), true));
+        assertNotSame(world, recorder.facet$shareMatrix(matrix(1.0f), false),
+                "the model-view seat must not hand out a projection snapshot");
+    }
+
+    @Test
     void modelReplayResolvesItsGroupModelViewsThroughTheShareSeat() throws IOException {
         // Source pin (shape contract, per this class's header): both
         // group-creation sites in ModelReplay resolve the model view through
