@@ -1432,6 +1432,48 @@ class HudCacheControllerBatchingTest {
     }
 
     @Test
+    void preAllLivenessProbePostsPeriodicallyDuringSteadyHit() {
+        // Probe arithmetic: never posted -> not due; due exactly at the interval.
+        assertFalse(HudCacheController.preAllProbeDue(0L, 123L));
+        assertFalse(HudCacheController.preAllProbeDue(
+                1_000_000L, 1_000_000L + 499_999_999L));
+        assertTrue(HudCacheController.preAllProbeDue(
+                1_000_000L, 1_000_000L + HudCacheController.PRE_ALL_CAPTURE_INTERVAL_NANOS));
+
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        // A rebuild capture posts Pre(ALL); entering HIT right after still skips.
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        controller.beforePreAll();
+        assertEquals(1, bridge.preAllCaptures);
+        controller.afterPreAll();
+        bridge.rebuilding = false;
+        bridge.canSkip = true;
+        assertTrue(controller.shouldSkipPreAll(),
+                "HIT frame inside the probe interval must still skip Pre(ALL)");
+        assertEquals(1, bridge.preAllSkips);
+
+        // Once the interval has elapsed since the last post, the HIT frame must
+        // not skip: the probe post lets a mod that only now starts cancelling
+        // Pre(ALL) be observed (bounded at about 500 ms instead of unbounded).
+        controller.setLastPreAllPostNanosForTest(
+                System.nanoTime() - HudCacheController.PRE_ALL_CAPTURE_INTERVAL_NANOS - 1L);
+        assertFalse(controller.shouldSkipPreAll(),
+                "HIT frame past the probe interval must post Pre(ALL) as a liveness probe");
+        assertEquals(1, bridge.preAllSkips, "a probe frame must not count as a skip");
+
+        // The probe post itself re-arms the interval: the next HIT frame skips again.
+        controller.beforePreAll();
+        assertEquals(1, bridge.preAllLiveDraws, "a probe post on a HIT frame draws live");
+        controller.afterPreAll();
+        assertTrue(controller.shouldSkipPreAll(),
+                "the probe post must re-arm the interval before skipping resumes");
+    }
+
+    @Test
     void preAllAbortSuppressesSkipOnNextFrameUntilUnaborted() {
         RecordingBridge bridge = new RecordingBridge();
         HudCacheController controller = new HudCacheController(bridge);

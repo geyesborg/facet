@@ -308,6 +308,17 @@ public final class HudCacheController {
         return lastCaptureNanos == 0L || now - lastCaptureNanos >= PRE_ALL_CAPTURE_INTERVAL_NANOS;
     }
 
+    /**
+     * Whether a HIT-state liveness probe is due at {@code now} given the last actual
+     * Pre(ALL) bus post's monotonic time. Unlike capture thinning, a zero timestamp
+     * (Pre(ALL) has never been posted since this controller started) is not due:
+     * the rebuild cycle that produces the first HIT state posts Pre(ALL) on its
+     * capture passes, so a probe is only owed once a post exists to age from.
+     */
+    static boolean preAllProbeDue(long lastPostNanos, long now) {
+        return lastPostNanos != 0L && now - lastPostNanos >= PRE_ALL_CAPTURE_INTERVAL_NANOS;
+    }
+
     /** How many capture slots one cycle is partitioned over, Post(ALL) and Pre(ALL) included. */
     static final int CAPTURE_SLOT_COUNT = PRE_ALL_SLOT + 1;
 
@@ -506,6 +517,12 @@ public final class HudCacheController {
     private boolean lastUserHotbarExcluded;
     /** Monotonic time of the last actual Pre(ALL) capture; 0 before the first (PREREG-STEP-B2). */
     private long lastPreAllCaptureNanos;
+    /** Monotonic time of the last actual Pre(ALL) bus post (capture or live); 0 before the first. */
+    private long lastPreAllPostNanos;
+
+    void setLastPreAllPostNanosForTest(long nanos) {
+        this.lastPreAllPostNanos = nanos;
+    }
     private int hotbarDrawDepth;
     private boolean hotbarDrawAnimated;
     private boolean hotbarStatePublished;
@@ -832,13 +849,28 @@ public final class HudCacheController {
      * listeners (JourneyMap's {@code MiniMapOverlayHandler} et al.) pay zero Java CPU and
      * zero GPU draws on cached frames while Live vanilla elements still execute normally.
      * Never skips if the previous active frame was aborted by a Pre(ALL) cancellation
-     * (whole-HUD-hide mod).
+     * (whole-HUD-hide mod), and on a HIT frame never skips once the liveness-probe
+     * interval has elapsed since the last actual Pre(ALL) post, so a cancellation
+     * that starts during a steady HIT state is observed within about 500 ms.
      */
     public boolean shouldSkipPreAll() {
         if (!this.active || this.lastFrameAborted || !isPreAllCached()) {
             return false;
         }
-        boolean skip = this.bridge.canSkipCachedElements() || slotGatedOut(PRE_ALL_SLOT);
+        boolean hitSkip = this.bridge.canSkipCachedElements();
+        if (hitSkip && preAllProbeDue(this.lastPreAllPostNanos, System.nanoTime())) {
+            // Liveness probe (fix-forward for the PR #7446 review's Medium finding):
+            // in a steady HIT state Pre(ALL) would otherwise never be posted again,
+            // so a mod that only starts cancelling Pre(ALL) later (whole-HUD-hide)
+            // could not be observed until the next cache invalidation - unbounded
+            // on a static screen. Posting Pre(ALL) once per registered interval
+            // bounds that observation delay to about 500 ms; the post draws live
+            // for this one frame and any cancellation lands in the existing abort
+            // seat. Pass-gated skips are exempt: the owning pass posts Pre(ALL)
+            // for capture within the same cycle.
+            return false;
+        }
+        boolean skip = hitSkip || slotGatedOut(PRE_ALL_SLOT);
         if (!skip && this.bridge.rebuilding() && !slotGatedOut(PRE_ALL_SLOT)
                 && this.bridge.presentable() && this.bridge.compositeWired()
                 && !preAllCaptureDue(this.lastPreAllCaptureNanos, System.nanoTime())) {
@@ -867,6 +899,7 @@ public final class HudCacheController {
             return;
         }
         this.frameAborted = false;
+        this.lastPreAllPostNanos = System.nanoTime();
         this.bridge.noteCurrentElement(
                 RenderGameOverlayEvent.ElementType.ALL.ordinal(),
                 RenderGameOverlayEvent.ElementType.ALL.name());
