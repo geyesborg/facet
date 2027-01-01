@@ -989,6 +989,24 @@ public final class FramePassTimings {
     private static int warmToTick = -1;
     private static final java.util.List<long[]> warmPercentileRows = new java.util.ArrayList<long[]>();
     private static final java.util.List<Boolean> warmPercentileIsTick = new java.util.ArrayList<Boolean>();
+    private static final java.util.List<Boolean> warmPercentileIsCapture = new java.util.ArrayList<Boolean>();
+
+    /** The {@code gui} bracket's row column (frame column 0, then {@link #TOP_LEVEL} in order). */
+    private static final int GUI_COLUMN = 1 + 4;
+
+    /**
+     * Set by {@code HudCacheRuntime.notePreAllCaptured} when the frame being recorded
+     * captured the HUD cache's Pre(ALL) slot, and consumed by the next filed percentile
+     * row (PREREG-STEP-B2 section 3, q-facet-v040-2817): the capture / non-capture
+     * classification of a plain frame is exactly "a Pre(ALL) capture increment happened
+     * inside it". Render thread only, like the rest of the frame recording.
+     */
+    private static boolean preAllCaptureThisFrame;
+
+    /** Marks the frame currently being recorded as a Pre(ALL) capture frame. */
+    public static void notePreAllCaptureFrame() {
+        preAllCaptureThisFrame = true;
+    }
 
     /**
      * Publishes the validation fixture's tick index to this instrument, the same publish
@@ -1003,6 +1021,8 @@ public final class FramePassTimings {
 
     /** Files one percentile row into the warm-window population when the fixture's tick is inside the window. */
     private static void fileWarmPercentileRow(long[] row, boolean isTick) {
+        boolean capture = preAllCaptureThisFrame;
+        preAllCaptureThisFrame = false;
         if (warmFromTick < 0) {
             warmFromTick = HarnessConfig.integer("warmFromTick", 400);
             warmToTick = HarnessConfig.integer("warmToTick", 600);
@@ -1014,6 +1034,7 @@ public final class FramePassTimings {
         synchronized (warmPercentileRows) {
             warmPercentileRows.add(Arrays.copyOf(row, row.length));
             warmPercentileIsTick.add(Boolean.valueOf(isTick));
+            warmPercentileIsCapture.add(Boolean.valueOf(capture));
         }
     }
 
@@ -1102,6 +1123,103 @@ public final class FramePassTimings {
             }
         }
         return plainPassSummaryBody(rows, isTick, rows.length);
+    }
+
+    /**
+     * {@return the gui bracket's plain p50/p95 split by Pre(ALL) capture frame, as
+     * {@code guiAll} / {@code guiCapture} / {@code guiNonCapture} p50/p95 pairs plus
+     * {@code captureFrameRatio}} (PREREG-STEP-B2 section 3, q-facet-v040-2817).
+     * <p>
+     * Step B's gui p95 verdict was structurally unreachable for a capture-concentrating
+     * implementation: the capture frames were ~18.7% of the plain population, so the
+     * all-frames p95 was always a capture frame's cost. This split is the registered
+     * replacement reading: the same warm plain rows, partitioned by whether a Pre(ALL)
+     * capture increment happened inside the frame. An empty sub-population reports
+     * {@code unmeasured} instead of a rank over zero frames; the percentile ranks use
+     * the same index shapes as {@link #plainPassSummaryBody}.
+     */
+    static String plainPassGuiSplitBody(long[][] rows, boolean[] isTick, boolean[] isCapture, int count) {
+        int plainCount = 0;
+        int captureCount = 0;
+        for (int i = 0; i < count; i++) {
+            if (!isTick[i]) {
+                plainCount++;
+                if (isCapture[i]) captureCount++;
+            }
+        }
+        StringBuilder text = new StringBuilder("plainFrames=").append(plainCount)
+                .append(" captureFrames=").append(captureCount)
+                .append(" (us; gui plain p50/p95, split by Pre(ALL) capture)");
+        if (plainCount == 0) {
+            return text.append(" captureFrameRatio=unmeasured guiAll=unmeasured").toString();
+        }
+        text.append(" captureFrameRatio=").append(String.format(java.util.Locale.ROOT,
+                "%.4f", (double) captureCount / (double) plainCount));
+        appendGuiSplitSeries(text, "guiAll", guiSplitValues(rows, isTick, isCapture, count, -1));
+        appendGuiSplitSeries(text, "guiCapture", guiSplitValues(rows, isTick, isCapture, count, 1));
+        appendGuiSplitSeries(text, "guiNonCapture", guiSplitValues(rows, isTick, isCapture, count, 0));
+        return text.toString();
+    }
+
+    /** One split series' sorted gui values, or {@code null} when its population is empty. */
+    private static long[] guiSplitValues(long[][] rows, boolean[] isTick, boolean[] isCapture,
+                                         int count, int captureWanted) {
+        int n = 0;
+        for (int i = 0; i < count; i++) {
+            if (!isTick[i] && (captureWanted < 0 || isCapture[i] == (captureWanted == 1))) n++;
+        }
+        if (n == 0) {
+            return null;
+        }
+        long[] values = new long[n];
+        int p = 0;
+        for (int i = 0; i < count; i++) {
+            if (!isTick[i] && (captureWanted < 0 || isCapture[i] == (captureWanted == 1))) {
+                values[p++] = rows[i][GUI_COLUMN];
+            }
+        }
+        Arrays.sort(values);
+        return values;
+    }
+
+    private static void appendGuiSplitSeries(StringBuilder text, String name, long[] sortedValues) {
+        text.append(' ').append(name).append('=');
+        if (sortedValues == null) {
+            text.append("unmeasured");
+            return;
+        }
+        int n = sortedValues.length;
+        text.append(sortedValues[n / 2] / 1000L).append('/')
+                .append(sortedValues[Math.min(n - 1, n * 95 / 100)] / 1000L);
+    }
+
+    /**
+     * {@return the warm window's gui plain p50/p95 split by Pre(ALL) capture frame, in
+     * {@link #plainPassGuiSplitBody} shape}. Read reflectively by the validation fixture
+     * beside {@link #warmPlainPassSummary()} (as
+     * {@code frameIntervalWarmPlainPassGuiSplitSummary}), whose window and unmeasured
+     * convention this shares. A renderer without a filed capture flag (the Step B
+     * control build) files every frame as non-capture, which is the registered
+     * treatment of the control arm: its capture series is empty by definition.
+     */
+    public static String warmPlainPassGuiSplitSummary() {
+        long[][] rows;
+        boolean[] isTick;
+        boolean[] isCapture;
+        synchronized (warmPercentileRows) {
+            int n = warmPercentileRows.size();
+            if (n == 0) {
+                return "unmeasured (no percentile rows filed in the warm window)";
+            }
+            rows = warmPercentileRows.toArray(new long[n][]);
+            isTick = new boolean[n];
+            isCapture = new boolean[n];
+            for (int i = 0; i < n; i++) {
+                isTick[i] = warmPercentileIsTick.get(i).booleanValue();
+                isCapture[i] = warmPercentileIsCapture.get(i).booleanValue();
+            }
+        }
+        return plainPassGuiSplitBody(rows, isTick, isCapture, rows.length);
     }
 
     /**

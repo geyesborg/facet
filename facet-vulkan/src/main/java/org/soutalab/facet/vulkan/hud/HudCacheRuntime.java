@@ -816,6 +816,10 @@ public final class HudCacheRuntime {
     /** The forge controller's feed: one MISS frame captured Pre(ALL) into the back face. */
     public static synchronized void notePreAllCaptured() {
         preAllCaptured++;
+        // PREREG-STEP-B2 section 3: this increment is the capture-frame classifier
+        // for the pass instrument's gui split, so the frame being recorded is
+        // marked at the same instant the counter moves.
+        org.soutalab.facet.vulkan.FramePassTimings.notePreAllCaptureFrame();
     }
 
     /** The forge controller's feed: one active frame drew Pre(ALL) live on main. */

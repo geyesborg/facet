@@ -295,6 +295,19 @@ public final class HudCacheController {
     /** The capture slot of the {@code Pre(ALL)} bus post (JourneyMap et al., q-facet-v040-2815). */
     static final int PRE_ALL_SLOT = POST_ALL_SLOT + 1;
 
+    /**
+     * The registered Pre(ALL) capture-thinning interval (PREREG-STEP-B2 section 2,
+     * q-facet-v040-2817): a capture into {@link #PRE_ALL_SLOT} is permitted only on a
+     * frame at least this long after the previous capture, judged on the render
+     * thread's monotonic clock. 500 ms is the registered value; it is not a setting.
+     */
+    static final long PRE_ALL_CAPTURE_INTERVAL_NANOS = 500_000_000L;
+
+    /** Whether a Pre(ALL) capture is due at {@code now} given the last capture's monotonic time. */
+    static boolean preAllCaptureDue(long lastCaptureNanos, long now) {
+        return lastCaptureNanos == 0L || now - lastCaptureNanos >= PRE_ALL_CAPTURE_INTERVAL_NANOS;
+    }
+
     /** How many capture slots one cycle is partitioned over, Post(ALL) and Pre(ALL) included. */
     static final int CAPTURE_SLOT_COUNT = PRE_ALL_SLOT + 1;
 
@@ -491,6 +504,8 @@ public final class HudCacheController {
     private boolean hotbarTransitionStarted;
     private long hotbarTransitionCycleBaseline = -1L;
     private boolean lastUserHotbarExcluded;
+    /** Monotonic time of the last actual Pre(ALL) capture; 0 before the first (PREREG-STEP-B2). */
+    private long lastPreAllCaptureNanos;
     private int hotbarDrawDepth;
     private boolean hotbarDrawAnimated;
     private boolean hotbarStatePublished;
@@ -824,6 +839,18 @@ public final class HudCacheController {
             return false;
         }
         boolean skip = this.bridge.canSkipCachedElements() || slotGatedOut(PRE_ALL_SLOT);
+        if (!skip && this.bridge.rebuilding() && !slotGatedOut(PRE_ALL_SLOT)
+                && this.bridge.presentable() && this.bridge.compositeWired()
+                && !preAllCaptureDue(this.lastPreAllCaptureNanos, System.nanoTime())) {
+            // Capture thinning (PREREG-STEP-B2 section 2): this frame would capture
+            // Pre(ALL), but the registered 500 ms interval has not elapsed since the
+            // last capture. Skip the bus post exactly like a HIT frame; the held
+            // capture keeps presenting (bounded staleness of one interval plus a
+            // frame), so presentation cannot hole. The presentable/wired guards
+            // mirror slotGatedOut's: while no completed front face is composited,
+            // nothing covers a suppressed Pre(ALL), so no thinning applies there.
+            skip = true;
+        }
         if (skip) {
             this.bridge.notePreAllSkipped();
         }
@@ -846,6 +873,7 @@ public final class HudCacheController {
         boolean capture = isPreAllCached() && this.bridge.rebuilding() && !slotGatedOut(PRE_ALL_SLOT);
         if (capture) {
             this.bridge.notePreAllCaptured();
+            this.lastPreAllCaptureNanos = System.nanoTime();
         } else {
             this.bridge.notePreAllLiveDraw();
         }

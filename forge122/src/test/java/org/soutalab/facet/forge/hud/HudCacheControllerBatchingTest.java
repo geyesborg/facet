@@ -1390,6 +1390,48 @@ class HudCacheControllerBatchingTest {
     }
 
     @Test
+    void preAllCaptureThinningSkipsUntilRegisteredIntervalElapses() {
+        // The registered interval arithmetic (PREREG-STEP-B2 section 2): 500 ms,
+        // first capture always due, due again exactly at the interval.
+        assertTrue(HudCacheController.preAllCaptureDue(0L, 123L));
+        assertFalse(HudCacheController.preAllCaptureDue(
+                1_000_000L, 1_000_000L + 499_999_999L));
+        assertTrue(HudCacheController.preAllCaptureDue(
+                1_000_000L, 1_000_000L + HudCacheController.PRE_ALL_CAPTURE_INTERVAL_NANOS));
+
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        assertFalse(controller.shouldSkipPreAll(), "the first capture is always due");
+        controller.beforePreAll();
+        assertEquals(1, bridge.preAllCaptures);
+        controller.afterPreAll();
+
+        assertTrue(controller.shouldSkipPreAll(),
+                "a capture frame inside the 500 ms interval must thin to a skip");
+        assertEquals(1, bridge.preAllSkips);
+        assertEquals(1, bridge.preAllCaptures, "a thinned frame must not capture again");
+    }
+
+    @Test
+    void preAllCaptureThinningNeverAppliesWithoutPresentableFrontFace() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        bridge.presentable = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        controller.beforePreAll();
+        assertEquals(1, bridge.preAllCaptures);
+
+        bridge.presentable = false;
+        assertFalse(controller.shouldSkipPreAll(),
+                "no front face covers a suppressed Pre(ALL): thinning must not engage");
+    }
+
+    @Test
     void preAllAbortSuppressesSkipOnNextFrameUntilUnaborted() {
         RecordingBridge bridge = new RecordingBridge();
         HudCacheController controller = new HudCacheController(bridge);

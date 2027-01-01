@@ -172,6 +172,46 @@ class FramePassTimingsWallSplitTest {
     }
 
     @Test
+    void guiSplitSeparatesCaptureFramesAndReportsRatio() {
+        // One tick frame (excluded), four plain frames: gui 1/2/3 ms non-capture
+        // and one 9 ms capture frame (the Step B shape in miniature).
+        boolean[] isTick = {true, false, false, false, false};
+        boolean[] isCapture = {false, false, false, false, true};
+        long[][] rows = new long[5][];
+        for (int i = 0; i < 5; i++) {
+            rows[i] = new long[256];
+        }
+        rows[0][5] = 999_000_000L;
+        rows[1][5] = 1_000_000L;
+        rows[2][5] = 2_000_000L;
+        rows[3][5] = 3_000_000L;
+        rows[4][5] = 9_000_000L;
+        String body = FramePassTimings.plainPassGuiSplitBody(rows, isTick, isCapture, 5);
+        assertTrue(body.startsWith("plainFrames=4 captureFrames=1"), body);
+        assertTrue(body.contains("captureFrameRatio=0.2500"), body);
+        // All: sorted 1/2/3/9 ms -> p50 rank 2 = 3 ms, p95 rank 3 = 9 ms.
+        assertTrue(body.contains(" guiAll=3000/9000"), body);
+        assertTrue(body.contains(" guiCapture=9000/9000"), body);
+        // Non-capture: 1/2/3 ms -> p50 rank 1 = 2 ms, p95 rank 2 = 3 ms.
+        assertTrue(body.contains(" guiNonCapture=2000/3000"), body);
+    }
+
+    @Test
+    void guiSplitWithoutCaptureFramesIsUnmeasuredOnTheCaptureSeries() {
+        boolean[] isTick = {false, false};
+        boolean[] isCapture = {false, false};
+        long[][] rows = new long[2][];
+        for (int i = 0; i < 2; i++) {
+            rows[i] = new long[256];
+            rows[i][5] = 1_000_000L;
+        }
+        String body = FramePassTimings.plainPassGuiSplitBody(rows, isTick, isCapture, 2);
+        assertTrue(body.contains("captureFrameRatio=0.0000"), body);
+        assertTrue(body.contains(" guiCapture=unmeasured"), body);
+        assertTrue(body.contains(" guiNonCapture=1000/1000"), body);
+    }
+
+    @Test
     void tickSummaryReportsP50BesideP95AndSkipsPlainFrames() {
         boolean[] isTick = {false, true, true, true, true};
         long[][] rows = new long[5][];
