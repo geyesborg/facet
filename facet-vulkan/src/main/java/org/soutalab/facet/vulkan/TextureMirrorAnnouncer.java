@@ -116,7 +116,7 @@ final class TextureMirrorAnnouncer {
     }
 
     /** {@return whether a queued batch for this target samples the published outline image}. */
-    private boolean isReplayWorker() {
+    boolean isReplayWorker() {
         return b.replayExplicitGroups != null
                 && b.frame != null
                 && b.frame.fullFrameRenderThread != null

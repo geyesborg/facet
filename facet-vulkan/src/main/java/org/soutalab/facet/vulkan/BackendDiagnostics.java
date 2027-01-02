@@ -630,9 +630,9 @@ final class BackendDiagnostics {
                 + (funnel.groupCreateCpuNanos / 1000000L) + "]"
                 + " prepareImmediateCalls=" + funnel.immediateStatistics.prepareImmediateCalls()
                 + " prepareImmediateMillis=" + (funnel.immediateStatistics.prepareImmediateNanos() / 1000000L)
-                + " groupCreateCount=" + funnel.immediateStatistics.groupCreateCount() + " animatedUploadFlushes=" + funnel.animatedUploadFlushes
-                + " inWorldAnimMirror=" + funnel.inWorldAnimMirrorCalls + "/" + (funnel.inWorldAnimMirrorNanos / 1000L) + "us/worst"
-                + (funnel.inWorldAnimMirrorWorstNanos / 1000L) + "us" + " sharedIndexRegenerations=" + funnel.sharedIndexRegenerations
+                + " groupCreateCount=" + funnel.immediateStatistics.groupCreateCount() + " animatedUploadFlushes=" + funnel.textureMirror.animatedUploadFlushes
+                + " inWorldAnimMirror=" + funnel.textureMirror.inWorldAnimMirrorCalls + "/" + (funnel.textureMirror.inWorldAnimMirrorNanos / 1000L) + "us/worst"
+                + (funnel.textureMirror.inWorldAnimMirrorWorstNanos / 1000L) + "us" + " sharedIndexRegenerations=" + funnel.sharedIndexRegenerations
                 + " groupCreateMillis=" + (funnel.immediateStatistics.groupCreateNanos() / 1000000L)
                 + " appendCount=" + funnel.immediateStatistics.appendCount()
                 + " appendMillis=" + (funnel.immediateStatistics.appendNanos() / 1000000L)
