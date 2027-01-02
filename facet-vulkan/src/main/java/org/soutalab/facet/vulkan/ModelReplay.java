@@ -536,6 +536,31 @@ final class ModelReplay {
                         : org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()
                         ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.TESR
                         : org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.MODEL;
+        // Issue #6485: vanilla RenderPlayer wraps the whole first-person arm
+        // render (arm body and armwear alike) in GlStateManager.enableBlend()
+        // .. disableBlend() - bytecode-pinned against the game jar, and the
+        // blend separation leg measured 80/80 HAND inputs captured with
+        // blend=true under it. The bracket is vanilla's own state hygiene,
+        // not a translucency signal: the arm is opaque skin geometry, and in
+        // GL the bracket changes nothing visible because the following draws
+        // still resolve through the fixed hand path. In the capture ledger,
+        // however, the flag is the translucency classification, so the
+        // bracket routed every empty-hand arm to gbuffers_hand_water (the
+        // translucent hand program), where the pack treats it as water -
+        // the bright-arm seat. Correct the flag at this seat for HAND inputs:
+        // register them opaque, with the packed blend state to match, so the
+        // classification names the draw's nature instead of the bracket's.
+        // Every other kind keeps the live state untouched (pinned by
+        // PackCaptureBlendStateContractTest).
+        boolean translucent = kind != org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.HAND
+                && b.immediateState.blendEnabled();
+        int packedBlendState = kind == org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.HAND
+                ? org.soutalab.facet.core.shader.GameBlendState.pack(false,
+                        b.immediateState.blendSrcRgb(), b.immediateState.blendDstRgb(),
+                        b.immediateState.blendSrcAlpha(), b.immediateState.blendDstAlpha(),
+                        b.immediateState.blendEquationRgb(), b.immediateState.blendEquationAlpha(),
+                        b.immediateState.colorMask())
+                : b.immediateState.packedBlendState();
         if (CAPTURE_MODEL_LIGHT_DEBUG_FRAME > 0
                 && kind == org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.HAND
                 && b.frame.frameId >= CAPTURE_MODEL_LIGHT_DEBUG_FRAME && captureModelLightLines++ < 80) {
@@ -565,7 +590,7 @@ final class ModelReplay {
             }
             long id = session.captureExclusive(
                     kind,
-                    b.immediateState.blendEnabled(), texture != 0, texture, texture != 0,
+                    translucent, texture != 0, texture, texture != 0,
                     org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
                     byteLength > 0 ? address : 0L, byteLength,
                     org.soutalab.facet.core.shader.GlVertexLayout.MODEL_LIST, 7,
@@ -573,7 +598,7 @@ final class ModelReplay {
                     textureView, textureSampler, b.facet$currentEntityId(),
                     b.facet$currentBlockEntityId(), constants,
                     b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId(),
-                    b.immediateState.packedBlendState());
+                    packedBlendState);
             if (id >= 0L && b.groupChange.facet$readTextureAffine(b.textureAffineScratch)) {
                 session.transformTexCoords(id, b.textureAffineScratch);
             }
@@ -592,7 +617,7 @@ final class ModelReplay {
         }
         return session.capture(
                 kind,
-                b.immediateState.blendEnabled(), texture != 0, texture, texture != 0,
+                translucent, texture != 0, texture, texture != 0,
                 org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, org.soutalab.facet.core.shader.GlVertexLayout.MODEL_LIST, 7,
@@ -604,7 +629,7 @@ final class ModelReplay {
                         textureView, textureSampler, b.facet$currentEntityId(),
                         b.facet$currentBlockEntityId(), constants,
                         b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId()),
-                b.immediateState.packedBlendState()) >= 0L;
+                packedBlendState) >= 0L;
     }
     /**
      * Perf seat 42 under #1822: the hand-UV census arming switch, latched once
