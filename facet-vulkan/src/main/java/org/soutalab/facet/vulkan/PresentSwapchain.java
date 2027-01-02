@@ -2037,14 +2037,22 @@ final class PresentSwapchain {
         int trueLayout = slot > 0 ? offTarget.chainPairColorLayoutAt(identity, slot)
                 : offTarget.chainPairColorLayout(identity);
         int[] pixels = seatOwner.facet$readImageRectangle(image, 0, 0,
-                funnel.targetWidth, funnel.targetHeight, trueLayout);
+                offTarget.chainPairWidth(identity), offTarget.chainPairHeight(identity), trueLayout);
         Discrim1494PresentProbe.noteK32Census(name, image, view,
-                funnel.targetWidth, funnel.targetHeight, route, identity, slot,
+                offTarget.chainPairWidth(identity), offTarget.chainPairHeight(identity), route, identity, slot,
                 org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL, trueLayout, false, pixels,
                 offTarget.isChainPairClearedTransparentBlack(identity));
     }
 
     void facet$publishFrameTexture(int glTextureName, long image, long view, int width, int height) {
+        GllessFrameTarget publicationTarget = funnel.offTargetTarget();
+        if (publicationTarget != null) {
+            long identity = publicationTarget.chainPairIdentityForImage(image);
+            if (identity != Long.MIN_VALUE) {
+                width = publicationTarget.chainPairWidth(identity);
+                height = publicationTarget.chainPairHeight(identity);
+            }
+        }
         String refusal = facet$publishFrameTextureRefusal(glTextureName, image, width, height);
         if (refusal != null) {
             funnel.facet$notePublishFrameTextureRefusal(glTextureName, image, width, height, refusal);
@@ -2087,10 +2095,12 @@ final class PresentSwapchain {
         // including the same-image early return below.
         k32CensusDoor(glTextureName, image, view, width, height,
                 funnel.publishedTextures.published(glTextureName) != null
-                        && this.publishedFrameImages.get(glTextureName) == image);
+                        && this.publishedFrameImages.get(glTextureName) == image
+                        && funnel.publishedTextures.published(glTextureName).standsFor(image, view, width, height));
         VulkanGlTexture current = funnel.publishedTextures.published(glTextureName);
         // One lookup: image is non-zero here (the guard above), so 0 is the absent sentinel.
-        if (current != null && this.publishedFrameImages.get(glTextureName) == image) {
+        if (current != null && this.publishedFrameImages.get(glTextureName) == image
+                && current.standsFor(image, view, width, height)) {
             return;
         }
         if (current != null) {
@@ -2866,7 +2876,7 @@ final class PresentSwapchain {
                             this.publishedFrameImageSlots.get(name));
                     republished = seatOwner.facet$registry().publishExternalImage(name, live,
                             offTarget.chainPairColorViewAt(owner, this.publishedFrameImageSlots.get(name)),
-                            funnel.targetWidth, funnel.targetHeight);
+                            offTarget.chainPairWidth(owner), offTarget.chainPairHeight(owner));
                     // A republished wrapper is a fresh wrapper: without the flag it declares SHADER_READ_ONLY over an
                     // image the pair keeps in GENERAL (09600/00344 colour form, 00900 on the next attach).
                     if (republished != null) {
@@ -2975,7 +2985,7 @@ final class PresentSwapchain {
                     // when the slot's image was already transitioned.
                     liveTarget.initializeChainPairColorForSampling(identity, nameSlot);
                     VulkanGlTexture republished = seatOwner.facet$registry().publishExternalImage(name,
-                            slotImage, slotView, funnel.targetWidth, funnel.targetHeight);
+                            slotImage, slotView, liveTarget.chainPairWidth(identity), liveTarget.chainPairHeight(identity));
                 if (republished != null) {
                     republished.notePairImage(true);
                     republished.noteExternalFormat(liveTarget.chainPairFormatClass(identity).vkFormat());
