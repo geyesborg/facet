@@ -326,4 +326,66 @@ class SectionVisibilityGraphTest {
         assertFalse(caveGraph.isShadowVisible(surfaceSlot),
                 "surface section behind opaque overburden must be culled from shadow pass");
     }
+
+    @Test
+    void incrementalGridMatchesFreshGraphAcrossMutations() {
+        // #7452: one long-lived graph applying generation changes incrementally must
+        // produce bit-identical main/shadow visibility to a fresh graph (full grid
+        // rebuild) at every step: replace, remove, bounds expansion, slot reuse,
+        // and shrink past the recentering margin.
+        TerrainSectionStore store = newStore();
+        int open = SectionDesc.VIS_PAIR_MASK | SectionDesc.FLAG_VISIBILITY_BAKED
+                | SectionDesc.FLAG_SKY_EXPOSED;
+        int opaque = SectionDesc.FLAG_VISIBILITY_BAKED | SectionDesc.FLAG_SKY_EXPOSED;
+        for (int x = -2; x <= 2; x++) {
+            for (int z = -2; z <= 2; z++) {
+                store.uploadRaw(x, 0, z, emptyWithFlags(open), 1L);
+                store.uploadRaw(x, 1, z, emptyWithFlags(x == 0 && z == 0 ? opaque : open), 1L);
+            }
+        }
+        SectionVisibilityGraph incremental = new SectionVisibilityGraph();
+        CameraPose cam = new CameraPose(8.0, 40.0, 8.0, 0f, 20f);
+        assertIncrementalEqualsFresh(store, incremental, cam);
+
+        store.uploadRaw(0, 1, 0, emptyWithFlags(open), 2L);
+        assertIncrementalEqualsFresh(store, incremental, cam);
+
+        store.remove(1, 0, 1, 3L);
+        store.remove(-2, 1, -2, 3L);
+        assertIncrementalEqualsFresh(store, incremental, cam);
+
+        store.uploadRaw(4, 0, 0, emptyWithFlags(open), 4L);
+        assertIncrementalEqualsFresh(store, incremental, cam);
+
+        store.remove(4, 0, 0, 5L);
+        store.uploadRaw(3, 1, -1, emptyWithFlags(opaque), 5L);
+        assertIncrementalEqualsFresh(store, incremental, cam);
+
+        for (int x = -2; x <= 0; x++) {
+            for (int z = -2; z <= 2; z++) {
+                store.remove(x, 0, z, 6L);
+                store.remove(x, 1, z, 6L);
+            }
+        }
+        assertIncrementalEqualsFresh(store, incremental, cam);
+    }
+
+    private static void assertIncrementalEqualsFresh(TerrainSectionStore store,
+                                                     SectionVisibilityGraph incremental,
+                                                     CameraPose cam) {
+        TerrainSectionStore.SlotView view = store.slotView();
+        incremental.computeMainVisibility(view, cam, ALL_OPEN_FRUSTUM);
+        incremental.computeShadowVisibility(view);
+        SectionVisibilityGraph fresh = new SectionVisibilityGraph();
+        fresh.computeMainVisibility(view, cam, ALL_OPEN_FRUSTUM);
+        fresh.computeShadowVisibility(view);
+        assertEquals(fresh.lastMainVisibleCount(), incremental.lastMainVisibleCount());
+        assertEquals(fresh.lastShadowVisibleCount(), incremental.lastShadowVisibleCount());
+        for (int slot = 0; slot < view.slotHighWater; slot++) {
+            assertEquals(fresh.isMainVisible(slot), incremental.isMainVisible(slot),
+                    "main slot " + slot);
+            assertEquals(fresh.isShadowVisible(slot), incremental.isShadowVisible(slot),
+                    "shadow slot " + slot);
+        }
+    }
 }
