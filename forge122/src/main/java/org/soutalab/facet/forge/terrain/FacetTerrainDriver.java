@@ -460,6 +460,14 @@ public final class FacetTerrainDriver {
     private net.minecraft.client.renderer.culling.ICamera buildCamera;
     /** setupTerrain calls so far; the refusal cooldown's clock. */
     private long frameCounter;
+    /**
+     * EMA of one filled snapshot attempt's wall cost (warm + capture/fill + issue),
+     * the pacing estimate {@link #snapshotAttemptAllowed} charges against the frame
+     * budget before starting another attempt (#7452). Seeded at the documented
+     * steady fill cost; only filled attempts update it, so cold deferrals (cheap)
+     * cannot drag the estimate below the real capture cost.
+     */
+    private long captureEstimateNanos = 300_000L;
 
     /** The G2-30 setup-statistics window; fed only while the pass split is on. */
     private final SetupStats setupStats = new SetupStats();
@@ -2861,7 +2869,9 @@ public final class FacetTerrainDriver {
         for (int i = 0; i < picks; i++) {
             // Charge warm-up even when a cold palette defers the build or capture fails.
             // Gate the next attempt so every continue path observes the same deadline.
-            if (!snapshotAttemptAllowed(i, System.nanoTime() - budgetStart, resident.size())) {
+            long attemptStart = System.nanoTime();
+            if (!snapshotAttemptAllowed(i, attemptStart - budgetStart, resident.size(),
+                    captureEstimateNanos)) {
                 if (statsActive) setupStats.noteSnapshotBudgetStop(picks - i);
                 break;
             }
@@ -3054,6 +3064,8 @@ public final class FacetTerrainDriver {
                 org.soutalab.facet.vulkan.FramePassTimings.end("stBuildIssue");
             }
             pending.put(k, future);
+            captureEstimateNanos = nextCaptureEstimate(captureEstimateNanos,
+                    System.nanoTime() - attemptStart);
             pendingSinceMillis.put(k, System.currentTimeMillis());
             pendingBuildGenerations.put(k, faceDataGeneration);
         }
@@ -3075,7 +3087,40 @@ public final class FacetTerrainDriver {
     }
 
     static boolean snapshotAttemptAllowed(int attempt, long elapsedNanos, int residents) {
-        return attempt == 0 || elapsedNanos < snapshotBudgetNanos(residents);
+        return snapshotAttemptAllowed(attempt, elapsedNanos, residents, 0L);
+    }
+
+    /**
+     * Predictive capture pacing (#7452): beyond the first attempt (always allowed, so
+     * streaming never starves), another attempt starts only when the frame's elapsed
+     * budget spend plus the estimated cost of one more capture still fits the wall
+     * budget. The old form checked elapsed alone, so an attempt starting just under
+     * the 400 us flight budget predictably overshot it by a whole capture
+     * (~0.3-0.5 ms); deferring that attempt to the next frame, where it runs first,
+     * keeps the same budget-bound throughput with the overshoot frames removed.
+     * A non-positive estimate degrades to the old elapsed-only check.
+     */
+    static boolean snapshotAttemptAllowed(int attempt, long elapsedNanos, int residents,
+                                          long estimateNanos) {
+        if (attempt == 0) {
+            return true;
+        }
+        long budget = snapshotBudgetNanos(residents);
+        if (elapsedNanos >= budget) {
+            return false;
+        }
+        return estimateNanos <= 0L || elapsedNanos + estimateNanos <= budget;
+    }
+
+    /**
+     * One EMA step (alpha 1/8) of the capture-cost estimate, clamped so a single
+     * pathological fill cannot pace captures to a crawl and a run of trivial fills
+     * cannot re-admit the overshoot the pacing exists to remove.
+     */
+    static long nextCaptureEstimate(long estimateNanos, long sampleNanos) {
+        long clampedSample = Math.max(50_000L, Math.min(2_000_000L, sampleNanos));
+        long next = estimateNanos + (clampedSample - estimateNanos) / 8L;
+        return Math.max(50_000L, Math.min(2_000_000L, next));
     }
 
     /**
