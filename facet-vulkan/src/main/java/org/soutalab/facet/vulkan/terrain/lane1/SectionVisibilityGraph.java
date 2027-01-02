@@ -90,6 +90,32 @@ public final class SectionVisibilityGraph {
      */
     private int[] gridWrittenCells = new int[0];
     private int gridWrittenCount;
+    /**
+     * Incremental SlotView grid maintenance (#7452): the cell and flags this graph
+     * last wrote for each stable slot ({@code -1} cell = not written), the previous
+     * call's active-slot list, and the resident baked-flag count. While
+     * {@link #incrementalGridValid} holds, a generation change whose resident bounds
+     * still fit the current grid applies only the changed/removed slots instead of
+     * clearing and repopulating every resident cell; any full rebuild reseeds the
+     * records, and the snapshot form, an oversized/unbaked/empty early return, a
+     * bounds escape, a null descriptor, or a duplicate coordinate drops back to the
+     * full rebuild. The BFS itself is unchanged and still reruns per pose/generation
+     * exactly as before — this removes the grid rebuild, not the traversal.
+     */
+    private int[] slotGridCell = new int[0];
+    private int[] slotGridFlags = new int[0];
+    private int[] slotWrittenIndex = new int[0];
+    private int[] slotActiveStamp = new int[0];
+    private int[] slotChangeStamp = new int[0];
+    private int slotStampEpoch;
+    private int[] prevActiveSlots = new int[0];
+    private int prevActiveCount;
+    private int gridBakedCount;
+    private boolean incrementalGridValid;
+    private int[] gridScanCells = new int[0];
+    private int[] gridChangeSlots = new int[0];
+    private int[] gridChangeCells = new int[0];
+    private int[] gridRemovalSlots = new int[0];
     /** Per-cell 6-bit mask of outgoing directions already expanded in the active BFS. */
     private byte[] visitedOutDirs = new byte[0];
     /**
@@ -937,12 +963,20 @@ public final class SectionVisibilityGraph {
         if (gridGeneration == gen && gridFromSlotView) {
             return;
         }
+        if (incrementalGridValid && gridFromSlotView && view.activeCount > 0
+                && applyIncrementalGrid(view)) {
+            gridGeneration = gen;
+            return;
+        }
         gridGeneration = gen;
         gridFromSlotView = true;
         int activeCount = view.activeCount;
         if (activeCount == 0) {
             gridValid = false;
             hasAnyBakedFlags = false;
+            incrementalGridValid = false;
+            prevActiveCount = 0;
+            gridBakedCount = 0;
             return;
         }
         int[] activeSlots = view.activeSlots;
@@ -951,7 +985,7 @@ public final class SectionVisibilityGraph {
         int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
         int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
         int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
-        boolean baked = false;
+        int bakedCount = 0;
         for (int idx = 0; idx < activeCount; idx++) {
             int slot = activeSlots[idx];
             int cBase = slot * 3;
@@ -966,12 +1000,15 @@ public final class SectionVisibilityGraph {
             if (sz > maxZ) maxZ = sz;
             SectionDesc d = descs[slot];
             if (d != null && (d.flags() & SectionDesc.FLAG_VISIBILITY_BAKED) != 0) {
-                baked = true;
+                bakedCount++;
             }
         }
-        hasAnyBakedFlags = baked;
-        if (!baked) {
+        hasAnyBakedFlags = bakedCount > 0;
+        gridBakedCount = bakedCount;
+        if (bakedCount == 0) {
             gridValid = false;
+            incrementalGridValid = false;
+            prevActiveCount = 0;
             return;
         }
         minY = Math.min(minY, 0);
@@ -982,6 +1019,8 @@ public final class SectionVisibilityGraph {
         if (sizeX <= 0 || sizeY <= 0 || sizeZ <= 0
                 || sizeX > MAX_GRID_XZ || sizeY > MAX_GRID_Y || sizeZ > MAX_GRID_XZ) {
             gridValid = false;
+            incrementalGridValid = false;
+            prevActiveCount = 0;
             return;
         }
         int volume = sizeX * sizeY * sizeZ;
@@ -1011,6 +1050,230 @@ public final class SectionVisibilityGraph {
             slotAtCell[cell] = slot + 1;
             flagsAtCell[cell] = d.flags();
         }
+        seedIncrementalRecords(view);
+    }
+
+    /** Records the just-populated grid per slot so the next generation can diff against it. */
+    private void seedIncrementalRecords(TerrainSectionStore.SlotView view) {
+        int capacity = view.slotHighWater;
+        for (int idx = 0; idx < view.activeCount; idx++) {
+            capacity = Math.max(capacity, view.activeSlots[idx] + 1);
+        }
+        ensureSlotRecordCapacity(capacity);
+        Arrays.fill(slotGridCell, -1);
+        Arrays.fill(slotWrittenIndex, -1);
+        int[] activeSlots = view.activeSlots;
+        SectionDesc[] descs = view.descs;
+        int[] coords = view.sectionCoords;
+        boolean exact = true;
+        for (int idx = 0; idx < view.activeCount; idx++) {
+            int slot = activeSlots[idx];
+            SectionDesc d = descs[slot];
+            if (d == null) {
+                exact = false;
+                continue;
+            }
+            int cBase = slot * 3;
+            int rx = coords[cBase] - gridMinX;
+            int ry = coords[cBase + 1] - gridMinY;
+            int rz = coords[cBase + 2] - gridMinZ;
+            int cell = rx + gridSizeX * (rz + gridSizeZ * ry);
+            if (slotAtCell[cell] != slot + 1) {
+                exact = false;
+            }
+            slotGridCell[slot] = cell;
+            slotGridFlags[slot] = d.flags();
+        }
+        for (int i = 0; i < gridWrittenCount; i++) {
+            int occupant = slotAtCell[gridWrittenCells[i]] - 1;
+            if (occupant >= 0 && occupant < slotWrittenIndex.length) {
+                slotWrittenIndex[occupant] = i;
+            }
+        }
+        rememberActiveSlots(view);
+        incrementalGridValid = exact;
+    }
+
+    private void rememberActiveSlots(TerrainSectionStore.SlotView view) {
+        if (prevActiveSlots.length < view.activeCount) {
+            prevActiveSlots = new int[Math.max(view.activeCount, prevActiveSlots.length * 2)];
+        }
+        System.arraycopy(view.activeSlots, 0, prevActiveSlots, 0, view.activeCount);
+        prevActiveCount = view.activeCount;
+    }
+
+    private void ensureSlotRecordCapacity(int slotCount) {
+        if (slotGridCell.length >= slotCount) {
+            return;
+        }
+        int cap = Math.max(slotCount, Math.max(64, slotGridCell.length * 2));
+        int old = slotGridCell.length;
+        slotGridCell = Arrays.copyOf(slotGridCell, cap);
+        Arrays.fill(slotGridCell, old, cap, -1);
+        slotGridFlags = Arrays.copyOf(slotGridFlags, cap);
+        slotWrittenIndex = Arrays.copyOf(slotWrittenIndex, cap);
+        Arrays.fill(slotWrittenIndex, old, cap, -1);
+        slotActiveStamp = Arrays.copyOf(slotActiveStamp, cap);
+        slotChangeStamp = Arrays.copyOf(slotChangeStamp, cap);
+    }
+
+    /**
+     * Applies one generation's slot changes to the resident grid in place. Returns
+     * false without touching the grid when the change is not safely incremental
+     * (bounds escape or excessive shrink, null descriptor, duplicate coordinate),
+     * leaving the caller to full-rebuild. Validation completes before any grid
+     * write, and old cells are cleared before new cells are written, so slot reuse
+     * and coordinate swaps within one generation cannot alias.
+     */
+    private boolean applyIncrementalGrid(TerrainSectionStore.SlotView view) {
+        int activeCount = view.activeCount;
+        int[] activeSlots = view.activeSlots;
+        SectionDesc[] descs = view.descs;
+        int[] coords = view.sectionCoords;
+        ensureSlotRecordCapacity(view.slotHighWater);
+        if (gridScanCells.length < activeCount) {
+            gridScanCells = new int[Math.max(activeCount, gridScanCells.length * 2)];
+            gridChangeSlots = new int[gridScanCells.length];
+            gridChangeCells = new int[gridScanCells.length];
+        }
+        if (gridRemovalSlots.length < prevActiveCount) {
+            gridRemovalSlots = new int[Math.max(prevActiveCount, gridRemovalSlots.length * 2)];
+        }
+        if (slotStampEpoch == Integer.MAX_VALUE) {
+            Arrays.fill(slotActiveStamp, 0);
+            Arrays.fill(slotChangeStamp, 0);
+            slotStampEpoch = 0;
+        }
+        int epoch = ++slotStampEpoch;
+        int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
+        int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
+        int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
+        int changeCount = 0;
+        for (int idx = 0; idx < activeCount; idx++) {
+            int slot = activeSlots[idx];
+            if (slot < 0 || slot >= slotGridCell.length || slot >= descs.length
+                    || slot * 3 + 2 >= coords.length || descs[slot] == null) {
+                return false;
+            }
+            slotActiveStamp[slot] = epoch;
+            int cBase = slot * 3;
+            int sx = coords[cBase];
+            int sy = coords[cBase + 1];
+            int sz = coords[cBase + 2];
+            if (sx < minX) minX = sx;
+            if (sx > maxX) maxX = sx;
+            if (sy < minY) minY = sy;
+            if (sy > maxY) maxY = sy;
+            if (sz < minZ) minZ = sz;
+            if (sz > maxZ) maxZ = sz;
+            int rx = sx - gridMinX;
+            int ry = sy - gridMinY;
+            int rz = sz - gridMinZ;
+            if (rx < 0 || rx >= gridSizeX || ry < 0 || ry >= gridSizeY
+                    || rz < 0 || rz >= gridSizeZ) {
+                return false;
+            }
+            int cell = rx + gridSizeX * (rz + gridSizeZ * ry);
+            gridScanCells[idx] = cell;
+            if (slotGridCell[slot] != cell || slotGridFlags[slot] != descs[slot].flags()) {
+                slotChangeStamp[slot] = epoch;
+                gridChangeSlots[changeCount] = slot;
+                gridChangeCells[changeCount] = cell;
+                changeCount++;
+            }
+        }
+        // Bounds may only shrink a little before a recentering full rebuild is
+        // cheaper than traversing the empty margin every BFS.
+        if (minX - gridMinX > 4 || gridMinX + gridSizeX - 1 - maxX > 4
+                || minZ - gridMinZ > 4 || gridMinZ + gridSizeZ - 1 - maxZ > 4) {
+            return false;
+        }
+        int removalCount = 0;
+        for (int idx = 0; idx < prevActiveCount; idx++) {
+            int slot = prevActiveSlots[idx];
+            if (slot >= 0 && slot < slotGridCell.length
+                    && slotActiveStamp[slot] != epoch && slotGridCell[slot] >= 0) {
+                slotChangeStamp[slot] = epoch;
+                gridRemovalSlots[removalCount++] = slot;
+            }
+        }
+        // A changed slot may only land on a cell that is empty, its own, or being
+        // vacated by another changed/removed slot this generation. Anything else
+        // is a duplicate coordinate, which the full rebuild resolves last-wins.
+        for (int i = 0; i < changeCount; i++) {
+            int slot = gridChangeSlots[i];
+            int occupant = slotAtCell[gridChangeCells[i]] - 1;
+            if (occupant >= 0 && occupant != slot
+                    && (occupant >= slotChangeStamp.length
+                            || slotChangeStamp[occupant] != epoch)) {
+                return false;
+            }
+        }
+        for (int i = 0; i < removalCount; i++) {
+            int slot = gridRemovalSlots[i];
+            int cell = slotGridCell[slot];
+            if (slotAtCell[cell] == slot + 1) {
+                slotAtCell[cell] = 0;
+                flagsAtCell[cell] = 0;
+            }
+            if ((slotGridFlags[slot] & SectionDesc.FLAG_VISIBILITY_BAKED) != 0) {
+                gridBakedCount--;
+            }
+            slotGridCell[slot] = -1;
+            slotGridFlags[slot] = 0;
+            int writtenIdx = slotWrittenIndex[slot];
+            if (writtenIdx >= 0) {
+                int lastCell = gridWrittenCells[--gridWrittenCount];
+                gridWrittenCells[writtenIdx] = lastCell;
+                int moved = slotAtCell[lastCell] - 1;
+                if (moved >= 0 && moved < slotWrittenIndex.length) {
+                    slotWrittenIndex[moved] = writtenIdx;
+                }
+                slotWrittenIndex[slot] = -1;
+            }
+        }
+        for (int i = 0; i < changeCount; i++) {
+            int slot = gridChangeSlots[i];
+            int oldCell = slotGridCell[slot];
+            if (oldCell >= 0) {
+                if (slotAtCell[oldCell] == slot + 1) {
+                    slotAtCell[oldCell] = 0;
+                    flagsAtCell[oldCell] = 0;
+                }
+                if ((slotGridFlags[slot] & SectionDesc.FLAG_VISIBILITY_BAKED) != 0) {
+                    gridBakedCount--;
+                }
+            }
+        }
+        if (gridWrittenCells.length < activeCount) {
+            gridWrittenCells = Arrays.copyOf(gridWrittenCells, activeCount);
+        }
+        for (int idx = 0; idx < activeCount; idx++) {
+            int slot = activeSlots[idx];
+            if (slotChangeStamp[slot] != epoch) {
+                continue;
+            }
+            int cell = gridScanCells[idx];
+            int flags = descs[slot].flags();
+            boolean isNew = slotGridCell[slot] < 0;
+            slotAtCell[cell] = slot + 1;
+            flagsAtCell[cell] = flags;
+            slotGridCell[slot] = cell;
+            slotGridFlags[slot] = flags;
+            if (isNew) {
+                slotWrittenIndex[slot] = gridWrittenCount;
+                gridWrittenCells[gridWrittenCount++] = cell;
+            } else if (slotWrittenIndex[slot] >= 0) {
+                gridWrittenCells[slotWrittenIndex[slot]] = cell;
+            }
+            if ((flags & SectionDesc.FLAG_VISIBILITY_BAKED) != 0) {
+                gridBakedCount++;
+            }
+        }
+        hasAnyBakedFlags = gridBakedCount > 0;
+        gridValid = hasAnyBakedFlags;
+        rememberActiveSlots(view);
+        return true;
     }
 
     private void ensureGrid(TerrainSectionStore.ResidentSnapshot snapshot) {
@@ -1020,6 +1283,10 @@ public final class SectionVisibilityGraph {
         }
         gridGeneration = gen;
         gridFromSlotView = false;
+        // The snapshot form repopulates the shared grid arrays with snapshot-indexed
+        // slots, so SlotView incremental records no longer describe them.
+        incrementalGridValid = false;
+        prevActiveCount = 0;
         SectionDesc[] descs = snapshot.descs();
         int count = descs.length;
         if (count == 0) {
