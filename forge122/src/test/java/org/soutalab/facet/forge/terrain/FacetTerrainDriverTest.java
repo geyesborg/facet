@@ -1237,6 +1237,36 @@ class FacetTerrainDriverTest {
     }
 
     @Test
+    void predictivePacingDefersCaptureThatWouldOvershootBudget() {
+        // #7452: flight budget 400 us, estimate 300 us. A second attempt starting
+        // at 350 us used to run and overshoot by a whole capture; now it defers to
+        // the next frame, where as first attempt it always runs.
+        int residents = 4096;
+        long budget = FacetTerrainDriver.snapshotBudgetNanos(residents);
+        long estimate = 300_000L;
+        assertTrue(FacetTerrainDriver.snapshotAttemptAllowed(0, budget, residents, estimate));
+        assertTrue(FacetTerrainDriver.snapshotAttemptAllowed(1, budget - estimate, residents, estimate));
+        assertFalse(FacetTerrainDriver.snapshotAttemptAllowed(1, budget - estimate + 1, residents, estimate));
+        assertFalse(FacetTerrainDriver.snapshotAttemptAllowed(1, budget - 1, residents, estimate));
+        // Non-positive estimate keeps the old elapsed-only behaviour.
+        assertTrue(FacetTerrainDriver.snapshotAttemptAllowed(1, budget - 1, residents, 0L));
+    }
+
+    @Test
+    void captureEstimateEmaClampsPathologicalSamples() {
+        assertEquals(300_000L, FacetTerrainDriver.nextCaptureEstimate(300_000L, 300_000L));
+        long up = FacetTerrainDriver.nextCaptureEstimate(300_000L, 60_000_000L);
+        assertTrue(up > 300_000L && up <= 512_500L, "one cold fill moves estimate by one EMA step: " + up);
+        long down = FacetTerrainDriver.nextCaptureEstimate(300_000L, 0L);
+        assertTrue(down < 300_000L && down >= 50_000L);
+        long estimate = 300_000L;
+        for (int i = 0; i < 200; i++) {
+            estimate = FacetTerrainDriver.nextCaptureEstimate(estimate, 60_000_000L);
+        }
+        assertTrue(estimate > 1_900_000L && estimate <= 2_000_000L);
+    }
+
+    @Test
     void snapshotFrameCapKeepsTheFullRateWhileLoadingIn() {
         // W1-4: the initial fill streams at the full count cap; once the
         // world is loaded the flight cap applies and the wall budget bounds.
