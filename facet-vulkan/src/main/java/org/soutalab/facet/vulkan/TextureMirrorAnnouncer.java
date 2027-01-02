@@ -115,19 +115,11 @@ final class TextureMirrorAnnouncer {
         }
     }
 
-    /** {@return whether a queued batch for this target samples the published outline image}. */
-    boolean isReplayWorker() {
-        return b.replayExplicitGroups != null
-                && b.frame != null
-                && b.frame.fullFrameRenderThread != null
-                && b.frame.fullFrameRenderThread.isCurrentThreadWorker();
-    }
-
     boolean facet$queuedForTargetUsesPublished(long target) {
         if (b.presentSwapchain.publishedChainOutput == null || b.presentSwapchain.publishedChainTexture == 0) {
             return false;
         }
-        java.util.List<ImmediateGroup> list = isReplayWorker() ? b.replayExplicitGroups : b.immediateGroups;
+        java.util.List<ImmediateGroup> list = b.isReplayWorker() ? b.replayExplicitGroups : b.immediateGroups;
         for (int i = 0, n = list.size(); i < n; i++) {
             ImmediateGroup group = list.get(i);
             if (group.target == target && group.texture == b.presentSwapchain.publishedChainTexture) {

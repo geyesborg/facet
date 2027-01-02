@@ -20937,8 +20937,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         return found;
     }
 
+    boolean isReplayWorker() {
+        return this.replayExplicitGroups != null
+                && this.frame != null
+                && this.frame.fullFrameRenderThread != null
+                && this.frame.fullFrameRenderThread.isCurrentThreadWorker();
+    }
+
     int countGroupsForTarget(long targetIdentity) {
-        if (this.textureMirror.isReplayWorker()) {
+        if (isReplayWorker()) {
             java.util.List<ImmediateGroup> list = this.replayExplicitGroups;
             int count = 0;
             for (int i = 0, n = list.size(); i < n; i++) {

@@ -181,9 +181,9 @@ class PackFrameAtlasRefreshContractTest {
                 "the atlas establishment guard reads the mirror field for null, so a mirror "
                         + "nulled by a reallocation (or never established) re-enters "
                         + "establishment on the next refresh instead of cadence-skipping");
-        String recorder = read(VULKAN + "Lane2ImmediateRecorder.java");
-        int nulled = recorder.indexOf("this.owner.atlasTexture = null;");
-        int cadence = recorder.indexOf("this.atlasRefreshCountdown = 0;", nulled);
+        String recorder = read(VULKAN + "TextureMirrorAnnouncer.java");
+        int nulled = recorder.indexOf("b.owner.atlasTexture = null;");
+        int cadence = recorder.indexOf("b.atlasRefreshCountdown = 0;", nulled);
         assertTrue(nulled >= 0 && cadence > nulled,
                 "the reallocation seat zeroes the refresh cadence as it nulls the mirror, "
                         + "so the next pack frame's refresh is not cadence-blocked");
