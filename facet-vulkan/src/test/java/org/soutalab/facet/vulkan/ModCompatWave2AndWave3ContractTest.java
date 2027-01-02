@@ -87,7 +87,7 @@ class ModCompatWave2AndWave3ContractTest {
         String l2 = readRepoFile("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java");
 
         // Wave 2: async worker drain before Client-thread texture uploads & gameClear async guard
-        assertTrue(l2.contains("private void facet$awaitFullFrameWorkerIdleIfActive(String reason)"),
+        assertTrue(l2.contains("void facet$awaitFullFrameWorkerIdleIfActive(String reason)"),
                 "Lane2ImmediateRecorder must provide facet$awaitFullFrameWorkerIdleIfActive");
         String announcer = readRepoFile("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/TextureMirrorAnnouncer.java");
         assertTrue(announcer.contains("facet$awaitFullFrameWorkerIdleIfActive(\"announce-dynamic-texture\")"));
